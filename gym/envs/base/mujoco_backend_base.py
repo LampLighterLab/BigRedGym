@@ -5,6 +5,7 @@ plane, physics params), metadata extraction, and contact index building.
 Subclasses implement tensor allocation, step, reset, and rendering.
 """
 
+import copy
 import os
 import xml.etree.ElementTree as ET
 
@@ -14,6 +15,7 @@ import mujoco
 
 from gym import GYM_ROOT_DIR
 from gym.envs.base.robot_layout import RobotLayout
+from gym.envs.base.mujoco_prediction import MuJocoPredictionDescription
 from gym.envs.base.sim_backend import SimBackend
 from gym.envs.base.urdf_limits import parse_urdf_limits
 from gym.envs.base.urdf_visuals import replace_visuals_from_mjcf
@@ -74,6 +76,19 @@ class MuJocoBackendBase(SimBackend):
         return self._device
 
     # ── Metadata ──────────────────────────────────────────────────────────────
+
+    def describe_prediction_model(self) -> MuJocoPredictionDescription:
+        """Copy static structure without exposing mutable evaluator storage."""
+        if self._mjm is None:
+            raise RuntimeError("backend must be set up before describing prediction")
+        return MuJocoPredictionDescription(
+            model=copy.copy(self._mjm),
+            canonical_to_native_dof=tuple(self._canonical_to_native_dof_np.tolist()),
+            canonical_to_native_body=tuple(self._canonical_to_native_body_np.tolist()),
+            qpos_offset=self._qpos_offset,
+            qvel_offset=self._qvel_offset,
+            native_snapshot_supported=False,
+        )
 
     @property
     def num_dof(self) -> int:

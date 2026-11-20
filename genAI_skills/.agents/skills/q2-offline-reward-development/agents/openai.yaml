@@ -1,4 +1,4 @@
 interface:
-  display_name: "Q2 Offline Reward Development"
-  short_description: "Add offline rewards and fixed-policy Q"
-  default_prompt: "Use $q2-offline-reward-development to add a Q2 offline reward and its fixed-policy Q contract."
+  display_name: "Q2 Offline Q Pipeline"
+  short_description: "Define rewards, train Q, validate artifacts and batch-evaluate"
+  default_prompt: "Use $q2-offline-reward-development for the full Q2 pipeline: define r', record/relabel data, train fixed-policy Q_r', validate artifact metadata and observation/model contracts, then run matched batched intervention evaluation with recorded realized returns."

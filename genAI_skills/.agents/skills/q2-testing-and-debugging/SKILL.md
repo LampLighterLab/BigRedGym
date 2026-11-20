@@ -65,6 +65,17 @@ backend. Record what executed.
 
 ## Match evidence to the change
 
+Intervention evaluation uses the independent simulation project; see
+`docs/intervention_testing.md` and `environments/simulation/README.md`. Run
+`learning/intervention/` for analytic selection/spec/normalization/derivative/RNG
+oracles, `tests/unit_tests/test_intervention_evaluation.py` for synthetic-artifact
+runner/reset checks, and marked `test_intervention_prediction.py` for real
+Warp/MJX model evidence. MPPI has one evaluator world but many candidate worlds.
+Batch-simulation latency is not the single-robot 50 ms target. Inspect the NVTX
+`intervention.decision` range when checking transfers; exclude logging and setup.
+Finite soft-penalty actions and improved Q residuals do not establish feasibility
+or policy quality. Keep calibration and evaluation separate.
+
 - Backend metadata/state/reset: shared contract tests plus backend-specific
   variants.
 - Cached/assembled state: task-level liveness tests, including partial and

@@ -12,6 +12,10 @@ Create the venv using uv:
 
 Note: you will need to use the ```--frozen``` flag every time you run a python script in this repo when the optional VSim wheel or Unitree SDK checkout is absent. example: ```uv run --frozen scripts/train.py --task=go2trot  --device=cuda:0 --headless --max_iterations=300```
 
+For headless policy/Q intervention experiments (plain, Q selection, MPPI and
+soft-penalty CBF), see [intervention testing](docs/intervention_testing.md) and its
+separate simulation environment. No VSim or Unitree SDK installation is needed.
+
 ## VS Code debugger
 
 After `uv sync --frozen`, open the repository folder in VS Code with the Microsoft

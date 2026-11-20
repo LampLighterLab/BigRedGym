@@ -1,9 +1,9 @@
 ---
 name: q2-offline-reward-development
-description: Add or change a Q2 offline reward and train its corresponding fixed-policy Q from recorded transitions. Use when extending replay/relabel/FQE beyond the three implemented reward paths (height, yaw angular velocity, foot contact force), adding raw reward features, or defining a new artifact, evaluation, or playback contract; not for an arbitrary reward plug-in.
+description: Run the Q2 offline-reward pipeline from defining r' and recording/relabeling data through training fixed-policy Q_r', versioned artifact metadata, observation/model integration, and matched batched intervention evaluation. Use for existing or new rewards, Q training or artifact validation, deterministic/stochastic/MaxQ/CBF comparisons, and realized-return studies; not an arbitrary reward plug-in or policy-training algorithm.
 ---
 
-# Q2 Offline Reward Development
+# Q2 Offline Reward, Q Training, and Batch Evaluation
 
 Read `BigRedGym/genAI_skills/AGENTS.md`, `README_MUJOCO.md`, the durable
 [offline height-Q documentation](../../../../docs/offline_height_q.md), the
@@ -13,6 +13,127 @@ and the
 [replay/relabel supplement index](../../../../docs/plans/supplements/replay_relabel_q/README.md).
 Inspect the implementation and tests before editing. Three concrete offline
 reward paths exist; the tree still has no generic reward framework.
+
+Also read [intervention testing](../../../../docs/intervention_testing.md) for the
+runtime API and [simulation environment](../../../../environments/simulation/README.md)
+for the independent frozen environment. Paths in code examples below are relative
+to the **product repo root**, not this skill directory. This skill owns the
+end-to-end checklist; reward-specific docs own detailed training recipes and the
+intervention guide owns runtime options. Do not create another conflicting guide.
+
+## Start here: choose the work, then freeze its meaning
+
+Distinguish these requests before editing or spending GPU time:
+
+- **New fit of an existing reward:** reuse its spec, relabeler, trainer and
+  artifact format. A new checkpoint/dataset is not a new reward implementation.
+- **New reward or observation feature:** implement the contracts, recording,
+  relabeling, loader and validation described below before training. A different
+  filename or reward label does not make an old artifact compatible.
+- **Evaluate supplied Q:** load and validate it without retraining or changing
+  its normalization/reward thresholds. Training and evaluation are independent.
+
+Record a short approved experiment specification:
+
+1. Reward formula, units, sign (larger return is preferred), inclusive/exclusive
+   boundaries, control interval, gamma, terminal reward and continuation.
+2. Frozen target policy/checkpoint hash, action sampling/std multiplier,
+   observation noise, history and scaling. Distinguish replay behavior policies
+   from the fixed continuation policy that FQE evaluates.
+3. Raw reward features and separately the actor/Q observation schemas. Mark
+   privileged inputs and any deployment limitation explicitly.
+4. Dataset IDs, episode-grouped training/validation splits, fit budget/seeds and
+   acceptance tests. Freeze reward-calibration data separately from evaluation.
+5. Evaluation controllers, thresholds/calibration rule, prediction model,
+   optimizer settings, initial states/domain distribution, batch geometry,
+   duration/reset rules, seeds, metrics and wall-time/memory limits.
+
+Do not silently change a requested horizon, seed, baseline, sampling distribution
+or reset policy for convenience. Ask before changing the approved experiment.
+Missing artifacts/features or incompatible metadata are blockers, not permission
+to guess, pad observations, retrain, or substitute a policy/backend.
+
+## Pipeline gates and handoffs
+
+### 1. Define r' and make it recordable
+
+Use an existing named reward contract or implement an explicit versioned one.
+Write analytic sign/scale/boundary and terminal/timeout tests first. Identify
+the exact post-action, pre-reset measurements required by the label. Extend
+recorder buffers, append path, replay metadata and schema tests together if
+those measurements are absent. Do not reconstruct missing contact histories by
+replaying actions into a fresh simulator. Keep reward-only privileged features
+separate from deployment observations.
+
+### 2. Collect, split and relabel
+
+Use the collection recipe in the relevant reward doc, checking current parser
+`--help`. Save immutable replay snapshots and behavior/target policy identities.
+Check live-versus-relabel reward parity, pre-reset successor observations,
+episode identity and label distribution. Split whole episodes/runs before
+normalization or calibration; fit statistics/physical reward thresholds on the
+designated training/calibration pool only. Report label imbalance and coverage.
+
+### 3. Train Q_r' with FQE
+
+Use the reward-specific trainer below, not an imagined universal trainer. Freeze
+the target actor and its sampling/noise contract. Record dataset sizes, updates,
+effective passes, network, normalization, seed/device and full resolved config.
+Validate on disjoint episodes; retain residuals by label class where useful.
+Low training loss alone is not Q calibration, ranking quality or intervention
+benefit. Choose variants on held-out evidence, not final comparison outcomes.
+
+### 4. Export and validate the artifact plus metadata
+
+Export weights and a versioned manifest together, without overwriting prior
+artifacts. Check a save/load round trip, normalization applied exactly once,
+finite predictions, action/observation semantics and rejection of incompatible
+schemas/policies. The minimum semantic handoff is:
+
+| Contract | Required information / consumer |
+|---|---|
+| Reward/return | Reward identity/version/formula parameters, units/timing, gamma, failure and timeout conventions; reward spec and Q loader |
+| Policy/action | Checkpoint hash, actor config, deterministic/stochastic convention, std multiplier/noise, ordered actions/scales, control dt/history; PolicySpec and artifact wrappers |
+| Q observations | Ordered named fields, dimensions, units/frames/timing, preprocessing and normalization; ObservationSpec, LegacyBinding and registered builders |
+| Network/artifact | Format/schema, architecture/activation, dimensions, weights/manifest hashes, normalization statistics; loader and optional Torch-to-JAX converter |
+| Training evidence | Dataset/run IDs, disjoint split IDs, calibration provenance, updates/seeds/config/revision, held-out reports and supported domain |
+| Prediction model | State/action/output specs, per-world parameters, dt/substeps, framework/device/batching/derivatives, asset/config hashes and approximations; DynamicsSpec/ModelIdentity |
+
+Not every legacy manifest contains these richer specs. Current supported formats
+use explicit versioned bindings in `learning/intervention/helpers/artifacts.py`;
+do not claim metadata has been saved when it exists only in a runtime adapter.
+For a new field/format, evolve writers, readers, compatibility checks and tests
+together. Never infer field meaning from vector width or a reward name.
+
+Policy and Q may use **different observations**. Resolve their builders
+independently for live and predicted states. A schema describes what is needed;
+it does not implement a new feature. A new field may require extending native
+state export, task-history capture or the predictor. Reject unsupported required
+fields rather than inserting zeros. CBF additionally needs a supported JAX Q/
+policy architecture and the complete forward derivative path through predicted
+observations. Test Torch/JAX outputs and gradients; DLPack is array exchange,
+not automatic model conversion. Model specs describe runtime physics resources,
+not a mandatory dependency embedded in every Q artifact.
+
+### 5. Evaluate with a frozen protocol
+
+First run a small functional/identity check, then the approved batch. Use
+`scripts/test_intervention.py` for the general API; study helpers under
+`docs/plans/supplements/intervention_testing/` demonstrate matched simultaneous
+comparisons but are **not generic trainers or reward plugins**. Inspect their
+fixed reward, task, policy, horizon and precision assumptions before reuse.
+Consult the batch protocol below; record actual raw rewards before claiming
+realized-return comparisons.
+
+### 6. Verify and hand off
+
+Independently reconstruct returns from per-transition records; verify initial
+pairing, counts, timing, failure masks and artifact identities. Report paired
+episode/world-level effects and uncertainty, not frame-level pseudo-replicates.
+Separate Q calibration, action ranking, controller outcomes and runtime speed.
+Save sanitized reports/scripts with the plan, raw data/artifacts outside git;
+include exact commands and hashes. Maintain the relevant reward docs, runtime
+guide and test catalog without duplicating historical tables in this skill.
 
 ## Three concrete reward paths
 
@@ -135,9 +256,12 @@ Use a reward-specific spec/format or a versioned generalization, and fail closed
   `next_actor_obs` is the clean pre-reset successor plus recording-only noise;
   it is never the post-reset observation. Preserve that distinction.
 - A label may use privileged simulator measurements (clean height, contacts,
-  tracking errors) if recorded, but the Q input must remain the actor
-  observation available at deployment. A privileged Q input creates a
-  non-deployable claim; report that limitation.
+  tracking errors) if recorded. The three existing training paths use their
+  declared actor-observation contract; future Q observations need not equal
+  policy observations, but must have explicit implemented schemas/builders and
+  be available in the claimed deployment setting. A privileged Q input limits
+  deployability; report it instead of presenting simulation access as hardware
+  availability.
 - A new reward must be a scalar per transition and use one explicit control
   interval. To match the original PPO reward, reuse
   `learning/offline/training_reward.py`: `TrainingRewardModel.step_terms()`
@@ -244,18 +368,26 @@ changing any changes what Q means.
   critic: score stored candidate actions with Q, realize their finite returns
   from the same states, and report Spearman, argmax hit rate, top-1 regret, and
   the Q-advantage-versus-realized-advantage correlation. Also report the realized
-  within-state spread and its across-seed stability, and treat the seed-to-seed
-  within-state rank correlation of the *same* controller as the ceiling a ranker
-  could reach. If that reliability is near zero, no ranker can help and the
-  negative result is a data/signal limit, not a training bug.
+  within-state spread and its across-seed stability. Low repeated-estimate rank
+  reliability can make the diagnostic inconclusive; it is not proof that no
+  ranker can help, a formal performance ceiling, or proof of a training bug.
 
 ## Artifact, evaluation, and playback
 
+- For the separate headless intervention API, use `learning/intervention/` and
+  `scripts/test_intervention.py`; see `docs/intervention_testing.md`. It loads
+  height, angular-velocity and contact Q artifacts without training them. Bind
+  policy and Q observations separately, validate ordered fields/scales against
+  runtime task data, and normalize only in the artifact wrapper. New features
+  require a registered observation implementation, not just matching widths.
+  CBF additionally requires supported differentiable JAX conversion and model
+  outputs. Its two soft penalties are experimental, not certified constraints.
+  Keep beta separate from the artifact discount and record any policy mismatch.
 - Export atomically (temporary directory then rename), refuse an existing
   destination, and write an exact manifest. Validate shape, positive
   observation standard deviations, finite predictions, format, and schema on
   load. Do not use silent defaults for a missing new field.
-- Evaluation must use independently initialized fixed states, the same
+- For fixed-action Q calibration/ranking, use fixed states, the same
   candidate actions, repeated stochastic continuations, and preserved trial/
   repetition IDs. Do not sort or re-pair seeds after collection. A candidate
   first action is followed by the frozen policy; predictions must refer to the
@@ -266,9 +398,10 @@ changing any changes what Q means.
   covariance across candidates, and effect size (mean difference, variance/SD);
   use a p-value as secondary evidence, not a substitute for the paired estimate.
   Do not claim a noise ceiling from a finite batch.
-- A persistent policy intervention is not `Q^pi` validation: executing Q every
-  decision changes the continuation policy and invalidates the nominal FQE
-  targets. Compare the original PPO return against the height/new-reward return
+- A persistent policy intervention is not `Q^pi` validation: choosing actions
+  with Q every decision changes the continuation policy. The nominal FQE
+  artifact still describes its original target policy, not the intervened one.
+  Compare the original PPO return against the height/new-reward return
   with `training_reward.py` / `reward_tradeoff.py`; report the tradeoff and
   missing-feature limitations explicitly.
 - `maxq` selects the highest Q among eight stochastic draws. `rejection`
@@ -283,6 +416,153 @@ changing any changes what Q means.
   state checks, and compare each `insert_step` only against its own measured
   return. Headless playback is a wiring smoke, not viewer or Q-quality evidence;
   manual CPU viewer validation remains separate.
+
+## Matched batch evaluation protocol
+
+### Specify controllers and geometry explicitly
+
+- `plain` in the general tester is **deterministic mean**, not a sampled action.
+  Name stochastic plain separately and record its std/noise distribution.
+  Include deterministic plain when evaluating CBF: comparing only to stochastic
+  plain cannot isolate improvement over CBF's own mean-action nominal policy.
+- MaxQ chooses the highest-Q stochastic candidate; record K, std multiplier,
+  whether the mean is included, tie order and invalid-candidate handling. Legacy
+  studies used8draws without the mean; nearest-feasible uses mean-plus-draws.
+  Pair Gaussian perturbations across stochastic/MaxQ branches when requested.
+  Reducing std changes the behavior distribution even with the same policy hash.
+- CBF currently uses unconstrained soft penalties and fixed-budget Adam, not a
+  hard QP. State all settings. Current defaults: prediction physicsfloat32,
+  inherited solver tolerance (1e-8 in the measured Go2 model), float64 Q/policy
+  proxy/Adam,2updates,lr0.03,beta0.9,tau0.1,m_b=m_c=10. Confirm current parser and
+  source; historical helpers may explicitly pinfloat64. Prediction settings
+  must not silently change evaluator physics. These are experimental defaults,
+  not task-independent optimal values or a safety guarantee.
+- Ordinary inference/selection/CBF support batched inputs. MPPI currently rejects
+  multiple independent evaluator worlds (B>1); its K candidate worlds are not
+  B independent experiments. Never silently serialize an unsupported request.
+- Within a batch, worlds may have varied randomized domains. Across methods,
+  pair the **same domain and starting state by world ID**: masses, friction,
+  gains, native state/warmstart, commands, gait phase and task/action history.
+  A common seed alone does not prove equality. Save and verify snapshots; use
+  explicit numerical tolerances where approved, retain differences and do not
+  claim bitwise long-horizon Warp replay.
+- If the user asks for no sequential runs, methods must advance together in
+  the evaluator batch. Capacity-check the combined geometry; don't silently
+  substitute separately completed runs. Per-world dynamic solver parameters
+  can support a single vmapped sweep; prove equivalence to fixed settings first.
+  Never change objective scaling by averaging losses across worlds.
+
+### Freeze duration, thresholds and comparisons
+
+- State steps **and seconds**:1000steps at0.02s is20seconds. Configure the episode
+  limit accordingly for continuous runs. Four5-second episodes are not one
+  continuous20-second trial; neither is a250-step first-episode subset. Obtain
+  approval before shortening, resetting or changing which episodes count.
+- Specify fresh-reset versus mid-gait insertion starts, prefix duration,
+  observation noise, held/resampled commands and pushes. Begin intervention and
+  reward accumulation at the agreed step; compilation/warmup must not advance
+  the evaluator or consume measured RNG/plan state.
+- Freeze physical reward thresholds separately from the **Q threshold theta**.
+  Calibrate theta on independent designated data under the stated nominal policy;
+  do not reuse arbitrary values across reward scales. A median-Q set is a return
+  superlevel set, not a physical safety label. Reuse fixed calibration when
+  comparing new seeds/configurations unless recalibration is explicitly planned.
+- Check policy identity beyond hash: noise, std, normalization, observation
+  timing/history and deterministic versus stochastic continuation matter. A
+  mismatch override is an explicitly recorded experiment, not a compatibility
+  fix or evidence that Q estimates the changed nominal return.
+- Preserve retained-baseline provenance. Comparisons to previous runs must have
+  matching contracts/initial states and disclose batch-layout/numerical drift.
+  Never rerun a baseline the user explicitly asked to retain, or present a
+  cross-run comparison as a simultaneous paired experiment.
+
+### Record enough to answer the actual questions
+
+At every transition, retain method/config, seed/world/episode/step, active mask,
+actual action, **raw r'**, reward source features (e.g. height or per-foot load
+and bodyweight), pre-reset failure/timeout flags and task tracking metrics.
+Record initial states/model parameters and exact artifact/config hashes.
+For CBF, also record numerical status, both final margins, predicted successor
+margin, actual pre-reset successor nominal Q, and action change. Capture the
+last successor explicitly; shifting next-row logs loses the final transition.
+
+- Realized return is `sum_t gamma**t * r'_t` with the declared failure convention
+  and horizon. Score the first post-action reward with weight1. Distinguish
+  finite horizon, analytic absorbing continuation and bootstrapped estimates;
+  a Q estimate must not be substituted for a missing measured reward.
+- Contact exceedance totals alone cannot reconstruct discounted contact return:
+  timestamps are required. Physical exceedance on a terminal frame can be
+  reported separately even when the contact reward is masked tozero.
+- Report physical contact exceedance, return, tracking, height, failures/exposure,
+  action-change frequency/magnitude and runtime. Keep physical threshold
+  violations separate from learned-Q set occupancy. Do not drop failed worlds
+  or reset them into a survivor-only comparison without disclosing the protocol.
+- Use paired world/episode units for bootstrap intervals, stratify by seed when
+  appropriate, report per-seed effects and distinguish pointwise from adjusted
+  intervals. Frames are correlated, not independent replicates. No detected
+  difference is not equivalence, and a favorable single seed is not robustness.
+- Time warmed controller calls with GPU synchronization and state what capture,
+  exchange, physics, logging, startup and compilation are included. Do not compare
+  an isolated solve against a prior full-step time as a precise speedup. The50ms
+  single-robot target is not a batch simulation deadline. Record throughput,
+  memory and total elapsed time; honor agreed wall-time guards and mark timeout
+  outputs incomplete rather than shortening the horizon silently.
+
+### Check predicted feasibility against actual successors
+
+For the current action-referenced convention, define
+`b = Q(s,a)-theta` and
+`c = Q(F(s,a),pi(F(s,a)))-theta-(1-beta)*b`, with0<beta<=1.
+Closed-set predicted feasibility requires **both b>=0 and c>=0**, not merely a
+finite optimizer result. It implies predicted successor margin
+`c+(1-beta)*b>=0`, not guaranteed membership in the actual evaluator.
+
+Count actual `Q(s',pi(s'))<theta` among live transitions with both predicted
+margins satisfied; report numerator, denominator, terminal handling, near-zero
+precision/tolerance choices and missing observations. Report direct predicted
+successor-membership checks separately when b/c feasibility was not required.
+Keep raw terminal-state neural Q separate from artifact terminal continuation.
+Existing m1/30/100 logs without successor Q cannot answer this retrospectively;
+never reconstruct nominal successor Q from the next chosen-action Q margin.
+
+## Environment and validation handoff
+
+For the current Linux NVIDIA simulation stack, use the independent project from
+the product root; it avoids requiring optional VSim/Unitree installations:
+
+```bash
+uv sync --project environments/simulation --frozen
+XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --project environments/simulation --frozen \
+  python environments/simulation/check_gpu.py
+uv run --project environments/simulation --frozen python scripts/train_contact_q.py --help
+uv run --project environments/simulation --frozen python scripts/test_intervention.py --help
+```
+
+The three reward-specific docs above own full training invocations; inspect the
+selected trainer's current parser before filling paths/budgets. For an existing
+compatible Q, the generic evaluator pattern is (supply real paths and a calibrated
+theta; this example is not itself a matched multi-method20-second study):
+
+```bash
+XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --project environments/simulation --frozen \
+  python scripts/test_intervention.py --method cbf --policy <checkpoint.pt> \
+  --q-artifact <artifact-directory> --threshold <calibrated-theta> \
+  --batch-size <B> --steps <steps> --seed <seed> --output <new-output-directory>
+```
+
+The generic runner's task episode limit/reset behavior still applies; `--steps`
+alone does not change it. Read the matched-study helper/source when continuous
+episodes or simultaneous methods are required; extend approved code rather than
+invent CLI flags. The tester does not automatically implement every new reward's
+raw-return logger, stochastic baseline or metadata schema.
+
+Minimum gates: analytic reward/terminal tests; episode split/schema/round-trip
+tests; loader/action/observation compatibility; Torch/JAX parity and forward
+derivatives when CBF is used; real model/history/domain/partial-reset checks;
+small functional evaluation; independent recorded-return reconstruction. Consult
+`tests/TEST_CATALOG.md` and the testing skill for exact markers/oracles. Default
+pytest does not include all colocated or GPU tests. A locked environment install,
+skipped GPU test, low Bellman loss or finite action is not end-to-end evidence.
 
 ## Current reference commands
 All three reward paths have implemented entry points; do not invent flags. For a new

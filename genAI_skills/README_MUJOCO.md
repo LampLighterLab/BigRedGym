@@ -8,6 +8,16 @@ RL training framework for legged robots. Physics backends:
 
 ## Quick Start
 
+### Simulation-only intervention environment
+
+For the intervention investigation/implementation, a separate Linux/NVIDIA uv
+project lives in [`environments/simulation`](../environments/simulation/README.md).
+It installs Q2 editable plus Warp, JAX/MJX, Optax, and MPPI without the missing
+VSim wheel or Unitree checkout. From the product root, use
+`uv sync --project environments/simulation --frozen` and the same `--project`
+flag for runs. It has its own lock and `.venv`; it does not alter the root
+environment. See its README for GPU validation and evidence limits.
+
 ### CORL artifact smoke example
 
 The optional source submodule `thirdparty/CORL` contains a dependency-light IQL
@@ -362,6 +372,16 @@ Do not put credentials in the template. Orphaned sweep examples and historical
 campaign launchers are no longer maintained workflows.
 
 ## Limitations and validation scope
+
+Prediction consumers can request an owned static model description with
+`describe_prediction_model()`. Warp additionally provides
+`capture_prediction_state(env_ids)` for nonsleeping Euler worlds. Snapshots
+contain selected native integration inputs and realized friction/mass/inertia
+parameters (including derived mass constants), on the backend device. Static
+model descriptions alone do not contain per-world randomization. These native
+records are distinct from canonical task observations and omit task history,
+PD settings, and random-generator state. The snapshot tests establish a narrow
+one-step native consumer check, not complete task prediction or bitwise replay.
 
 The historical `evaluate_height_q_batched.py --insert_step` results do not
 establish fixed-state variance/ranking precision: prefix states vary between

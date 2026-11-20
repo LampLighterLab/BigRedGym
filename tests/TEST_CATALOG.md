@@ -9,6 +9,50 @@ limitations and evidence boundaries are recorded in
 
 ## Reading the review
 
+### Intervention library and headless tester
+
+Use the independent `environments/simulation` project for the complete optional
+GPU stack. `learning/intervention/test_jax_artifacts.py` compares all three saved-Q
+formats and normalized/unnormalized actors against Torch values and derivatives;
+unknown layers fail. `test_mppi.py` exercises the actual released MPPI library on
+analytic dynamics: B>1 rejection, owned RNG, warmup and reset repeatability.
+
+`test_intervention_prediction.py` uses real Go2Trot/Warp and approximate MJX:
+prediction-world ownership, one-step observation/native-state agreement,
+history, independent randomized model parameters, batch-versus-single
+prediction and forward finite differences. It records unsupported collision
+exclusions; the probes do not certify contact derivatives or all-fall fidelity.
+Prediction-config tests reject invalid precision/tolerance, assert evaluator
+immutability, check model/data/observation precision and scalar-output forward
+derivatives for loose-tolerance f64 and original-tolerance f32. Outer Q/optimizer
+x64 remains enabled and action derivatives remain f64 across the physics cast.
+These smooth-state checks do not establish full-contact accuracy or speedups.
+
+`test_intervention_evaluation.py` uses synthetic checkpoints and Q artifacts to
+test the public runner: deterministic repeated trials, batched actions,
+pre-reset timeout logging, reset handling and invalid batch/latency requests.
+These are functionality oracles, not learned-controller quality evidence.
+Real-artifact smoke/timing/profiling results live in the intervention plan.
+
+`test_mujoco_prediction_export.py` checks ownership of build-time native model
+copies, GPU snapshot ordering and duplicate selection, partial-reset freshness,
+and distinct randomized mass parameters. Its one-step native consumer oracle
+copies only the exported inventory into separate Warp worlds and compares qpos
+and qvel. This is not yet full Go2Trot history/PD/MJX prediction parity.
+`learning/intervention/test_contracts.py` rejects unknown observation builders,
+equal-width semantic mismatches, incompatible prediction frames, missing
+forward derivatives, unsupported batches, and incomplete control intervals.
+
+`learning/intervention/test_q_intervention.py` uses analytic scores to distinguish
+max-Q, nearest-feasible, and first-feasible selection, including ties and invalid
+rows. Stable-ID random streams are checked against single-world/permuted batches
+and partial resets. `test_artifacts.py` compares all three legacy Q loaders with
+the new wrapper, including normalization, policy identity, and scale/timing checks.
+`test_objectives.py` checks closed-set penalty algebra and forward derivatives;
+`test_solvers.py` checks independent fixed-budget Adam updates, numerical failure
+isolation, and optional GPU output placement. These do not establish robot-model
+fidelity, controller quality, end-to-end latency, or absence of device transfers.
+
 `test_fixed_state_variance.py` uses analytic shared-noise returns to verify
 state-major candidate indexing, covariance-preserving paired contrasts and
 repeated-batch variance, observed terminal rewards plus absorbing tails, and a

@@ -1156,3 +1156,19 @@ recording differ by 5–8 % in thresholds, verified by a matched stochastic repl
 several — fixed with two regressions. No todos added. Ranking and intervention
 are conditional on 128 fixed insertion states from one prefix at `model_616`;
 Warp restore is not bitwise, so returns are paired comparisons.
+
+## [2026-11-19] Edit — intervention implementation and validation recorded
+
+Awaiting review, with measured latency, transfer and reproducibility limitations
+retained in [intervention_testing_plan.md](plans/intervention_testing_plan.md).
+
+## [2026-11-20] Edit — paired studies and MJX prediction options validated
+
+Recorded the controller comparisons and two-config precision/tolerance study in
+[intervention_testing_plan.md](plans/intervention_testing_plan.md); awaiting review.
+
+## [2026-11-20] Trial — intervention pipeline completed and archived
+
+Completed validation and the end-to-end offline-Q skill; folded and archived
+[intervention_testing_plan.md](plans/intervention_testing_plan.md) with execution
+evidence preserved. Completion and commit authorized; no todos added.
