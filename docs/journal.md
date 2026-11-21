@@ -1172,3 +1172,19 @@ Recorded the controller comparisons and two-config precision/tolerance study in
 Completed validation and the end-to-end offline-Q skill; folded and archived
 [intervention_testing_plan.md](plans/intervention_testing_plan.md) with execution
 evidence preserved. Completion and commit authorized; no todos added.
+
+## [2026-11-21] Edit — nominal CBF comparison verified
+
+Recorded the retained-baseline comparison and successor-feasibility audit in
+[nominal_cbf_plan.md](plans/nominal_cbf_plan.md); awaiting review.
+
+## [2026-11-21] Edit — low/high friction comparison verified
+
+Recorded the simultaneous matched three-controller study and stratified audit in
+[friction_cbf_plan.md](plans/friction_cbf_plan.md); awaiting review.
+
+## [2026-11-21] Edit — nominal/friction studies accepted and archived
+
+Archived [nominal_cbf_plan.md](plans/nominal_cbf_plan.md) and
+[friction_cbf_plan.md](plans/friction_cbf_plan.md) in place; user authorized their
+commit and chose nominal physics as the preferred future CBF default.
