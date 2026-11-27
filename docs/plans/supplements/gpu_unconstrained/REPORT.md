@@ -1,5 +1,9 @@
 # Unconstrained first-order optimization of the Q-derived intervention objective
 
+Retention note (2026-11-21): local evidence/recipes are in ignored `artifacts/`.
+See [artifact relocation and environment rebuild notes](../intervention_testing/ARTIFACTS.md).
+Historical temporary environment paths below are no longer live environments.
+
 **Chosen configuration for now** (measured, §17.7): Adam, `K = 2`,
 `lr = 0.03`, `m_b = m_c = 10`, `beta = 0.9`, `tau = 0.1`, `theta` = median.
 That is ~0.06 action units per decision, a bias of ~0.07 units, and no

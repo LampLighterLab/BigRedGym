@@ -1,5 +1,9 @@
 # Single-QP continuous-time CBF from a small-step MJX predictor — investigation report
 
+Retention note (2026-11-21): local evidence/recipes are in ignored `artifacts/`.
+See [artifact relocation and environment rebuild notes](../intervention_testing/ARTIFACTS.md).
+Historical temporary environment paths below are no longer live environments.
+
 **Status:** investigation complete, 2026-11-18. Disposable feasibility work. No
 product source, config, lockfile, `.venv`, artifact or log under `BigRedGym/`
 was modified; the only product writes are this report plus `prompt.md`,

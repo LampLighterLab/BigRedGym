@@ -1,5 +1,9 @@
 # Go2Trot MJX-JAX feasibility investigation — REPORT
 
+Retention note (2026-11-21): local evidence/recipes are in ignored `artifacts/`.
+See [artifact relocation and environment rebuild notes](../intervention_testing/ARTIFACTS.md).
+Historical temporary environment paths below are no longer live environments.
+
 Experiment directory: `/tmp/opencode/mjx-go2trot-20261115-a`
 
 Date: 2026-11-15

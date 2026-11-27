@@ -1188,3 +1188,14 @@ Recorded the simultaneous matched three-controller study and stratified audit in
 Archived [nominal_cbf_plan.md](plans/nominal_cbf_plan.md) and
 [friction_cbf_plan.md](plans/friction_cbf_plan.md) in place; user authorized their
 commit and chose nominal physics as the preferred future CBF default.
+
+## [2026-11-21] Edit — artifact retention and environment cleanup verified
+
+Retained inventoried evidence in ignored product artifacts, removed checked old
+environments and passed post-cleanup tests; details in
+[artifact_retention_cleanup_plan.md](plans/artifact_retention_cleanup_plan.md).
+
+## [2026-11-27] Edit — artifact cleanup folded and archived
+
+Archived [artifact_retention_cleanup_plan.md](plans/artifact_retention_cleanup_plan.md)
+in place with verification history preserved; user authorized the BRG commit.

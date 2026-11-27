@@ -2,7 +2,8 @@
 
 import argparse
 import json
-from pathlib import Path
+
+from retained_paths import retained_path
 
 import numpy as np
 import torch
@@ -10,7 +11,7 @@ import torch
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", type=retained_path)
     args = parser.parse_args()
     p = args.directory
     metadata = json.loads((p / "provenance.json").read_text())
@@ -29,7 +30,9 @@ def main():
             )
     if "initial_source" in metadata and metadata["initial_source"] != "None":
         source = torch.load(
-            metadata["initial_source"], map_location="cpu", weights_only=True
+            retained_path(metadata["initial_source"]),
+            map_location="cpu",
+            weights_only=True,
         )
         for key, value in snapshot.items():
             torch.testing.assert_close(value[:128], source[key][:128], atol=0, rtol=0)

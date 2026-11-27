@@ -2,7 +2,8 @@
 
 import argparse
 import json
-from pathlib import Path
+
+from retained_paths import retained_path
 
 import numpy as np
 import torch
@@ -10,7 +11,7 @@ import torch
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("directory", type=Path)
+    cli.add_argument("directory", type=retained_path)
     args = cli.parse_args()
     root = args.directory
     meta = json.loads((root / "provenance.json").read_text())
@@ -18,7 +19,9 @@ def main():
     initial = torch.load(
         root / "initial-state.pt", weights_only=True, map_location="cpu"
     )
-    source = torch.load(meta["initial_source"], weights_only=True, map_location="cpu")
+    source = torch.load(
+        retained_path(meta["initial_source"]), weights_only=True, map_location="cpu"
+    )
     for key, value in initial.items():
         torch.testing.assert_close(value, source[key][:128], atol=0, rtol=0)
     assert meta["total_worlds"] == 128 and meta["steps"] == 1000
@@ -84,7 +87,9 @@ def main():
     ):
         np.testing.assert_allclose(value, summary[key], rtol=0, atol=1e-10)
     assert int((~alive).sum()) == summary["failures"]
-    old = json.loads((Path(meta["reference"]) / "summary.json").read_text())["groups"]
+    old = json.loads((retained_path(meta["reference"]) / "summary.json").read_text())[
+        "groups"
+    ]
     draws = np.random.default_rng(20261121).integers(128, size=(10000, 128))
     for name, result in summary["paired_differences"].items():
         diff = returns - np.asarray(old[name]["returns"])

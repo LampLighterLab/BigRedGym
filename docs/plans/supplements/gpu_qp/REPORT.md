@@ -1,5 +1,9 @@
 # GPU QP, SQP and NLP for a discrete-time Q-derived CBF — investigation report
 
+Retention note (2026-11-21): local evidence/recipes are in ignored `artifacts/`.
+See [artifact relocation and environment rebuild notes](../intervention_testing/ARTIFACTS.md).
+Historical temporary environment paths below are no longer live environments.
+
 **Status:** investigation complete, 2026-11-15. Disposable feasibility work; no
 product source, config, lockfile, `.venv` or artifact was modified.
 

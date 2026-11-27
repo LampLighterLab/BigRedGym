@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from paired_contact import pair_worlds
+from retained_paths import retained_path
 from scripts.test_intervention import strict_json, task_registry
 from learning.intervention.cbf import CBFController
 from learning.intervention.dynamics.mjx import MJXModel, MJXPredictionConfig
@@ -67,9 +68,9 @@ def check_weight_equivalence():
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("--policy", type=Path, required=True)
-    cli.add_argument("--q-artifact", type=Path, required=True)
-    cli.add_argument("--reference", type=Path, required=True)
+    cli.add_argument("--policy", type=retained_path, required=True)
+    cli.add_argument("--q-artifact", type=retained_path, required=True)
+    cli.add_argument("--reference", type=retained_path, required=True)
     cli.add_argument("--output", type=Path, required=True)
     args = cli.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)

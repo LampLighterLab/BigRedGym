@@ -2,7 +2,8 @@
 
 import argparse
 import json
-from pathlib import Path
+
+from retained_paths import retained_path
 
 import numpy as np
 import torch
@@ -10,7 +11,7 @@ import torch
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("directory", type=Path)
+    cli.add_argument("directory", type=retained_path)
     root = cli.parse_args().directory
     meta = json.loads((root / "provenance.json").read_text())
     summary = json.loads((root / "summary.json").read_text())

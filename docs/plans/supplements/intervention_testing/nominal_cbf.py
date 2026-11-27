@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from paired_contact import pair_worlds
+from retained_paths import retained_path
 from gym.envs.base.domain_randomization import apply_domain_randomization_override
 from gym.utils.helpers import class_to_dict
 from scripts.test_intervention import strict_json, task_registry
@@ -49,9 +50,9 @@ def nominal_state(state, nominal):
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("--policy", type=Path, required=True)
-    cli.add_argument("--q-artifact", type=Path, required=True)
-    cli.add_argument("--reference", type=Path, required=True)
+    cli.add_argument("--policy", type=retained_path, required=True)
+    cli.add_argument("--q-artifact", type=retained_path, required=True)
+    cli.add_argument("--reference", type=retained_path, required=True)
     cli.add_argument("--output", type=Path, required=True)
     args = cli.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)

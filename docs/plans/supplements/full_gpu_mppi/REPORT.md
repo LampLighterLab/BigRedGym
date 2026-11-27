@@ -1,5 +1,9 @@
 # Fully GPU MPPI for Q2 Go2Trot — feasibility investigation
 
+Retention note (2026-11-21): local evidence/recipes are in ignored `artifacts/`.
+See [artifact relocation and environment rebuild notes](../intervention_testing/ARTIFACTS.md).
+Historical temporary environment paths below are no longer live environments.
+
 **Status:** investigation complete, 2026-11-15. Q2 product source, configuration,
 dependencies and `.venv` were not modified.
 
