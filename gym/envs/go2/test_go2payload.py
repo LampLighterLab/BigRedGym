@@ -140,6 +140,40 @@ def test_raw_action_rate_sees_jitter_the_ema_hides():
     assert applied.square().mean() < 0.5 * 0.04
 
 
+def _foot_task(foot_z, contact_fz=(0.0,) * 4, foot_vx=(0.0,) * 4):
+    """FL and RR at mid-swing, FR and RL at mid-stance; feet are bodies 0-3."""
+    task = Go2Payload.__new__(Go2Payload)
+    task.cfg = SimpleNamespace(reward_settings=SimpleNamespace(swing_height=0.08))
+    task.phase = torch.full((1, 1), 1.5 * torch.pi)
+    task._gait_phase_offsets = torch.tensor([0.0, torch.pi, torch.pi, 0.0])
+    task.feet_indices = torch.arange(4)
+    task._rigid_body_pos = torch.zeros(1, 4, 3)
+    task._rigid_body_pos[..., 2] = torch.tensor(foot_z)
+    task._rigid_body_lin_vel = torch.zeros(1, 4, 3)
+    task._rigid_body_lin_vel[..., 0] = torch.tensor(foot_vx)
+    task.contact_forces = torch.zeros(1, 4, 3)
+    task.contact_forces[..., 2] = torch.tensor(contact_fz)
+    return task
+
+
+def test_swing_height_penalizes_dragging_swing_feet_only():
+    on_ground = 0.022
+    dragging = _foot_task([on_ground] * 4)
+    # Both swing feet are a full apex short; stance feet don't count.
+    torch.testing.assert_close(dragging._reward_swing_height(), torch.tensor([-0.5]))
+
+    lifted = _foot_task([on_ground + 0.10, on_ground, on_ground, on_ground + 0.08])
+    torch.testing.assert_close(lifted._reward_swing_height(), torch.tensor([0.0]))
+
+
+def test_feet_slip_counts_light_contact_but_not_airborne_feet():
+    # FL drags under light load, FR is a planted stance foot, RR moves in air.
+    task = _foot_task(
+        [0.022] * 4, contact_fz=(5.0, 80.0, 80.0, 0.0), foot_vx=(1.0, 0.0, 0.0, 2.0)
+    )
+    torch.testing.assert_close(task._reward_feet_slip(), torch.tensor([-0.25]))
+
+
 def test_policy_runs_at_50hz_over_200hz_physics():
     from gym.envs.go2.go2payload_config import Go2PayloadCfg, Go2PayloadRunnerCfg
     from gym.utils.task_registry import task_registry

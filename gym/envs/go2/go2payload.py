@@ -131,6 +131,36 @@ class Go2Payload(Go2Trot):
         """Penalize one-step changes in the policy output before smoothing."""
         return -(self.raw_action - self.last_raw_action).square().mean(dim=1)
 
+    def _swing_height_target(self):
+        """Half-sine foot clearance over each scheduled swing, zero in stance."""
+        # Configs saved before the swing-height reward existed use 8 cm, which
+        # is what the reference gait's swing flexion gives at 0.30 m.
+        apex = getattr(self.cfg.reward_settings, "swing_height", 0.08)
+        return apex * torch.relu(-torch.sin(self._leg_phases()))
+
+    def _foot_clearance(self):
+        """Bottom of the 22 mm foot sphere above the flat ground plane."""
+        return self._rigid_body_pos[:, self.feet_indices, 2] - 0.022
+
+    def _reward_swing_height(self):
+        """Penalize swing feet below the profile, so lifting late or landing
+        early costs too. Linear, so a few cm short still matters; higher is free.
+        """
+        apex = getattr(self.cfg.reward_settings, "swing_height", 0.08)
+        target = self._swing_height_target()
+        shortfall = torch.relu(target - self._foot_clearance()) / apex
+        return -shortfall.mean(dim=1)
+
+    def _reward_feet_slip(self):
+        """Penalize horizontal foot speed while the foot touches the ground.
+
+        A binary contact, unlike swing_contact's load smoothstep, so a lightly
+        loaded foot dragging forward is not nearly free.
+        """
+        contact = self.contact_forces[:, self.feet_indices, 2] > 1.0
+        speed = self._rigid_body_lin_vel[:, self.feet_indices, :2].square().sum(-1)
+        return -(contact * speed).mean(dim=1)
+
     def _reward_orientation(self):
         error = self.projected_gravity[:, :2].square() / 0.1
         return torch.exp(-error).sum(dim=1)

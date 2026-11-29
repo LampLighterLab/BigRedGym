@@ -33,6 +33,11 @@ class Go2PayloadCfg(Go2TrotCfg):
             com_offset_range = [[-0.05, 0.05], [-0.02, 0.02], [-0.01, 0.02]]
             size = [0.2, 0.12, 0.08]
 
+    class reward_settings(Go2TrotCfg.reward_settings):
+        # Swing-foot apex clearance [m] for swing_height; the reference gait's
+        # swing flexion lifts the foot about this much at 0.30 m.
+        swing_height = 0.08
+
     class scaling(Go2TrotCfg.scaling):
         dof_pos_target = 4 * [0.2, 0.5, 0.5]
         base_height_target = 0.3
@@ -88,6 +93,10 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
                 # action_rate sees the smoothed target; this sees the raw
                 # output, so the EMA can't hide jitter from the reward.
                 raw_action_rate = 0.1
+                # Hardware dragged its feet: the Nov24 policy spent ~40% of
+                # scheduled swing below 2 cm and ~20% of it in contact.
+                swing_height = 3.0
+                feet_slip = 1.0
 
     class runner(Go2TrotRunnerCfg.runner):
         experiment_name = "go2payload"
