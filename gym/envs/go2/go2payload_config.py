@@ -85,6 +85,9 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
                 min_base_height = 0.0
                 tracking_base_height = 4.0
                 hip_splay = 0.5
+                # action_rate sees the smoothed target; this sees the raw
+                # output, so the EMA can't hide jitter from the reward.
+                raw_action_rate = 0.1
 
     class runner(Go2TrotRunnerCfg.runner):
         experiment_name = "go2payload"

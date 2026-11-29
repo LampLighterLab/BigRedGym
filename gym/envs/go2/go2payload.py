@@ -29,6 +29,9 @@ class Go2Payload(Go2Trot):
             device=self.device,
         )
         self._init_action_smoothing()
+        # Policy output before the EMA, so the reward sees jitter it filters.
+        self.raw_action = torch.zeros_like(self.dof_pos_target)
+        self.last_raw_action = torch.zeros_like(self.dof_pos_target)
 
     def _init_action_smoothing(self):
         """Same EMA as the deploy runner: alpha = 1 - exp(-ctrl_dt / tau)."""
@@ -44,11 +47,14 @@ class Go2Payload(Go2Trot):
 
     def _pre_decimation_step(self):
         super()._pre_decimation_step()
+        self.last_raw_action[:] = self.raw_action
+        self.raw_action[:] = self.dof_pos_target
         # The actor observes the smoothed target, matching deploy's last_action.
         self.dof_pos_target = self._smooth_dof_pos_target(self.dof_pos_target)
 
     def _reset_idx(self, reset_mask):
         super()._reset_idx(reset_mask)
+        masked_update(self.raw_action, self.dof_pos_target, reset_mask)
         self._update_payload_observation()
 
     def _resample_commands(self, command_mask):
@@ -120,6 +126,10 @@ class Go2Payload(Go2Trot):
         """Absolute planar error, so missing 0.5 m/s costs the same at any speed."""
         error = (self.commands[:, :2] - self.base_lin_vel[:, :2]).norm(dim=1)
         return self._sqrdexp(error) - 0.2 * error
+
+    def _reward_raw_action_rate(self):
+        """Penalize one-step changes in the policy output before smoothing."""
+        return -(self.raw_action - self.last_raw_action).square().mean(dim=1)
 
     def _reward_orientation(self):
         error = self.projected_gravity[:, :2].square() / 0.1

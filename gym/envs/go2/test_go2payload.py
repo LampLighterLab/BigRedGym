@@ -123,6 +123,23 @@ def test_smoothing_is_off_when_disabled_or_absent_from_saved_configs(control):
     torch.testing.assert_close(task._smooth_dof_pos_target(new), new)
 
 
+def test_raw_action_rate_sees_jitter_the_ema_hides():
+    task = _smoothing_task(action_ema_time_const=0.02)
+    task.dof_pos_history = torch.zeros(1, 36)
+    task.raw_action = torch.zeros(1, 12)
+    task.last_raw_action = torch.zeros(1, 12)
+    # Alternating 25 Hz jitter, applied the way step() does it.
+    for sign in (1.0, -1.0, 1.0, -1.0):
+        task.dof_pos_target = torch.full((1, 12), 0.1 * sign)
+        task._pre_decimation_step()
+        task.dof_pos_history = task.dof_pos_history.roll(12)
+        task.dof_pos_history[:, :12] = task.dof_pos_target
+
+    torch.testing.assert_close(task._reward_raw_action_rate(), torch.tensor([-0.04]))
+    applied = task.dof_pos_history[:, :12] - task.dof_pos_history[:, 12:24]
+    assert applied.square().mean() < 0.5 * 0.04
+
+
 def test_policy_runs_at_50hz_over_200hz_physics():
     from gym.envs.go2.go2payload_config import Go2PayloadCfg, Go2PayloadRunnerCfg
     from gym.utils.task_registry import task_registry
