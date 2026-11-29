@@ -90,6 +90,10 @@ class EstimatorRunner(OnPolicyRunner):
             # * no policy gradient flows into the estimator
             estimate = self.se.predict(se_obs).detach()
         actor_obs = torch.cat((se_obs, extra, estimate), dim=-1)
+        # * safety against physics blow-ups (scaled obs are O(1)-O(10))
+        actor_obs = actor_obs.nan_to_num(0.0).clamp(-100.0, 100.0)
+        se_obs = se_obs.nan_to_num(0.0).clamp(-100.0, 100.0)
+        se_targets = se_targets.nan_to_num(0.0).clamp(-100.0, 100.0)
         return actor_obs, se_obs, se_targets
 
     def learn(self, states_to_log_dict=None):
@@ -102,7 +106,7 @@ class EstimatorRunner(OnPolicyRunner):
         self.alg.switch_to_train()
         self.se.state_estimator.train()
         actor_obs, se_obs, se_targets = self.get_actor_inputs(noisy=False)
-        critic_obs = self.get_obs(self.critic_cfg["obs"])
+        critic_obs = self.get_obs(self.critic_cfg["obs"]).nan_to_num(0.0).clamp(-100.0, 100.0)
         tot_iter = self.it + self.num_learning_iterations
         self.save()
 
@@ -165,7 +169,7 @@ class EstimatorRunner(OnPolicyRunner):
                     total_rewards = self.compute_total_rewards(rewards_dict)
 
                     actor_obs, se_obs, se_targets = self.get_actor_inputs()
-                    critic_obs = self.get_obs(self.critic_cfg["obs"])
+                    critic_obs = self.get_obs(self.critic_cfg["obs"]).nan_to_num(0.0).clamp(-100.0, 100.0)
 
                     transition.update(
                         {
@@ -255,7 +259,29 @@ class EstimatorRunner(OnPolicyRunner):
             combined = r_pos + scale * r_neg * self.env.dt
         else:
             combined = r_pos * torch.exp(scale * r_neg)
-        return (combined + r_term).sum(dim=0)
+        total_rewards = (combined + r_term).sum(dim=0)
+        # * safety: a physics blow-up in one env must not poison the critic
+        # * (go2_se_jump_real crashed twice with value losses of 1e14+);
+        # * normal per-step totals are O(1)
+        bad = ~torch.isfinite(total_rewards) | (total_rewards.abs() > 100.0)
+        if bad.any():
+            self._report_reward_spike(rewards_dict, bad)
+            total_rewards = torch.where(bad, torch.zeros_like(total_rewards), total_rewards)
+        return total_rewards
+
+    def _report_reward_spike(self, rewards_dict, bad):
+        n = getattr(self, "_n_spike_reports", 0)
+        self._n_spike_reports = n + 1
+        if n >= 5:
+            return
+        env_ids = bad.nonzero().flatten()[:3].tolist()
+        terms = {
+            k: rewards_dict[k][:, bad].abs().max().item()
+            for k in rewards_dict.keys()
+            if rewards_dict[k][:, bad].abs().max().item() > 10.0
+            or not torch.isfinite(rewards_dict[k][:, bad]).all()
+        }
+        print(f"[reward spike] it={getattr(self, 'it', '?')} envs={env_ids} terms={terms}", flush=True)
 
     @torch.no_grad
     def log_estimation_error(self, data):

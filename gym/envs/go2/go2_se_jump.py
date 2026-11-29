@@ -106,6 +106,12 @@ class Go2SEJump(Go2SE):
         gain = self.root_states[:, 2] - self.jump_start_height
         return near * (gain - j.max_height).clip(min=0.0)
 
+    def _reward_stand_still(self):
+        # * zero command and no jump: base drift speed (L2 norm, so even a
+        # * slow creep is penalized, unlike the exp tracking term); penalty
+        standing = (self.commands.abs().sum(dim=1) < 1e-3).float()
+        return standing * (1.0 - self._near_jump()) * self.base_lin_vel[:, :2].norm(dim=1)
+
     def _near_jump(self):
         return (self.jump_timer < self.cfg.jump.duration + 0.4).float()
 
@@ -157,13 +163,23 @@ class Go2SEJumpReal(Go2SEJump):
         self._last_cmd_target = torch.zeros(self.num_envs, n_act, device=self.device)
         self._applied_target = torch.zeros(self.num_envs, n_act, device=self.device)
         self.latency_blend = torch.zeros(self.num_envs, 1, device=self.device)
+        self._blown_up = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
 
     def _sample_latency(self, mask):
         lo, hi = self.cfg.sim2real.latency_blend
         a = lo + (hi - lo) * torch.rand(self.num_envs, 1, device=self.device)
         self.latency_blend[:] = torch.where(mask.unsqueeze(1), a, self.latency_blend)
 
+    def trigger_jump(self, mask=None):
+        # * no jumps while running fast: jumps at 2 m/s on ice mostly fell,
+        # * which taught it to stand still for fast commands (real9-real12)
+        if mask is None:
+            mask = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        mask = mask & (self.commands[:, 0].abs() <= self.cfg.sim2real.max_jump_vel_x)
+        super().trigger_jump(mask)
+
     def _pre_decimation_step(self):
+        self.commands[:, 0].clamp_(max=self.cfg.sim2real.max_vel_x)
         super()._pre_decimation_step()
         a = self.latency_blend
         self._applied_target[:] = a * self._last_cmd_target + (1 - a) * self.dof_pos_target
@@ -182,7 +198,138 @@ class Go2SEJumpReal(Go2SEJump):
         lim = self.actuated_torque_limits * frac
         return torch.maximum(torch.minimum(torques, lim), -lim).view(self.torques.shape)
 
+    # * ------------------------------------------------------------------
+    # * physics blow-up guard: real6 crashed with NaN actions after a
+    # * value-loss spike of 1e14; an env whose state goes non-finite or
+    # * absurd is zeroed (so obs/rewards stay finite) and terminated
+    # * ------------------------------------------------------------------
+
+    def _post_decimation_step(self):
+        rs = self.root_states
+        bad = ~(
+            torch.isfinite(rs).all(dim=1)
+            & torch.isfinite(self.dof_pos).all(dim=1)
+            & torch.isfinite(self.dof_vel).all(dim=1)
+        )
+        bad |= rs[:, 7:13].nan_to_num(1e9).abs().amax(dim=1) > 30.0
+        bad |= self.dof_vel.nan_to_num(1e9).abs().amax(dim=1) > 100.0
+        self._blown_up = bad
+        if bad.any():
+            m = bad.unsqueeze(1)
+            identity = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self.device)
+            rs[:, 0:3] = torch.where(m, rs[:, 0:3].nan_to_num(0.0).clip(-1e3, 1e3), rs[:, 0:3])
+            rs[:, 3:7] = torch.where(m, identity, rs[:, 3:7])
+            rs[:, 7:13].masked_fill_(m, 0.0)
+            self.base_quat[:] = rs[:, 3:7]
+            self.base_lin_vel.masked_fill_(m, 0.0)
+            self.base_ang_vel.masked_fill_(m, 0.0)
+            self.dof_vel.masked_fill_(m, 0.0)
+            self.dof_pos[:] = torch.where(m, self.default_dof_pos, self.dof_pos)
+            self.contact_forces.masked_fill_(bad.view(-1, 1, 1), 0.0)
+            self._rigid_body_pos[:] = torch.where(
+                bad.view(-1, 1, 1), rs[:, None, 0:3], self._rigid_body_pos
+            )
+            if hasattr(self, "_rigid_body_lin_vel"):
+                self._rigid_body_lin_vel.masked_fill_(bad.view(-1, 1, 1), 0.0)
+            self.torques.masked_fill_(m, 0.0)
+        super()._post_decimation_step()
+        self._track_fast_commands()
+
+    # * ------------------------------------------------------------------
+    # * adaptive speed curriculum: widen lin_vel_x only once commands near
+    # * the current top are tracked, so it never trains mostly on speeds it
+    # * cannot reach (that taught it to stand still, real9-real17)
+    # * ------------------------------------------------------------------
+
+    def _track_fast_commands(self):
+        if not hasattr(self, "_v_max"):
+            self._v_max = self.cfg.commands.curriculum.v_start
+            self._fast_sum = 0.0
+            self._fast_n = 0
+        s = self.cfg.sim2real
+        cmd = self.commands[:, 0]
+        fast = (cmd > self._v_max - s.curriculum_band) & (self._near_jump() == 0)
+        n = int(self.cfg.commands.resampling_time / self.dt)
+        fast &= (self.episode_length_buf % n) * self.dt > 1.0  # skip the speed-up phase
+        if fast.any():
+            self._fast_sum += (self.base_lin_vel[fast, 0] / cmd[fast]).sum().item()
+            self._fast_n += int(fast.sum().item())
+
+    def _reward_lin_vel_exp(self):
+        # * error relative to the command above 1 m/s: with a fixed sigma of
+        # * 0.25, running 0.7 m/s short at 3 m/s paid ~nothing while the
+        # * running penalties grew, so standing still scored better
+        # * (real17-real21). Unchanged for |cmd| <= 1 and for standing.
+        error = self.commands[:, :2] - self.base_lin_vel[:, :2]
+        scale = self.commands[:, :2].norm(dim=1).clamp(min=1.0)
+        sigma = self.cfg.reward_settings.lin_vel_tracking_sigma
+        return torch.exp(-error.square().sum(dim=1) / (sigma * scale.square()))
+
+    def update_command_curriculum(self, iteration):
+        c = self.cfg.commands.curriculum
+        s = self.cfg.sim2real
+        if not c.toggle:
+            return
+        if not hasattr(self, "_v_max"):
+            self._track_fast_commands()
+        if self._fast_n >= s.curriculum_min_samples:
+            ratio = self._fast_sum / self._fast_n
+            if ratio > s.curriculum_up:
+                self._v_max = min(self._v_max + s.curriculum_step, s.v_max_final)
+            elif ratio < s.curriculum_down:
+                self._v_max = max(self._v_max - s.curriculum_step, c.v_start)
+            if iteration % 10 == 0:
+                print(f"[speed curriculum] it={iteration} v_max={self._v_max:.2f} "
+                      f"track={ratio:.2f} n={self._fast_n}", flush=True)
+            self._fast_sum, self._fast_n = 0.0, 0
+        self.command_ranges["lin_vel_x"] = [-c.backward_ratio * self._v_max, self._v_max]
+
+    def _check_terminations_and_timeouts(self):
+        super()._check_terminations_and_timeouts()
+        self.terminated |= self._blown_up
+
+    def _resample_friction(self, reset_mask):
+        # * per-episode friction with extra slippery episodes (real8 fell on
+        # * nearly every mu 0.2 landing; startup sampling of 0.2-1.0 left
+        # * few envs that slippery). Skipped when the range is fixed (evals).
+        lo, hi = self.cfg.domain_randomization.startup.contact_friction_range
+        ids = reset_mask.nonzero().flatten()
+        if hi <= lo or ids.numel() == 0:
+            return
+        s = self.cfg.sim2real
+        n = ids.numel()
+        u = torch.rand(n, device=self.device)
+        slip_lo, slip_hi = s.slippery_friction_range
+        values = torch.where(
+            torch.rand(n, device=self.device) < s.slippery_prob,
+            slip_lo + (slip_hi - slip_lo) * u,
+            lo + (hi - lo) * u,
+        )
+        self._backend.set_contact_friction(ids, values)
+
+    def _resample_commands(self, command_mask):
+        super()._resample_commands(command_mask)
+        # * no fast running on ice: on slippery ground the 2 m/s commands
+        # * mostly ended in falls and taught real9 to stand still for any
+        # * fast command, so cap forward speed there
+        s = self.cfg.sim2real
+        # * at speed, cap turning to what the feet can grip (lateral accel
+        # * vx * yaw <= max_lat_acc) and shrink sideways commands: 2.4 m/s
+        # * with a 2 rad/s turn mostly fell and taught it to stand still
+        vx = self.commands[:, 0].abs()
+        yaw_max = (s.max_lat_acc / vx.clamp(min=1e-3)).clamp(max=self.command_ranges["yaw_vel"])
+        vy_max = (1.0 - s.vy_shrink * (vx - 1.0).clamp(min=0.0)).clamp(min=0.3)
+        vy_max = vy_max * self.command_ranges["lin_vel_y"]
+        self.commands[:, 2] = torch.where(command_mask, torch.maximum(torch.minimum(self.commands[:, 2], yaw_max), -yaw_max), self.commands[:, 2])
+        self.commands[:, 1] = torch.where(command_mask, torch.maximum(torch.minimum(self.commands[:, 1], vy_max), -vy_max), self.commands[:, 1])
+        icy = command_mask & (self._backend.contact_friction < s.icy_friction)
+        self.commands[:, 0] = torch.where(
+            icy, self.commands[:, 0].clamp(max=s.icy_max_vel_x), self.commands[:, 0]
+        )
+
     def _reset_idx(self, reset_mask):
+        # * friction first, so the commands drawn on reset see it
+        self._resample_friction(reset_mask)
         super()._reset_idx(reset_mask)
         self._sample_latency(reset_mask)
         m = reset_mask.unsqueeze(1)

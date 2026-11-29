@@ -380,11 +380,49 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
         # * walking first: slightly fewer jumps than go2_se_jump (3 s)
         mean_interval = 4.0
 
+    class commands(Go2SEJumpCfg.commands):
+        # * under the torque-speed curve even real1 cannot run past ~2 m/s;
+        # * training on 2-3.5 m/s commands taught it to stand still for any
+        # * fast command (2 m/s included), so cap at what is reachable
+        zero_command_prob = 0.3  # real18: drift back to 0.24 m/s at 0.25 once faster gaits were trained
+
+        class curriculum(Go2SEJumpCfg.commands.curriculum):
+            # * adaptive (Go2SEJumpReal.update_command_curriculum): starts
+            # * here and grows toward sim2real.v_max_final as speeds near the
+            # * top are tracked; never drops below this
+            v_start = 3.0  # real23 fine-tune: range held at 3.0 (real22 plateaued at ~3.0); real18-22 started at 2.3
+            v_gain = 0.0
+
     class sim2real:
         # * applied target = a * previous + (1 - a) * current, a per episode
         latency_blend = [0.0, 0.8]
         # * fraction of max joint speed where motor torque starts to drop
-        torque_speed_knee = 0.5
+        torque_speed_knee = 0.7  # real17: 0.5 capped running near 2 m/s
+        # * friction is resampled every episode; this share of episodes is
+        # * drawn from the slippery range, the rest from contact_friction_range
+        slippery_prob = 0.4
+        slippery_friction_range = [0.2, 0.4]
+        # * forward commands are capped below this friction
+        icy_friction = 0.4  # real11-13 at 0.3 still froze at 1.8+ m/s; real10 at 0.4 ran 2 m/s
+        icy_max_vel_x = 1.0
+        # * forward commands are clamped to this every step (training, play
+        # * and teleop), so 2.0 gets extra samples and faster keys stay safe
+        max_vel_x = 3.5  # paper top speed; real11-16 used 2.0
+        # * adaptive speed curriculum: commands within curriculum_band of the
+        # * top are watched; mean vx/cmd above curriculum_up widens the range
+        # * by curriculum_step per iteration, below curriculum_down narrows it
+        v_max_final = 3.8
+        # * at speed: yaw command <= max_lat_acc / vx, and the sideways range
+        # * shrinks by vy_shrink per m/s above 1 m/s (floor 30%)
+        max_lat_acc = 3.0
+        vy_shrink = 0.3
+        curriculum_band = 0.3
+        curriculum_up = 0.7  # real19: training tracking sat at 0.55-0.7 (turning, pushes, lag) while the clean eval tracked 2.5 m/s
+        curriculum_down = 0.45
+        curriculum_step = 0.0  # real23 fine-tune: frozen; real18-22 used 0.02
+        curriculum_min_samples = 200
+        # * jumps (random and Up arrow) only start below this forward command
+        max_jump_vel_x = 1.2
 
     class push_robots(Go2SEJumpCfg.push_robots):
         toggle = True
@@ -424,6 +462,13 @@ class Go2SEJumpRealRunnerCfg(Go2SEJumpRunnerCfg):
                 jump_tilt = -25.0  # real5: -20 still lifted the back slightly
                 # * rear lifting while the front stays down costs 1 per step
                 jump_leg_balance = -7.0  # real5: was -5
+                # * real6 still drifted 0.15 m/s standing: 0.15 m/s costs 1 per step
+                stand_still = -45.0  # real14: drift crept 0.03 -> 0.11 m/s at -33
+
+    class algorithm(Go2SEJumpRunnerCfg.algorithm):
+        # * fine-tuning: checkpoints 400 its apart swung 54/54 <-> 39/54
+        # * jumps at desired_kl 0.01, so take smaller policy steps
+        desired_kl = 0.005  # real23 fine-tune for jumps; real17-22 used 0.01 to learn speed
 
     class runner(Go2SEJumpRunnerCfg.runner):
         experiment_name = "go2_se_jump_real"
