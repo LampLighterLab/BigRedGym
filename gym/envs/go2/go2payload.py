@@ -32,6 +32,32 @@ class Go2Payload(Go2Trot):
         # Policy output before the EMA, so the reward sees jitter it filters.
         self.raw_action = torch.zeros_like(self.dof_pos_target)
         self.last_raw_action = torch.zeros_like(self.dof_pos_target)
+        self._init_action_delay()
+
+    def _init_action_delay(self):
+        """Per-env actuation latency in physics substeps, resampled at reset."""
+        # Configs saved before the delay existed apply targets immediately.
+        low, high = getattr(self.cfg.control, "action_delay_range", [0.0, 0.0])
+        decimation = self.cfg.control.decimation
+        substep_dt = self.dt / decimation
+        self._action_delay_bounds = (round(low / substep_dt), round(high / substep_dt))
+        if not 0 <= self._action_delay_bounds[0] <= self._action_delay_bounds[1]:
+            raise ValueError(f"action_delay_range must be increasing, got {low, high}")
+        if self._action_delay_bounds[1] > decimation:
+            raise ValueError(
+                f"action_delay_range {high} s exceeds one policy step ({self.dt} s)"
+            )
+        self.action_delay = torch.zeros(
+            self.num_envs, 1, dtype=torch.long, device=self.device
+        )
+        self._previous_dof_pos_target = torch.zeros_like(self.dof_pos_target)
+        self._substep = 0
+
+    def _pd_position_target(self):
+        """Hold the previous target until this env's delay has elapsed."""
+        late = self._substep < self.action_delay
+        self._substep += 1
+        return torch.where(late, self._previous_dof_pos_target, self.dof_pos_target)
 
     def _init_action_smoothing(self):
         """Same EMA as the deploy runner: alpha = 1 - exp(-ctrl_dt / tau)."""
@@ -51,6 +77,16 @@ class Go2Payload(Go2Trot):
         self.raw_action[:] = self.dof_pos_target
         # The actor observes the smoothed target, matching deploy's last_action.
         self.dof_pos_target = self._smooth_dof_pos_target(self.dof_pos_target)
+        self._previous_dof_pos_target[:] = self.dof_pos_history[:, : self.num_actuators]
+        self._substep = 0
+
+    def _reset_system(self, reset_mask):
+        super()._reset_system(reset_mask)
+        low, high = self._action_delay_bounds
+        delay = torch.randint(
+            low, high + 1, self.action_delay.shape, device=self.device
+        )
+        masked_update(self.action_delay, delay, reset_mask)
 
     def _reset_idx(self, reset_mask):
         super()._reset_idx(reset_mask)

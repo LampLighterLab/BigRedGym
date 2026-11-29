@@ -128,6 +128,7 @@ def test_raw_action_rate_sees_jitter_the_ema_hides():
     task.dof_pos_history = torch.zeros(1, 36)
     task.raw_action = torch.zeros(1, 12)
     task.last_raw_action = torch.zeros(1, 12)
+    task._previous_dof_pos_target = torch.zeros(1, 12)
     # Alternating 25 Hz jitter, applied the way step() does it.
     for sign in (1.0, -1.0, 1.0, -1.0):
         task.dof_pos_target = torch.full((1, 12), 0.1 * sign)
@@ -172,6 +173,63 @@ def test_feet_slip_counts_light_contact_but_not_airborne_feet():
         [0.022] * 4, contact_fz=(5.0, 80.0, 80.0, 0.0), foot_vx=(1.0, 0.0, 0.0, 2.0)
     )
     torch.testing.assert_close(task._reward_feet_slip(), torch.tensor([-0.25]))
+
+
+def _delay_task(action_delay_range):
+    task = Go2Payload.__new__(Go2Payload)
+    control = SimpleNamespace(decimation=4)
+    if action_delay_range is not None:
+        control.action_delay_range = action_delay_range
+    task.cfg = SimpleNamespace(control=control)
+    task.dt = 0.02
+    task.num_envs = 3
+    task.device = "cpu"
+    task.dof_pos_target = torch.zeros(3, 12)
+    task._init_action_delay()
+    return task
+
+
+def test_action_delay_holds_the_previous_target_for_its_substeps():
+    task = _delay_task([0.0, 0.02])
+    assert task._action_delay_bounds == (0, 4)
+    task.action_delay[:] = torch.tensor([[0], [2], [4]])
+    task._previous_dof_pos_target[:] = -1.0
+    task.dof_pos_target = torch.ones(3, 12)
+    task._substep = 0
+
+    applied = torch.stack([task._pd_position_target()[:, 0] for _ in range(4)])
+    expected = torch.tensor(
+        [[1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, -1.0]]
+    )
+    torch.testing.assert_close(applied, expected)
+
+
+def test_action_delay_is_off_in_saved_configs_and_capped_at_one_policy_step():
+    assert _delay_task(None)._action_delay_bounds == (0, 0)
+    with pytest.raises(ValueError, match="one policy step"):
+        _delay_task([0.0, 0.03])
+
+
+def test_reset_resamples_delay_within_bounds_only_for_resetting_envs():
+    task = _delay_task([0.005, 0.015])
+    task.action_delay[:] = 7
+    mask = torch.tensor([True, False, True])
+    # Skip Go2Trot's phase sampling; only the delay matters here.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Go2Payload.__mro__[1], "_reset_system", lambda self, m: None)
+        for _ in range(20):
+            task._reset_system(mask)
+            assert task.action_delay[1] == 7
+            assert ((task.action_delay[mask] >= 1) & (task.action_delay[mask] <= 3)).all()
+
+
+def test_sim2real_randomization_ranges():
+    from gym.envs.go2.go2payload_config import Go2PayloadCfg
+
+    dr = Go2PayloadCfg.domain_randomization
+    assert dr.startup.contact_friction_range == [0.4, 1.25]
+    assert dr.startup.link_mass_scale_range == [0.9, 1.2]
+    assert dr.episode.scale_ranges == {"p_gains": [0.8, 1.1], "d_gains": [0.8, 1.2]}
 
 
 def test_policy_runs_at_50hz_over_200hz_physics():

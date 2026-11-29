@@ -16,6 +16,10 @@ class Go2PayloadCfg(Go2TrotCfg):
         # to the same value. 0.02 s gives alpha = 0.63 at 50 Hz, halving
         # alternating 25 Hz jitter while lagging the 2 Hz gait by ~14 deg.
         action_ema_time_const = 0.02
+        # Per-episode actuation latency [s], in 5 ms physics substeps: the PD
+        # loop holds the previous target this long after each new action.
+        # Covers inference plus DDS on hardware; at most one policy step.
+        action_delay_range = [0.0, 0.02]
 
     class commands(Go2TrotCfg.commands):
         class ranges(Go2TrotCfg.commands.ranges):
@@ -25,6 +29,18 @@ class Go2PayloadCfg(Go2TrotCfg):
             base_height = [0.30, 0.30]
 
     class domain_randomization(Go2TrotCfg.domain_randomization):
+        class startup(Go2TrotCfg.domain_randomization.startup):
+            # Rubber feet on lab floors likely grip above 1.0, where a foot
+            # that slides in sim instead catches and drags.
+            contact_friction_range = [0.4, 1.25]
+
+        class episode(Go2TrotCfg.domain_randomization.episode):
+            # Real motors track the swing flex worse than sim, so bias Kp low.
+            scale_ranges = {
+                **Go2TrotCfg.domain_randomization.episode.scale_ranges,
+                "p_gains": [0.8, 1.1],
+            }
+
         class payload(Go2TrotCfg.domain_randomization.payload):
             mass_range = [0.0, 5.0]
             # Base collision box top is z=0.057; box center sits half its
