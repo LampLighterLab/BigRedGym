@@ -56,6 +56,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         class reward(Go2RunnerCfg.critic.reward):
             class weights(Go2RunnerCfg.critic.reward.weights):
                 force_tracking = 4.0
+                rear_swing_clearance = 0.5
                 collision = 2.0
                 min_base_height = 1.5  # Was 3 before
 

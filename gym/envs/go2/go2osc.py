@@ -10,6 +10,13 @@ class Go2Osc(Go2):
     def _init_buffers(self):
         super()._init_buffers()
 
+        foot_names = self.robot_layout.body_groups["feet"]
+        self._rear_phase_indices = torch.tensor(
+            [foot_names.index(name) for name in ("RL_foot", "RR_foot")],
+            dtype=torch.long, device=self.device,
+        )
+        self._rear_foot_indices = self.feet_indices[self._rear_phase_indices]
+
         self.phase = torch.zeros(self.num_envs, 4, device=self.device)
         self.phase_obs = torch.zeros(self.num_envs, 8, device=self.device)
 
@@ -76,6 +83,13 @@ class Go2Osc(Go2):
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
 
         self._update_oscillator_observations()
+
+    def _reward_rear_swing_clearance(self):
+        mid_swing = self.phase[:, self._rear_phase_indices].sin() > 0.5
+        height = self._rigid_body_pos[:, self._rear_foot_indices, 2]
+        clearance = height - 0.022  # Approximate foot-sphere radius in m.
+        shortfall = ((0.020 - clearance) / 0.020).clamp(0.0, 1.0)
+        return -(shortfall.square() * mid_swing).mean(dim=1)
 
     def _reward_force_tracking(self):
         error = self.measured_grf - self.target_grf
