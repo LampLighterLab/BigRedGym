@@ -73,6 +73,7 @@ class Go2TrotStagedV2(CustomConfig):
             "phase": self.reset_phase,
             "phase_frequency": self.gait_frequency,
             "gait_ramp": torch.zeros((), dtype=torch.float32),
+            "gait_reference_blend": torch.zeros((), dtype=torch.float32),
         }
 
     def update_custom_buffers(self, main_controller, t):
@@ -109,6 +110,7 @@ class Go2TrotStagedV2(CustomConfig):
         u = controller.gait_ramp.add_(direction, alpha=self._policy_dt / self.ramp_s)
         u.clamp_(0, 1)
         blend = u.square() * (3 - 2 * u)
+        controller.gait_reference_blend = blend
         phase = scaled_action.new_tensor(controller.phase)
         reference = (
             self._offsets + self._amplitudes * (phase + self._joint_phase_offsets).sin()

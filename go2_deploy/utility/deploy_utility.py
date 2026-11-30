@@ -134,10 +134,21 @@ class InvalidPolicySample(ValueError):
 class PolicyTargetCycle:
     """Compute one custom policy target and hold it for the motor publish ticks."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, capture=False):
         self.publish_ticks = int(cfg.ctrl_freq // cfg.custom_impl.policy_frequency)
+        self.capture = capture
+        self.policy_step = 0
+        self.new_policy_target = False
+        self.telemetry = {}
         self._ticks_remaining = 0
         self._target = None
+
+    @property
+    def due(self):
+        return self._ticks_remaining == 0
+
+    def release_hold(self):
+        self._ticks_remaining = 0
 
     def reset(self, controller):
         self._ticks_remaining = 0
@@ -148,7 +159,8 @@ class PolicyTargetCycle:
 
     @torch.no_grad()
     def step(self, controller, lowstate_msg, command):
-        if self._ticks_remaining == 0:
+        self.new_policy_target = self.due
+        if self.new_policy_target:
             if lowstate_msg is None:
                 raise InvalidPolicySample("No lowstate message for the custom policy")
             if command.shape != (3,) or not torch.isfinite(command).all():
@@ -158,7 +170,11 @@ class PolicyTargetCycle:
             obs = lowstate_to_obs(controller, lowstate_msg)
             if not torch.isfinite(obs).all():
                 raise InvalidPolicySample("Nonfinite custom policy observation")
-            action = controller.rl_controller.act(obs)
+            if self.capture:
+                used_phase = controller.phase
+                raw, action = controller.rl_controller.act_with_raw(obs)
+            else:
+                action = controller.rl_controller.act(obs)
             if action.shape != (12,) or not torch.isfinite(action).all():
                 raise InvalidPolicySample("Expected 12 finite scaled policy actions")
             target = impl.process_policy_action(controller, action)
@@ -169,6 +185,14 @@ class PolicyTargetCycle:
             controller.last_obs = obs
             self._target = target
             self._ticks_remaining = self.publish_ticks
+            if self.capture:
+                self.policy_step += 1
+                self.telemetry = {
+                    "raw_action": raw,
+                    "phase_used_rad": used_phase,
+                    "gait_frequency_hz": controller.phase_frequency,
+                    "gait_reference_blend": controller.gait_reference_blend.item(),
+                }
         self._ticks_remaining -= 1
         return controller.last_action[0].clone(), self._target
 

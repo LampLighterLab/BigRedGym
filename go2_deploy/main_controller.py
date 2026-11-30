@@ -1,6 +1,12 @@
 import time
 import threading
+import math
 
+from go2_deploy.research_trial import (
+    JOYSTICK_DEADBAND,
+    MAX_LOWSTATE_AGE_S,
+    ResearchTrial,
+)
 from go2_deploy.state import State
 from go2_deploy.unitree_remote_controller import UnitreeRemoteController, RCHandler
 from go2_deploy.utility import deploy_utility
@@ -27,7 +33,7 @@ from unitree_sdk2py.utils.crc import CRC
 class MainController:
     # cfg and rl_controller must come from the same source (one bundle, or the
     # default DeployConfig); every component below shares this one cfg.
-    def __init__(self, cfg, rl_controller, run_dir=None):
+    def __init__(self, cfg, rl_controller, run_dir=None, research_plan=None):
         # Flags are monitored by watchdog_thread to switch between states
         self._state = State.EMERGENCY_STOP
         self._estop_flag = False
@@ -41,14 +47,18 @@ class MainController:
         self.rl_controller = rl_controller
         self.remote_controller = UnitreeRemoteController(cfg)
         self.rc_handler = RCHandler(self)
-        self.csv_logger = CSVLogger(self, run_dir=run_dir)
+        self.csv_logger = CSVLogger(self, run_dir=run_dir, plan=research_plan)
 
         self.obs_vec_size = cfg.obs_dim()
 
         self._init_buffers()
         self._init_custom_buffers()
+        if research_plan is not None:
+            self.research_trial = ResearchTrial(
+                research_plan, self.csv_logger.log_event
+            )
         self._policy_cycle = (
-            deploy_utility.PolicyTargetCycle(cfg)
+            deploy_utility.PolicyTargetCycle(cfg, capture=research_plan is not None)
             if cfg.custom_impl.policy_frequency is not None
             else None
         )
@@ -77,6 +87,16 @@ class MainController:
     # Init --------------------------------------------------
 
     def _init_buffers(self):
+        self.research_trial = None
+        self._research_ready = False
+        self._scripted_target = False
+        self._research_control_sample = {}
+        self._policy_sensor_sample = {}
+        self._lowstate_sample_id = 0
+        self._lowstate_t = None
+        self._lowstate_tick = None
+        self._lowstate_progress_t = None
+
         # SportModeState_: last recieved sportmode msg
         self.last_sportmodestate_msg = None
         self.last_sportmodestate_msg_lock = threading.Lock()
@@ -146,10 +166,41 @@ class MainController:
         with self.last_lowstate_msg_lock:
             self.last_lowstate_msg = msg
             self.remote_controller.parse(msg.wireless_remote)
+            if self.research_trial is not None:
+                self._record_lowstate_arrival(t, getattr(msg, "tick", None))
+                sample_id = self._lowstate_sample_id
+                deflected = self._joystick_deflected()
         self.rc_handler._process_input()
 
-        self.csv_logger.log_lowstate(t, msg, self.remote_controller)
+        trial = self.research_trial
+        if trial is None:
+            self.csv_logger.log_lowstate(t, msg, self.remote_controller)
+        else:
+            if trial.plan.automated and deflected:
+                trial.abort(time.monotonic(), "manual_override")
+            self.csv_logger.log_lowstate(t, msg, self.remote_controller, sample_id)
         self.lowstate_obs_count += 1
+
+    def _record_lowstate_arrival(self, t, tick):
+        self._lowstate_sample_id += 1
+        self._lowstate_t = t
+        previous = self._lowstate_tick
+        if tick is not None and previous is not None:
+            # Positive increments including uint32 wrap. A duplicate callback
+            # does not refresh the source clock.
+            step = (tick - previous) % 2**32
+            if 0 < step < 2**31:
+                self._lowstate_progress_t = t
+            elif step >= 2**31:
+                self._lowstate_progress_t = None
+        self._lowstate_tick = tick
+
+    def _joystick_deflected(self):
+        rc = self.remote_controller
+        return any(
+            not math.isfinite(axis) or abs(axis) > JOYSTICK_DEADBAND
+            for axis in (rc.Lx, rc.Ly, rc.Rx, rc.Ry)
+        )
 
     # Save the last sportmodestate_msg
     def _on_sportmodestate_msg(self, msg):
@@ -172,25 +223,62 @@ class MainController:
     def _control_loop(self):
         t = time.monotonic()
         state = self._state
+        trial = self.research_trial
+        if trial is not None:
+            self._research_control_sample = {}
         if self._policy_cycle is not None and state == State.CUSTOM_CTRL:
             if self._estop_flag:
                 return
+            if self._scripted_target and (self._shutdown_flag or self._recovery_flag):
+                return
             try:
-                action, lowcmd = self._profiled_policy_step()
+                step = self._profiled_policy_step()
             except deploy_utility.InvalidPolicySample as exc:
-                print(f"Invalid custom policy sample: {exc}")
-                self.request_emergency_stop()
+                if trial is None:
+                    print(f"Invalid custom policy sample: {exc}")
+                self.request_emergency_stop("invalid_policy_sample")
                 return
             if self._state != state or self._estop_flag:
                 return
+            if step is None:
+                return
+            action, lowcmd = step
             smoothed_action = action
         else:
             action, smoothed_action, lowcmd = self._regular_policy_step(t, state)
 
         lowcmd.crc = self.crc.Crc(lowcmd)
-        self.lowcmd_publisher.Write(lowcmd)
+        if trial is None:
+            self.lowcmd_publisher.Write(lowcmd)
+            self.csv_logger.log_control(
+                t, self.last_obs, action, smoothed_action, lowcmd
+            )
+        else:
+            if self._scripted_target and (
+                trial.status != "running"
+                or self._state != state
+                or self._estop_flag
+                or self._shutdown_flag
+                or self._recovery_flag
+            ):
+                return
+            t_publish = time.monotonic()
+            sample = self._research_control_sample
+            if self._scripted_target and not self._sensor_fresh(
+                t_publish,
+                sample.get("lowstate_progress_t"),
+                sample.get("lowstate_tick"),
+            ):
+                self.request_emergency_stop("stale_policy_sample")
+                return
+            publish_ok = self.lowcmd_publisher.Write(lowcmd)
+            sample.update(t_publish=t_publish, publish_ok=publish_ok, state=state.name)
+            if publish_ok is False and self._scripted_target:
+                self.request_emergency_stop("publish_failure")
+            self.csv_logger.log_control(
+                t, self.last_obs, action, smoothed_action, lowcmd, research=sample
+            )
 
-        self.csv_logger.log_control(t, self.last_obs, action, smoothed_action, lowcmd)
         self.action_count += 1
 
     def _remote_command(self):
@@ -208,6 +296,14 @@ class MainController:
         with self.last_lowstate_msg_lock:
             lowstate = self.last_lowstate_msg
             command = self._remote_command()
+            if self.research_trial is not None:
+                sensor = {
+                    "lowstate_sample_id": self._lowstate_sample_id,
+                    "lowstate_t": self._lowstate_t,
+                    "lowstate_tick": self._lowstate_tick,
+                    "lowstate_progress_t": self._lowstate_progress_t,
+                }
+                deflected = self._joystick_deflected()
         with (
             self.last_command_lock,
             self.last_obs_lock,
@@ -216,11 +312,79 @@ class MainController:
             if self._reset_policy_cycle:
                 self._policy_cycle.reset(self)
                 self._reset_policy_cycle = False
+            trial = self.research_trial
+            if trial is not None:
+                now = time.monotonic()
+                selected = self._trial_command(now, sensor, deflected)
+                if self._estop_flag:
+                    return None
+                if selected is None and self._scripted_target:
+                    # At takeover, refresh the manual target before publishing.
+                    self._policy_cycle.release_hold()
+                self._scripted_target = selected is not None
+                if selected is not None:
+                    command = command.new_tensor([selected[1], 0.0, 0.0])
             action, target = self._policy_cycle.step(self, lowstate, command)
+            if trial is not None:
+                self._capture_policy_sample(sensor, selected)
             lowcmd = deploy_utility.target_pos_to_lowcmd(
                 self, target, kp_mult=self.kp_mult, kd_mult=self.kd_mult
             )
         return action, lowcmd
+
+    def _trial_command(self, now, sensor, deflected):
+        trial = self.research_trial
+        if trial.plan.automated and (trial.active or self._scripted_target):
+            if not self._sensor_fresh(
+                now, sensor["lowstate_progress_t"], sensor["lowstate_tick"]
+            ):
+                self.request_emergency_stop("stale_lowstate")
+                return None
+        if not trial.active:
+            return None
+        if not self._research_ready or self._shutdown_flag or self._recovery_flag:
+            trial.abort(now, "mode_exit")
+            return None
+        if trial.plan.automated:
+            if not self.rc_handler.ABXY_on:
+                self.request_emergency_stop("remote_stop_unavailable")
+                return None
+            if deflected:
+                trial.abort(now, "manual_override")
+                return None
+        selected = trial.command(now, self._policy_cycle.due)
+        if selected is None and trial.end_reason == "missed_stage":
+            self.request_emergency_stop("missed_stage")
+        return selected
+
+    @staticmethod
+    def _sensor_fresh(now, progress, tick):
+        return (
+            progress is not None
+            and tick is not None
+            and 0 <= now - progress <= MAX_LOWSTATE_AGE_S
+        )
+
+    def _capture_policy_sample(self, sensor, selected):
+        cycle = self._policy_cycle
+        if cycle.new_policy_target:
+            self._policy_sensor_sample = sensor
+        vx, vy, yaw = self.last_command.tolist()
+        sample = {
+            **self._policy_sensor_sample,
+            **cycle.telemetry,
+            "command_vx_m_s": vx,
+            "command_vy_m_s": vy,
+            "command_yaw_rate_rad_s": yaw,
+            "command_source": "script" if selected is not None else "joystick",
+            "trial_status": self.research_trial.status,
+            "stage_index": None if selected is None else selected[0],
+            "policy_step": cycle.policy_step,
+            "new_policy_target": cycle.new_policy_target,
+        }
+        if not cycle.new_policy_target:
+            sample.pop("raw_action", None)
+        self._research_control_sample = sample
 
     def _regular_policy_step(self, t, state):
         self._process_custom_buffers(t)
@@ -263,13 +427,18 @@ class MainController:
     # Emergency stop ----------------------------------
 
     def emergency_stop(self):
-        self._estop_flag = False
-
         if self._state == State.EMERGENCY_STOP:
             self._estop_flag = False
             return
 
         self._state = State.EMERGENCY_STOP
+        self._estop_flag = False
+        self._research_ready = False
+        trial = self.research_trial
+        if trial is not None:
+            now = time.monotonic()
+            trial.abort(now, "emergency_stop")
+            self.csv_logger.log_event(now, "emergency_stop_activated")
 
         if self.lowcmd_thread.IsAlive():
             self.lowcmd_thread.Wait()
@@ -320,25 +489,77 @@ class MainController:
 
     # Switch between states -------------------------------------
 
-    def request_emergency_stop(self):
-        print("Estop requested")
+    def request_emergency_stop(self, reason="operator"):
         self._estop_flag = True
+        trial = self.research_trial
+        if trial is None:
+            print("Estop requested")
+        else:
+            now = time.monotonic()
+            self.csv_logger.log_event(now, "emergency_stop_requested", reason)
+            trial.abort(now, f"emergency_stop:{reason}")
 
     def request_recovery(self):
-        print("recovery requested")
         self._recovery_flag = True
+        self._abort_trial("recovery_requested")
+        print("recovery requested")
 
     def request_intermediate(self):
         print("intermediate requested")
         self._intermediate_flag = True
 
     def request_shutdown(self):
-        print("Shutdown requested: e-stop, stand back up, then exit")
         self._shutdown_flag = True
+        self._abort_trial("shutdown")
+        print("Shutdown requested: e-stop, stand back up, then exit")
 
     def request_custom_ctrl(self):
         print("custom ctrl requested")
         self._custom_ctrl_flag = True
+
+    def request_trial_start(self):
+        trial = self.research_trial
+        if (
+            trial is None
+            or self._state != State.CUSTOM_CTRL
+            or not self._research_ready
+            or self._estop_flag
+            or self._shutdown_flag
+            or self._recovery_flag
+        ):
+            return False
+        now = time.monotonic()
+        if trial.plan.automated:
+            with self.last_lowstate_msg_lock:
+                if (
+                    self._joystick_deflected()
+                    or not self.rc_handler.ABXY_on
+                    or not self._sensor_fresh(
+                        time.monotonic(), self._lowstate_progress_t, self._lowstate_tick
+                    )
+                ):
+                    return False
+        return trial.request_start(now)
+
+    def complete_trial(self):
+        trial = self.research_trial
+        return trial is not None and trial.complete_manual(time.monotonic())
+
+    def _abort_trial(self, reason):
+        trial = self.research_trial
+        return trial is not None and trial.abort(time.monotonic(), reason)
+
+    def cancel_trial(self):
+        return self._abort_trial("operator_cancelled")
+
+    def report_fall(self):
+        trial = self.research_trial
+        if trial is None or not trial.active:
+            return False
+        self._estop_flag = True
+        self.csv_logger.log_event(time.monotonic(), "fall_observed", "operator")
+        self.request_emergency_stop("fall")
+        return True
 
     def switch_to_recovery(self):
         self._recovery_flag = False
@@ -348,6 +569,8 @@ class MainController:
             return
 
         self._state = State.RECOVERY
+        self._research_ready = False
+        self._abort_trial("recovery")
         print("Switching to recovery state")
 
         if self.lowcmd_thread.IsAlive():
@@ -384,6 +607,7 @@ class MainController:
             return
 
         self._state = State.INTERMEDIATE
+        self._research_ready = False
         print("Switching to intermediate")
 
         self.intermediate_pos = deploy_utility._get_obs_dof_pos_obs(
@@ -414,6 +638,8 @@ class MainController:
             return
 
         self._reset_policy_cycle = self._policy_cycle is not None
+        self._research_ready = False
+        self._scripted_target = False
         self._state = State.CUSTOM_CTRL
         print("Switching to custom controller")
 
@@ -425,6 +651,7 @@ class MainController:
             self.motion_switcher_client.ReleaseMode()
             mode = self.motion_switcher_client.CheckMode()[1]["name"]
 
+        self._research_ready = True
         if not self.lowcmd_thread.IsAlive():
             self.lowcmd_thread.Start()
 

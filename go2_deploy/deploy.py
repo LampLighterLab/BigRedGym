@@ -2,6 +2,7 @@ import argparse
 import signal
 import sys
 import time
+from pathlib import Path
 
 
 def main():
@@ -18,11 +19,31 @@ def main():
         "go2_deploy/custom_implementation/. Required without --bundle; with "
         "--bundle it defaults to the bundle's task.",
     )
+    parser.add_argument("--research-trial", type=Path, help="One research trial JSON")
+    parser.add_argument(
+        "--automated-trial",
+        action="store_true",
+        help="Allow an operator-started trial with the manifest's TA-approved schedule",
+    )
     args = parser.parse_args()
     if not args.bundle and not args.task:
         parser.error("--task is required when not deploying from --bundle")
     if sys.platform != "linux":
         parser.error("Go2 deployment requires Linux (timerfd).")
+    if args.automated_trial and args.research_trial is None:
+        parser.error("--automated-trial requires --research-trial")
+    if args.research_trial is not None and args.bundle is None:
+        parser.error("--research-trial requires a staged --bundle")
+    research_plan = None
+    if args.research_trial is not None:
+        from go2_deploy.research_trial import read_trial_plan
+
+        try:
+            research_plan = read_trial_plan(
+                args.research_trial, automated=args.automated_trial
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
 
     try:
         from unitree_sdk2py.core import channel
@@ -64,6 +85,13 @@ def main():
         policy, cfg = None, DeployConfig(custom_impl)
     print(f"Using custom implementation {type(cfg.custom_impl).__name__}")
     rl_controller = RLController(cfg, policy)
+    if research_plan is not None:
+        from go2_deploy.research_trial import verify_trial_bundle
+
+        try:
+            verify_trial_bundle(research_plan, cfg)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     # CycloneDDS 0.10.2 bug workaround
     channel.ChannelConfigHasInterface = channel.ChannelConfigHasInterface.replace(
@@ -74,7 +102,9 @@ def main():
         0,
         args.interface,
     )
-    controller = MainController(cfg, rl_controller, run_dir=run_dir)
+    controller = MainController(
+        cfg, rl_controller, run_dir=run_dir, research_plan=research_plan
+    )
     terminal_log.state = lambda: controller._state.name
 
     # SIGTERM (the launcher's L2 + R2) and SIGHUP (tmux kill-session): run the

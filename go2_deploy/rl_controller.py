@@ -129,3 +129,8 @@ class RLController:
     def act(self, obs_vector):
         with torch.no_grad():
             return self.policy(obs_vector) * self.action_scale
+
+    def act_with_raw(self, obs_vector):
+        with torch.no_grad():
+            raw = self.policy(obs_vector)
+            return raw, raw * self.action_scale
