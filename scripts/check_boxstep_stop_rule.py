@@ -180,6 +180,20 @@ def score(env, log):
         "stable holds (>=80%)": f"{holds[0]}/{holds[1]}",
     }
     print(json.dumps(result, indent=1))
+    hold = ~reference.BEAT_IS_MOVING[log["k"]] & log["alive"]
+    if hold.any():
+        feet_down = log["contact"].all(dim=2)[hold].float().mean()
+        tilt = log["tilt"][hold]
+        rate = log["rate"][hold]
+        level = (tilt < math.radians(3)).float().mean()
+        still = (rate < 0.2).float().mean()
+        print(
+            f"hold beats: all feet down {100 * float(feet_down):.0f}%,"
+            f" tilt mean {math.degrees(float(tilt.mean())):.1f} deg"
+            f" (<3 deg {100 * float(level):.0f}%),"
+            f" roll/pitch rate mean {float(rate.mean()):.2f} rad/s"
+            f" (<0.2 {100 * float(still):.0f}%)"
+        )
     print("signed swing-lift error (peak - target) [cm]:")
     for beat, name in BEAT_NAMES.items():
         cells = []
