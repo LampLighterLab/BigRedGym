@@ -393,6 +393,17 @@ class Go2BoxStep(Go2):
         width = self.cfg.boxstep.displacement_tracking_width
         return torch.exp(-error / width**2)
 
+    def _reward_orientation(self):
+        """Reward a level body: exp(-(g_xy / width)^2) per axis, summed.
+
+        Go2's version divides by tracking_sigma (0.25), so 7.7 deg of tilt
+        still scored 0.93 of the maximum and run Nov30_22-11-34_ stood tilted
+        through every hold beat. orientation_width 0.1 is about 6 deg.
+        """
+        width = self.cfg.boxstep.orientation_width
+        error = torch.square(self.projected_gravity[:, :2] / width)
+        return torch.sum(torch.exp(-error), dim=1)
+
     def _reward_swing_height_tracking(self):
         """Swing feet follow the reference lift: exp(-(err / width)^2).
 
