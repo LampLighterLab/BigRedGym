@@ -43,7 +43,9 @@ class Go2BoxStepCfg(Go2Cfg):
         # End the episode past this pitch/roll [rad] (about 46 deg).
         termination_tilt_rad = 0.8
         # Width of the exp(-(err / width)^2) swing-height tracking reward [m].
-        swing_height_width_m = 0.03
+        # Was 0.03: at kp 30 the feet start ~9 cm low and that width gave no
+        # gradient (run Nov30_19-36-43_ never raised them).
+        swing_height_width_m = 0.08
         # Provisional starting value (not decided by the user): width of the
         # exp(-|v_ref - v|^2 / width^2) body-velocity reward [m/s]. Reference
         # peak speed is about 1 m/s at d = 0.25 m, so 0.3 m/s is tighter than
@@ -187,7 +189,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 stance_foot_placement = 2.0
                 # Swing feet follow the reference lift (10 cm forward/back, 6 cm
                 # sideways). Added after the real robot caught its front feet.
-                swing_height_tracking = 2.0
+                # Raised from 2.0 with the wider kernel (run 3).
+                swing_height_tracking = 4.0
                 stance_foot_slip = 0.5
                 # Raised from 0.5: run Nov13_18-25-51_ hopped after each step, all
                 # four feet off the ground 15 % of the time they should be down.
@@ -207,8 +210,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
         max_grad_norm = 1.0
         rollout_size = 2**16
         use_clipped_value_loss = True
-        # Was 0.01; lowered with the in-loop deploy filter (see actor noise).
-        entropy_coef = 0.001
+        # Was 0.01 (std ran away), then 0.001 (std collapsed to 0.03 by
+        # iteration 800 in Nov30_19-36-43_); 0.003 sits between.
+        entropy_coef = 0.003
         schedule = "adaptive"
         desired_kl = 0.01
         lr_range = [2e-5, 1e-2]
