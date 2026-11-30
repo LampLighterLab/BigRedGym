@@ -54,7 +54,8 @@ def _get_obs_dof_accel(main_controller, lowstate_msg):
 
 
 def _get_obs_dof_pos_target(main_controller, lowstate_msg):
-    # Previous applied policy offset in radians, after optional action smoothing.
+    # Staged policies store the scaled residual. Standard policies store the
+    # previous applied offset after any action smoothing.
     return main_controller.last_action[0]
 
 
@@ -109,7 +110,12 @@ def target_pos_to_action(main_controller, target_pos):
 # Returns LowCmd_ from the actor output action_qgm_convention, kp_mult
 # Adds the static default posture and maps targets to Unitree motor order.
 def action_to_lowcmd(main_controller, action_qgym_convention, kp_mult=1.0, kd_mult=1.0):
-    target_pos_qgym = action_to_target_pos(main_controller, action_qgym_convention)
+    target = action_to_target_pos(main_controller, action_qgym_convention)
+    return target_pos_to_lowcmd(main_controller, target, kp_mult, kd_mult)
+
+
+def target_pos_to_lowcmd(main_controller, target_pos_qgym, kp_mult=1.0, kd_mult=1.0):
+    """Write absolute canonical joint targets using the existing gains and motor map."""
     target_pos = target_pos_qgym[QGYM_TO_UNITREE_JOINT_IDX]
 
     lowcmd = main_controller.default_lowcmd
@@ -119,6 +125,52 @@ def action_to_lowcmd(main_controller, action_qgym_convention, kp_mult=1.0, kd_mu
         lowcmd.motor_cmd[i].kd = main_controller.cfg.kd * kd_mult
 
     return lowcmd
+
+
+class InvalidPolicySample(ValueError):
+    """The staged policy cannot produce a valid target for this sample."""
+
+
+class PolicyTargetCycle:
+    """Compute one custom policy target and hold it for the motor publish ticks."""
+
+    def __init__(self, cfg):
+        self.publish_ticks = int(cfg.ctrl_freq // cfg.custom_impl.policy_frequency)
+        self._ticks_remaining = 0
+        self._target = None
+
+    def reset(self, controller):
+        self._ticks_remaining = 0
+        self._target = None
+        controller.last_action.zero_()
+        for name, value in controller.cfg.custom_impl.get_custom_buffers_dict().items():
+            setattr(controller, name, value)
+
+    @torch.no_grad()
+    def step(self, controller, lowstate_msg, command):
+        if self._ticks_remaining == 0:
+            if lowstate_msg is None:
+                raise InvalidPolicySample("No lowstate message for the custom policy")
+            if command.shape != (3,) or not torch.isfinite(command).all():
+                raise InvalidPolicySample("Expected three finite command values")
+            impl = controller.cfg.custom_impl
+            controller.last_command = impl.constrain_policy_command(command)
+            obs = lowstate_to_obs(controller, lowstate_msg)
+            if not torch.isfinite(obs).all():
+                raise InvalidPolicySample("Nonfinite custom policy observation")
+            action = controller.rl_controller.act(obs)
+            if action.shape != (12,) or not torch.isfinite(action).all():
+                raise InvalidPolicySample("Expected 12 finite scaled policy actions")
+            target = impl.process_policy_action(controller, action)
+            if target.shape != (12,) or not torch.isfinite(target).all():
+                raise InvalidPolicySample("Expected 12 finite absolute joint targets")
+            controller.last_action[1].copy_(controller.last_action[0])
+            controller.last_action[0].copy_(action)
+            controller.last_obs = obs
+            self._target = target
+            self._ticks_remaining = self.publish_ticks
+        self._ticks_remaining -= 1
+        return controller.last_action[0].clone(), self._target
 
 
 # Returns LowCmd_ of q, dq = 0 and the configured kp, kd

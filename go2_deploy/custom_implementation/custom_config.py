@@ -13,11 +13,16 @@ from abc import ABC, abstractmethod
 
 
 class CustomConfig(ABC):
+    # Set a frequency to opt into a held, absolute target at each policy tick.
+    # Standard implementations keep their existing per-publish action path.
+    policy_frequency = None
+    policy_command_limits = None
+    standalone_checkpoint = False
+
     # Class attributes every subclass must define, with their expected types.
     REQUIRED_ATTRIBUTES = {
-        # Task name (e.g. "go2trot"): the policy is loaded from the latest run
-        # (or --run_name) in logs/<task_name>/, whose saved gym/envs must
-        # declare this task. Also how load_custom_impl() finds this class.
+        # Task name used by load_custom_impl(). Standard runs also use this
+        # name for their log directory and saved training environment.
         "task_name": str,
         # Observation names, in the order they go into the network
         "obs_vector": list,
@@ -59,3 +64,20 @@ class CustomConfig(ABC):
     # f(main_controller, lowstate_msg) -> torch.Tensor of that size.
     @abstractmethod
     def get_custom_obs_pieces(self) -> dict: ...
+
+    def constrain_policy_command(self, command):
+        return command
+
+    def process_policy_action(self, main_controller, scaled_action):
+        """Return an absolute target from the already scaled actor residual."""
+        raise NotImplementedError("This policy has no custom action processor")
+
+    def policy_metadata(self):
+        """Return any custom policy contract that must travel with the bundle."""
+        return None
+
+    def validate_policy_config(self, cfg):
+        pass
+
+    def load_checkpoint_actor(self, checkpoint):
+        raise ValueError("This implementation uses the saved training-run loader")

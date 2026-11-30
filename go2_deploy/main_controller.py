@@ -47,6 +47,12 @@ class MainController:
 
         self._init_buffers()
         self._init_custom_buffers()
+        self._policy_cycle = (
+            deploy_utility.PolicyTargetCycle(cfg)
+            if cfg.custom_impl.policy_frequency is not None
+            else None
+        )
+        self._reset_policy_cycle = False
 
         self._init_unitree_clients()
 
@@ -165,17 +171,62 @@ class MainController:
     # See "Known risks" in README_DEPLOY.md.
     def _control_loop(self):
         t = time.monotonic()
+        state = self._state
+        if self._policy_cycle is not None and state == State.CUSTOM_CTRL:
+            if self._estop_flag:
+                return
+            try:
+                action, lowcmd = self._profiled_policy_step()
+            except deploy_utility.InvalidPolicySample as exc:
+                print(f"Invalid custom policy sample: {exc}")
+                self.request_emergency_stop()
+                return
+            if self._state != state or self._estop_flag:
+                return
+            smoothed_action = action
+        else:
+            action, smoothed_action, lowcmd = self._regular_policy_step(t, state)
 
+        lowcmd.crc = self.crc.Crc(lowcmd)
+        self.lowcmd_publisher.Write(lowcmd)
+
+        self.csv_logger.log_control(t, self.last_obs, action, smoothed_action, lowcmd)
+        self.action_count += 1
+
+    def _remote_command(self):
+        return torch.tensor(
+            [
+                self.remote_controller.lin_vel_x,
+                self.remote_controller.lin_vel_y,
+                self.remote_controller.yaw_vel,
+            ]
+        )
+
+    def _profiled_policy_step(self):
+        # The callback updates the message and RC values under this lock.
+        # Release it before inference so the next sensor message can arrive.
+        with self.last_lowstate_msg_lock:
+            lowstate = self.last_lowstate_msg
+            command = self._remote_command()
+        with (
+            self.last_command_lock,
+            self.last_obs_lock,
+            self.last_action_lock,
+        ):
+            if self._reset_policy_cycle:
+                self._policy_cycle.reset(self)
+                self._reset_policy_cycle = False
+            action, target = self._policy_cycle.step(self, lowstate, command)
+            lowcmd = deploy_utility.target_pos_to_lowcmd(
+                self, target, kp_mult=self.kp_mult, kd_mult=self.kd_mult
+            )
+        return action, lowcmd
+
+    def _regular_policy_step(self, t, state):
         self._process_custom_buffers(t)
 
         with self.last_command_lock:
-            self.last_command = torch.tensor(
-                [
-                    self.remote_controller.lin_vel_x,
-                    self.remote_controller.lin_vel_y,
-                    self.remote_controller.yaw_vel,
-                ]
-            )
+            self.last_command = self._remote_command()
 
         with (
             self.last_lowstate_msg_lock,
@@ -184,7 +235,7 @@ class MainController:
         ):
             self.last_obs = self.msg_to_obs(self.last_lowstate_msg)
             last_obs = self.last_obs.clone().detach()
-        action = self._act(last_obs)
+        action = self._act(last_obs, state)
 
         with self.last_action_lock:
             self.last_action[1] = self.last_action[0]
@@ -198,17 +249,13 @@ class MainController:
             lowcmd = self.action_to_lowcmd(self.last_action[0])
             smoothed_action = self.last_action[0].clone().detach()
 
-        lowcmd.crc = self.crc.Crc(lowcmd)
-        self.lowcmd_publisher.Write(lowcmd)
-
-        self.csv_logger.log_control(t, self.last_obs, action, smoothed_action, lowcmd)
-        self.action_count += 1
+        return action, smoothed_action, lowcmd
 
     # Return joint-position offsets from the static default posture, in radians.
-    def _act(self, last_obs):
-        if self._state == State.CUSTOM_CTRL:
+    def _act(self, last_obs, state):
+        if state == State.CUSTOM_CTRL:
             return self.rl_controller.act(last_obs)
-        elif self._state == State.INTERMEDIATE:
+        elif state == State.INTERMEDIATE:
             return deploy_utility.target_pos_to_action(self, self.intermediate_pos)
         else:
             return self.last_action[0]
@@ -339,13 +386,12 @@ class MainController:
         self._state = State.INTERMEDIATE
         print("Switching to intermediate")
 
-        self.intermediate_pos = (
-            torch.tensor(
-                deploy_utility._get_obs_dof_pos_obs(self, self.last_lowstate_msg)
-            )
-            .detach()
-            .clone()
+        self.intermediate_pos = deploy_utility._get_obs_dof_pos_obs(
+            self, self.last_lowstate_msg
         )
+        if self._policy_cycle is not None:
+            # The observation is an offset and the hold target is absolute.
+            self.intermediate_pos += self.cfg.default_dof_pos
 
         self.motion_switcher_client.ReleaseMode()
         mode = self.motion_switcher_client.CheckMode()[1]["name"]
@@ -367,6 +413,7 @@ class MainController:
             )
             return
 
+        self._reset_policy_cycle = self._policy_cycle is not None
         self._state = State.CUSTOM_CTRL
         print("Switching to custom controller")
 

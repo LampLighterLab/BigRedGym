@@ -42,6 +42,8 @@ class DeployConfig:
             "lin_vel_y": 1.0,  # m/s
             "yaw_vel": 3.0,  # rad/s
         }
+        if custom_impl.policy_command_limits is not None:
+            self.command_limits = dict(custom_impl.policy_command_limits)
 
         # Specify size of observation vector pieces
         self.obs_sizes = {
@@ -91,3 +93,9 @@ class DeployConfig:
                 f"default_dof_pos should have 12 joint angles, "
                 f"got shape {tuple(self.default_dof_pos.shape)}"
             )
+        frequency = self.custom_impl.policy_frequency
+        if frequency is not None and (frequency <= 0 or self.ctrl_freq % frequency):
+            raise ValueError(
+                "Motor publish frequency must be a multiple of policy frequency"
+            )
+        self.custom_impl.validate_policy_config(self)
