@@ -68,12 +68,12 @@ class _LockedLegPolicy:
         return action
 
 
-class TripedalTrackCurriculum100Hz(CustomConfig):
-    """go2osc_track_curriculum_100hz (recommended): baseline rewards with
+class TripedalTrack(CustomConfig):
+    """go2osc_track (recommended): baseline rewards with
     stronger speed and heading tracking, 95% torque limit, joint-speed
     penalty, push and start/stop curricula, 100 Hz physics."""
 
-    task_name = "go2osc_track_curriculum_100hz"
+    task_name = "go2osc_track"
 
     # Observation that goes into the network, in order (54 values)
     obs_vector = [
@@ -329,7 +329,7 @@ class TripedalTrackCurriculum100Hz(CustomConfig):
 
 
 
-class TripedalEvenCurriculum100Hz(TripedalTrackCurriculum100Hz):
-    """go2osc_even_curriculum_100hz: the same plus the even-load reward."""
+class TripedalEven(TripedalTrack):
+    """go2osc_even: the same plus the even-load reward."""
 
-    task_name = "go2osc_even_curriculum_100hz"
+    task_name = "go2osc_even"

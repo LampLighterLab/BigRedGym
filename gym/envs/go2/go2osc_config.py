@@ -608,6 +608,10 @@ HARDWARE_TASKS["go2osc_even_curriculum_100hz"] = {
     **HARDWARE_TASKS["go2osc_track_curriculum_100hz"],
     "even_load": 2.5,
 }
+# The two deployable tasks under short names (logs/go2osc_track/, ...); the
+# long names stay for the batch 9 runs.
+HARDWARE_TASKS["go2osc_track"] = HARDWARE_TASKS["go2osc_track_curriculum_100hz"]
+HARDWARE_TASKS["go2osc_even"] = HARDWARE_TASKS["go2osc_even_curriculum_100hz"]
 WIDE_SETTINGS.update({k: v for b in FOLLOWUP_BATCHES.values() for k, v in b.items()})
 # Each follow-up setting's reference: the setting it adds one change to.
 FOLLOWUP_PARENTS = {
@@ -776,11 +780,5 @@ STUDY_TASKS = {
 
 # The two tasks registered in gym/envs/__init__.py, under fixed class names
 # (go2_deploy loads a run's env through those literal declarations).
-(
-    Go2OscTrackCurriculum100HzCfg,
-    Go2OscTrackCurriculum100HzRunnerCfg,
-) = STUDY_TASKS["go2osc_track_curriculum_100hz"]
-(
-    Go2OscEvenCurriculum100HzCfg,
-    Go2OscEvenCurriculum100HzRunnerCfg,
-) = STUDY_TASKS["go2osc_even_curriculum_100hz"]
+Go2OscTrackCfg, Go2OscTrackRunnerCfg = STUDY_TASKS["go2osc_track"]
+Go2OscEvenCfg, Go2OscEvenRunnerCfg = STUDY_TASKS["go2osc_even"]
