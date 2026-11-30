@@ -34,6 +34,8 @@ def task(request):
     cfg.env.num_envs = 4
     cfg.control.ctrl_frequency = 100
     cfg.control.desired_sim_frequency = 100
+    # One substep per action leaves no room for actuation delay.
+    cfg.control.action_delay_range = [0.0, 0.0]
     cfg.push_robots.toggle = False
     cfg.domain_randomization.startup.contact_friction_range = None
     cfg.domain_randomization.startup.link_mass_scale_range = None

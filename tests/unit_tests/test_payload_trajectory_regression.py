@@ -9,10 +9,10 @@ mass properties and Warp's run-to-run nondeterminism, and well below the effect
 of a 1 mm payload COM error.
 
 The scenario drops the robot from 0.8 m in a crouched, tilted posture while PD
-drives the legs to a standing posture: about 0.3 s of flight, then landing. The
-task's configured DR (contact friction, link-mass scale, payload) stays on, so
-a payload on a scaled base is covered. DR draws come from per-device torch
-generators, so CPU and CUDA runs carry different payloads.
+drives the legs to a standing posture: about 0.3 s of flight, then landing.
+Randomization stays on, with the recorded friction range kept fixed so changes
+to the training range do not change this scenario. DR draws come from per-device
+torch generators, so CPU and CUDA runs carry different payloads.
 
 VSim is compared with the Warp reference, which shares its CUDA DR streams,
 during flight only. After touchdown the engines' contact responses diverge by
@@ -111,6 +111,8 @@ def _build_task(device, backend_name, payload=True):
     cfg.seed = SEED
     cfg.env.num_envs = NUM_ENVS
     cfg.push_robots.toggle = False
+    # The reference used this range; preserve the same randomized contacts.
+    cfg.domain_randomization.startup.contact_friction_range = [0.5, 1.0]
     if not payload:
         cfg.domain_randomization.payload.mass_range = None
     task_registry.convert_frequencies_to_params(cfg, Go2PayloadRunnerCfg())
