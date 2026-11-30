@@ -108,7 +108,7 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
                 hip_splay = 0.5
                 # action_rate sees the smoothed target; this sees the raw
                 # output, so the EMA can't hide jitter from the reward.
-                raw_action_rate = 0.1
+                raw_action_rate = 1.0
                 # Hardware dragged its feet: the Nov24 policy spent ~40% of
                 # scheduled swing below 2 cm and ~20% of it in contact.
                 swing_height = 3.0
