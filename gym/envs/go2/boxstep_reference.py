@@ -35,6 +35,9 @@ BEAT_DIRECTIONS = torch.tensor(
 )
 BEAT_LEADS_WITH_LEFT = torch.tensor([True, False, False, False, True, False])
 BEAT_IS_MOVING = torch.tensor([True, True, False, True, True, False])
+# Forward and back beats lift the swing feet higher (front feet caught the
+# ground on a forward step on the real robot, 2026-11-30).
+BEAT_IS_FORWARD_BACK = torch.tensor([True, False, False, True, False, False])
 
 # Leg geometry from go2.urdf, MATH 3.1.
 HIP_OFFSET_M = 0.0955
@@ -90,7 +93,12 @@ def compute_body_progress(beat_fraction, swing_fraction):
 
 
 def compute_foot_offsets(
-    beat_index, beat_fraction, swing_fraction, step_size_m, swing_clearance_m
+    beat_index,
+    beat_fraction,
+    swing_fraction,
+    step_size_m,
+    swing_clearance_m,
+    forward_back_clearance_m=None,
 ):
     """Return each foot's offset from neutral (N, 4, 3) in metres.
 
@@ -108,7 +116,11 @@ def compute_foot_offsets(
         * relative_progress.unsqueeze(2)
         * direction.unsqueeze(1)
     )
-    lift = swing_clearance_m * torch.sin(math.pi * foot_progress)
+    clearance = torch.full_like(beat_fraction, swing_clearance_m)
+    if forward_back_clearance_m is not None:
+        forward_back = BEAT_IS_FORWARD_BACK.to(beat_index.device)[beat_index]
+        clearance = torch.where(forward_back, forward_back_clearance_m, clearance)
+    lift = clearance.unsqueeze(1) * torch.sin(math.pi * foot_progress)
     return torch.cat((horizontal_offset, lift.unsqueeze(2)), dim=2)
 
 
@@ -209,6 +221,7 @@ def compute_reference_foot_positions(
     step_size_m,
     standing_height_m,
     swing_clearance_m,
+    forward_back_clearance_m=None,
 ):
     """Return the reference foot targets (N, 4, 3), each in its own hip frame.
 
@@ -216,7 +229,12 @@ def compute_reference_foot_positions(
     """
     beat_index, beat_fraction = compute_beat_state(time_s, beat_period_s)
     foot_offsets = compute_foot_offsets(
-        beat_index, beat_fraction, swing_fraction, step_size_m, swing_clearance_m
+        beat_index,
+        beat_fraction,
+        swing_fraction,
+        step_size_m,
+        swing_clearance_m,
+        forward_back_clearance_m,
     )
     neutral_feet = compute_neutral_foot_positions(standing_height_m, time_s.device)
     return neutral_feet.unsqueeze(0) + foot_offsets
@@ -229,6 +247,7 @@ def compute_reference_joint_angles(
     step_size_m,
     standing_height_m,
     swing_clearance_m,
+    forward_back_clearance_m=None,
 ):
     """Return the absolute reference joint angles (N, 12) for the whole robot.
 
@@ -242,5 +261,6 @@ def compute_reference_joint_angles(
         step_size_m,
         standing_height_m,
         swing_clearance_m,
+        forward_back_clearance_m,
     )
     return solve_leg_joint_angles(foot_targets)

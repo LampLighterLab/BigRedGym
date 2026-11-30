@@ -10,10 +10,8 @@ Team: James Thomforde (jht224), Max Kinder (dmk299), Abha Bhole (ab2792).
 
 Notes for course staff
 ----------------------
-- Task: go2boxstep. Please use our log folder Nov29_21-17-16_ (model_1000.pt
-  and its files/gym/envs snapshot) rather than retraining. It was trained for
-  1000 iterations (``uv run --frozen scripts/train.py --task=go2boxstep
-  --headless``).
+- Task: go2boxstep. Please use the log folder we send with this branch
+  (model checkpoint and its files/gym/envs snapshot) rather than retraining.
 - Beat clock: starts when the controller enters CUSTOM_CTRL (press "c" / A on
   beat 1 of the music) and runs at TEMPO_BPM. Before that it holds beat 1, so
   the reference is the standing pose.
@@ -24,18 +22,11 @@ Notes for course staff
   reference into ``cfg.default_dof_pos`` every control step. For the same reason
   ``dof_pos_obs`` is overridden to the raw joint angles (training observes
   q - 0).
-- **PD gains differ.** We trained with the Go2Cfg default, kp = 20, kd = 0.5
-  (randomized +/-10 % and +/-20 %); DeployConfig defaults to kp = 30, kd = 2.
-  We would prefer kp = 20, kd = 0.5. In simulation (8 robots, four boxes) the
-  policy also handled kp = 30, kd = 2: no falls, near-full steps, every hold
-  beat stable, but more hopping (all four feet off the ground on 17 % of
-  moving beats instead of 10 %). Raising kp alone (30 / 0.5) was worse: more
-  hopping and one of 8 robots fell, so please change kp and kd together. We
-  did not retrain at 30 / 2 because at our 100 Hz training physics step,
-  kd = 2 makes the simulated legs oscillate numerically; the 30 / 2 check above
-  used a 500 Hz step.
-- **Action smoothing.** Training has none; DeployConfig applies an EMA
-  (0.095 s). It smooths only the corrections, not the reference.
+- **PD gains and command path match the DeployConfig defaults.** This branch
+  trains at kp = 30, kd = 2 (randomized x0.85-1.15 and x0.75-1.25) with a
+  500 Hz physics step, reproduces the 0.095 s EMA on the corrections exactly,
+  and randomizes a 0-18 ms command delay. Please run with the default gains
+  and filter.
 """
 
 import math
@@ -52,7 +43,8 @@ TEMPO_BPM = 70.0  # trained at 70 BPM
 STEP_SIZE_M = 0.25  # trained on 0.25-0.30 m; deploy the smallest
 SWING_FRACTION = 0.2 * 70.0 / 60.0  # one pair's swing, fraction of a beat
 STANDING_HEIGHT_M = 0.30  # hip joint above the feet
-SWING_CLEARANCE_M = 0.06  # swing foot lift
+SWING_CLEARANCE_M = 0.06  # swing foot lift, sideways beats
+FORWARD_BACK_CLEARANCE_M = 0.10  # swing foot lift, forward and back beats
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
@@ -70,6 +62,7 @@ BEAT_DIRECTIONS = [
 ]
 BEAT_LEADS_WITH_LEFT = [True, False, False, False, True, False]
 BEAT_IS_MOVING = [True, True, False, True, True, False]
+BEAT_IS_FORWARD_BACK = [True, False, False, True, False, False]
 
 HIP_OFFSET_M = 0.0955
 LINK_LENGTH_M = 0.213
@@ -112,12 +105,17 @@ def compute_foot_offsets(beat_index, beat_fraction):
     follow_progress = clamp((beat_fraction - sigma) / sigma, 0.0, 1.0)
     body_progress = smooth_step(min(beat_fraction / (2.0 * sigma), 1.0))
     direction_x, direction_y = BEAT_DIRECTIONS[beat_index]
+    clearance = (
+        FORWARD_BACK_CLEARANCE_M
+        if BEAT_IS_FORWARD_BACK[beat_index]
+        else SWING_CLEARANCE_M
+    )
     offsets = []
     for is_left in LEG_IS_LEFT:
         leads = is_left == BEAT_LEADS_WITH_LEFT[beat_index]
         swing_progress = lead_progress if leads else follow_progress
         relative = STEP_SIZE_M * (smooth_step(swing_progress) - body_progress)
-        lift = SWING_CLEARANCE_M * math.sin(math.pi * swing_progress)
+        lift = clearance * math.sin(math.pi * swing_progress)
         offsets.append((relative * direction_x, relative * direction_y, lift))
     return offsets
 

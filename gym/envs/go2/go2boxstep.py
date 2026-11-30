@@ -1,6 +1,8 @@
 # AI-assisted: Go2BoxStep task (buffers, beat clock, reference, observations,
 # rewards) written from BOXSTEP_PROJECT_MAP.md. Built on Go2 since 2026-11-20
 # (PR review): it only borrows the residual-on-a-reference control from Go2Trot.
+import math
+
 import torch
 
 from gym.envs.go2 import boxstep_reference as reference
@@ -60,6 +62,19 @@ class Go2BoxStep(Go2):
         self._actuated_dof_pos_limits = self.dof_pos_limits.index_select(
             0, self.actuated_dof_indices
         )
+        # Robot-matched command path (2026-11-30): the deploy stack low-pass
+        # filters the policy's corrections and the command reaches the motors
+        # after a delay. filtered_correction is the filter state;
+        # previous_pd_targets holds the full PD targets of the last two control
+        # steps, which stay in force until a newer command has arrived.
+        self.filtered_correction = torch.zeros_like(self.dof_pos_target)
+        self.previous_pd_targets = torch.zeros(
+            2, *self.dof_pos_target.shape, device=self.device
+        )
+        self.action_delay_substeps = torch.zeros(
+            self.num_envs, 1, dtype=torch.long, device=self.device
+        )
+        self._substep = 0
         neutral_feet = reference.compute_neutral_foot_positions(
             settings.standing_height_m, self.device
         )
@@ -100,6 +115,7 @@ class Go2BoxStep(Go2):
             step_size,
             settings.standing_height_m,
             settings.swing_clearance_m,
+            settings.forward_back_clearance_m,
         )
         self.gait_reference[:] = reference.solve_leg_joint_angles(
             self.reference_foot_positions
@@ -116,25 +132,63 @@ class Go2BoxStep(Go2):
         )
 
     def _pre_decimation_step(self):
+        # Shift the command history: [one step old, two steps old].
+        self.previous_pd_targets[1] = self.previous_pd_targets[0]
+        self.previous_pd_targets[0] = self._compute_pd_target()
         self._update_gait_reference()
+        # Low-pass filter the policy's correction exactly like the deploy stack:
+        # filtered = alpha * new + (1 - alpha) * filtered_previous.
+        alpha = self._compute_action_filter_alpha()
+        self.filtered_correction.mul_(1.0 - alpha).add_(alpha * self.dof_pos_target)
         reference_pos = self.gait_reference + self.default_dof_pos.index_select(
             1, self.actuated_dof_indices
         )
         # Bound the full PD target (reference + correction) to the joint limits;
         # keep the applied correction so observations and action rewards see it.
-        self.dof_pos_target.clamp_(
+        self.filtered_correction.clamp_(
             min=self._actuated_dof_pos_limits[:, 0] - reference_pos,
             max=self._actuated_dof_pos_limits[:, 1] - reference_pos,
         )
+        # Observations and action-history rewards see the filtered correction,
+        # as the deploy stack's dof_pos_target observation does.
+        self.dof_pos_target[:] = self.filtered_correction
+        self._substep = 0
+
+    def _compute_action_filter_alpha(self):
+        time_constant = self.cfg.boxstep.action_filter_time_constant_s
+        if time_constant <= 0.0:
+            return 1.0
+        return 1.0 - math.exp(-self.dt / time_constant)
+
+    def _compute_pd_target(self):
+        """Full PD position target: reference + filtered correction + default."""
+        default_pos = self.default_dof_pos.index_select(1, self.actuated_dof_indices)
+        return self.gait_reference + self.dof_pos_target + default_pos
+
+    def _pre_compute_torques(self):
+        self._substep += 1
 
     def _compute_torques(self):
         """PD on reference + policy correction (+ default, zero for this task)."""
         pos = self.dof_pos.index_select(1, self.actuated_dof_indices)
         vel = self.dof_vel.index_select(1, self.actuated_dof_indices)
-        default_pos = self.default_dof_pos.index_select(1, self.actuated_dof_indices)
+        # Command delay of d physics substeps: at substep j (1..D) of this
+        # control step, this step's command has arrived if j > d, the previous
+        # one if j + D > d, else the one before that (d is at most 2D - 1).
+        decimation = self.cfg.control.decimation
+        arrived_now = self._substep > self.action_delay_substeps
+        arrived_previous = self._substep + decimation > self.action_delay_substeps
+        target = torch.where(
+            arrived_now,
+            self._compute_pd_target(),
+            torch.where(
+                arrived_previous,
+                self.previous_pd_targets[0],
+                self.previous_pd_targets[1],
+            ),
+        )
         torques = (
-            self.p_gains
-            * (self.gait_reference + self.dof_pos_target + default_pos - pos)
+            self.p_gains * (target - pos)
             + self.d_gains * (self.dof_vel_target - vel)
             + self.tau_ff
         )
@@ -171,6 +225,14 @@ class Go2BoxStep(Go2):
         masked_update(self.step_size, step_size, reset_mask)
         # Episodes start on a beat boundary of a random beat of the box.
         masked_update(self.beat_time, starting_beat * beat_period, reset_mask)
+        # Command delay for this episode, in physics substeps (0 to max).
+        substep_s = self.dt / self.cfg.control.decimation
+        max_delay = min(
+            int(round(settings.max_action_delay_s / substep_s)),
+            2 * self.cfg.control.decimation - 1,
+        )
+        delay = torch.randint(max_delay + 1, (self.num_envs, 1), device=self.device)
+        masked_update(self.action_delay_substeps, delay, reset_mask)
         self.touchdown_count.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.previous_foot_contact.masked_fill_(reset_mask.unsqueeze(1), True)
         self.new_touchdown.masked_fill_(reset_mask.unsqueeze(1), False)
@@ -180,13 +242,27 @@ class Go2BoxStep(Go2):
         super()._reset_idx(reset_mask)
         # Corrections start at zero, on top of the reference.
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        self.filtered_correction.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self._update_gait_reference()
+        current_target = self._compute_pd_target()
+        for history in self.previous_pd_targets:
+            masked_update(history, current_target, reset_mask)
         masked_update(
             self.dof_pos_history,
             self.dof_pos_target.tile(1, 3),
             reset_mask,
         )
         self._update_clock_observations()
+
+    def _check_terminations_and_timeouts(self):
+        super()._check_terminations_and_timeouts()
+        # End the episode on large pitch or roll (falling over the front, as the
+        # real robot did), before the body or head reaches the ground.
+        limit = self.cfg.boxstep.termination_tilt_rad
+        tilted = torch.linalg.norm(self.projected_gravity[:, :2], dim=1) > math.sin(
+            limit
+        )
+        self.terminated |= tilted
 
     def _resample_commands(self, command_mask):
         """No velocity commands in the box step: commands stay zero."""
@@ -306,6 +382,26 @@ class Go2BoxStep(Go2):
         error = torch.sum(torch.square(self.beat_displacement - target), dim=1)
         width = self.cfg.boxstep.displacement_tracking_width
         return torch.exp(-error / width**2)
+
+    def _reward_swing_height_tracking(self):
+        """Swing feet follow the reference lift: exp(-(err / width)^2).
+
+        Error between each scheduled-swing foot's height above the ground and
+        the reference lift at that instant, averaged over swinging feet (0 when
+        none swing). Two-sided, so it pays for lifting and for not over-lifting.
+        Added after the real robot caught its front feet on a forward step.
+        """
+        settings = self.cfg.boxstep
+        reference_lift = (
+            self.reference_foot_positions[..., 2] + settings.standing_height_m
+        )
+        foot_clearance = (
+            self._rigid_body_pos[:, self.feet_indices, 2] - settings.foot_radius_m
+        )
+        error = foot_clearance - reference_lift
+        score = torch.exp(-torch.square(error / settings.swing_height_width_m))
+        swinging = (~self.scheduled_stance).float()
+        return torch.sum(score * swinging, dim=1) / swinging.sum(dim=1).clamp(min=1.0)
 
     def _reward_stance_foot_placement(self):
         """Feet scheduled as stance sit where the reference puts them under the hip.

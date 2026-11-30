@@ -57,6 +57,7 @@ def compute_reference_trace(tempo_bpm, step_size_m, settings):
             swing_fraction,
             step_size,
             settings.swing_clearance_m,
+            settings.forward_back_clearance_m,
         ),
         "scheduled_stance": reference.compute_scheduled_stance(
             beat_index, beat_fraction, swing_fraction
@@ -68,6 +69,7 @@ def compute_reference_trace(tempo_bpm, step_size_m, settings):
             step_size,
             settings.standing_height_m,
             settings.swing_clearance_m,
+            settings.forward_back_clearance_m,
         ),
     }
     return trace

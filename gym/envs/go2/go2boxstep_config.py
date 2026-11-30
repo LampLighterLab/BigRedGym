@@ -30,7 +30,20 @@ class Go2BoxStepCfg(Go2Cfg):
         # with the tempo (PR review). 0.2 s at 70 BPM, as before.
         swing_fraction = 0.2 * 70.0 / 60.0
         standing_height_m = STANDING_HEIGHT_M  # h
-        swing_clearance_m = 0.06  # g_c
+        swing_clearance_m = 0.06  # g_c, sideways (pace) beats
+        # g_c on forward and back beats: higher, because the front feet caught
+        # the ground on a forward step on the real robot (2026-11-30).
+        forward_back_clearance_m = 0.10
+        foot_radius_m = FOOT_RADIUS_M
+        # Deploy-stack command path, reproduced in training (2026-11-30):
+        # EMA on the policy's corrections with this time constant [s], and a
+        # command delay drawn per episode from 0 to max_action_delay_s.
+        action_filter_time_constant_s = 0.095
+        max_action_delay_s = 0.02
+        # End the episode past this pitch/roll [rad] (about 46 deg).
+        termination_tilt_rad = 0.8
+        # Width of the exp(-(err / width)^2) swing-height tracking reward [m].
+        swing_height_width_m = 0.03
         # Provisional starting value (not decided by the user): width of the
         # exp(-|v_ref - v|^2 / width^2) body-velocity reward [m/s]. Reference
         # peak speed is about 1 m/s at d = 0.25 m, so 0.3 m/s is tighter than
@@ -47,11 +60,23 @@ class Go2BoxStepCfg(Go2Cfg):
         # mean); the reference alone has 9 cm from joint lag (scores 0.42).
         foot_placement_width = 0.10
 
+    class control(Go2Cfg.control):
+        # Matched to the deploy stack the TAs run (2026-11-30): kp 30, kd 2.
+        # kd 2 is numerically unstable at a 100 Hz physics step, so physics
+        # runs at 500 Hz (5 substeps per 100 Hz control step), as in the
+        # reference Go1/Go2 stacks (200-500 Hz).
+        stiffness = {"hip": 30.0, "thigh": 30.0, "calf": 30.0}
+        damping = {"hip": 2.0, "thigh": 2.0, "calf": 2.0}
+        ctrl_frequency = 100
+        desired_sim_frequency = 500
+
     class asset(Go2Cfg.asset):
         # Head_upper and Head_lower are separate bodies from base on the Go2.
         # Run Nov10_21-15-58_ learned to rest its face on the floor at 40 deg
         # pitch because only base contact ended an episode.
         terminate_after_contacts_on = ["base", "Head"]
+        # Thighs too: the collision reward counts every penalized body touching.
+        penalize_contacts_on = ["calf", "thigh"]
 
     class push_robots(Go2Cfg.push_robots):
         toggle = False  # no pushes until the box works
@@ -62,9 +87,10 @@ class Go2BoxStepCfg(Go2Cfg):
             link_mass_scale_range = [0.9, 1.2]
 
         class episode(Go2Cfg.domain_randomization.episode):
+            # Around the deploy gains (kp 30, kd 2).
             scale_ranges = {
-                "p_gains": [0.9, 1.1],
-                "d_gains": [0.8, 1.2],
+                "p_gains": [0.85, 1.15],
+                "d_gains": [0.75, 1.25],
             }
 
     class reward_settings(Go2Cfg.reward_settings):
@@ -155,6 +181,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
+                # Swing feet follow the reference lift (10 cm forward/back, 6 cm
+                # sideways). Added after the real robot caught its front feet.
+                swing_height_tracking = 2.0
                 stance_foot_slip = 0.5
                 # Raised from 0.5: run Nov13_18-25-51_ hopped after each step, all
                 # four feet off the ground 15 % of the time they should be down.

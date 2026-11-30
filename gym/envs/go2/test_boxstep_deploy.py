@@ -36,6 +36,10 @@ def test_settings_match_training_config(deploy):
     assert deploy.SWING_FRACTION == pytest.approx(settings.swing_fraction)
     assert deploy.STANDING_HEIGHT_M == pytest.approx(settings.standing_height_m)
     assert deploy.SWING_CLEARANCE_M == pytest.approx(settings.swing_clearance_m)
+    assert deploy.FORWARD_BACK_CLEARANCE_M == pytest.approx(
+        settings.forward_back_clearance_m
+    )
+    assert deploy.BEAT_IS_FORWARD_BACK == reference.BEAT_IS_FORWARD_BACK.tolist()
     assert deploy.BEATS_PER_BOX == reference.BEATS_PER_BOX
 
 
@@ -62,6 +66,7 @@ def test_reference_angles_match_training_reference(deploy):
         torch.full_like(times, deploy.STEP_SIZE_M).double(),
         deploy.STANDING_HEIGHT_M,
         deploy.SWING_CLEARANCE_M,
+        deploy.FORWARD_BACK_CLEARANCE_M,
     )
     deployed = torch.stack(
         [deploy.compute_reference_angles(t) for t in times.tolist()]
