@@ -197,7 +197,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 extra_touchdowns = 2.0
                 # Raised from 0.1: run Nov13_01-51-32_ overrode the reference by
                 # over 1 rad per joint and crouched with one leg tucked up.
-                correction_size = 2.0
+                # Lowered to 0.5 for run 4: at kp 30 the stance legs sag ~6 cm
+                # and the policy needs large corrections to hold the body up.
+                correction_size = 0.5
 
     class algorithm(Go2RunnerCfg.algorithm):
         # Same PPO settings as Go2TrotRunnerCfg.
