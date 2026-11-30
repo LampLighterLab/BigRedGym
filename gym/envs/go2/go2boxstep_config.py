@@ -34,6 +34,13 @@ class Go2BoxStepCfg(Go2Cfg):
         # g_c on forward and back beats: higher, because the front feet caught
         # the ground on a forward step on the real robot (2026-11-30).
         forward_back_clearance_m = 0.10
+        # Gain compensation of the commanded foot targets (run 5). Played
+        # open-loop at kp 30 the plain reference lifts the feet about 1 cm;
+        # doubling the commanded lift and extending the stance legs 6 cm while
+        # the other pair swings lifts them to the 10 cm target (the policy
+        # balances). Rewards still score the uncompensated reference.
+        command_lift_gain = 2.0
+        stance_push_m = 0.06
         foot_radius_m = FOOT_RADIUS_M
         # Deploy-stack command path, reproduced in training (2026-11-30):
         # EMA on the policy's corrections with this time constant [s], and a
@@ -197,9 +204,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 extra_touchdowns = 2.0
                 # Raised from 0.1: run Nov13_01-51-32_ overrode the reference by
                 # over 1 rad per joint and crouched with one leg tucked up.
-                # Lowered to 0.5 for run 4: at kp 30 the stance legs sag ~6 cm
-                # and the policy needs large corrections to hold the body up.
-                correction_size = 0.5
+                # Run 4 tried 0.5: the policy stood still instead of stepping.
+                # Back to 2.0 with the gain-compensated reference (run 5).
+                correction_size = 2.0
 
     class algorithm(Go2RunnerCfg.algorithm):
         # Same PPO settings as Go2TrotRunnerCfg.

@@ -117,8 +117,18 @@ class Go2BoxStep(Go2):
             settings.swing_clearance_m,
             settings.forward_back_clearance_m,
         )
+        # The PD loop gets gain-compensated targets; rewards use the reference.
+        command_foot_positions = reference.compute_command_foot_positions(
+            self.reference_foot_positions,
+            beat_index,
+            beat_fraction,
+            settings.swing_fraction,
+            settings.standing_height_m,
+            settings.command_lift_gain,
+            settings.stance_push_m,
+        )
         self.gait_reference[:] = reference.solve_leg_joint_angles(
-            self.reference_foot_positions
+            command_foot_positions
         )
         self.scheduled_stance[:] = reference.compute_scheduled_stance(
             beat_index, beat_fraction, settings.swing_fraction

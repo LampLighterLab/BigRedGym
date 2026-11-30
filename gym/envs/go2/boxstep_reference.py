@@ -240,6 +240,36 @@ def compute_reference_foot_positions(
     return neutral_feet.unsqueeze(0) + foot_offsets
 
 
+def compute_command_foot_positions(
+    reference_foot_positions,
+    beat_index,
+    beat_fraction,
+    swing_fraction,
+    standing_height_m,
+    command_lift_gain=1.0,
+    stance_push_m=0.0,
+):
+    """Return the foot targets sent to the PD loop (N, 4, 3), hip frames.
+
+    The reference positions are where the feet should end up; at kp 30 the
+    stance legs sag about 6 cm and the swing foot barely leaves the ground
+    (run Nov30_19-36-43_). The command scales the swing lift by
+    command_lift_gain and extends each stance leg by
+    stance_push_m * sin(pi * u_other) while the other pair swings. Rewards
+    still score the reference positions. Gains 1 and 0 return the reference.
+    """
+    pair_progress = compute_swing_progress(beat_index, beat_fraction, swing_fraction)
+    pair_index = LEG_PAIR_INDEX.to(beat_index.device)
+    foot_progress = pair_progress[:, pair_index]
+    other_progress = pair_progress[:, 1 - pair_index]
+    swinging = (foot_progress > 0.0) & (foot_progress < 1.0)
+    lift = reference_foot_positions[..., 2] + standing_height_m
+    push = stance_push_m * torch.sin(math.pi * other_progress) * (~swinging)
+    command = reference_foot_positions.clone()
+    command[..., 2] += (command_lift_gain - 1.0) * lift - push
+    return command
+
+
 def compute_reference_joint_angles(
     time_s,
     beat_period_s,
@@ -248,11 +278,14 @@ def compute_reference_joint_angles(
     standing_height_m,
     swing_clearance_m,
     forward_back_clearance_m=None,
+    command_lift_gain=1.0,
+    stance_push_m=0.0,
 ):
-    """Return the absolute reference joint angles (N, 12) for the whole robot.
+    """Return the absolute commanded joint angles (N, 12) for the whole robot.
 
     time_s, beat_period_s and step_size_m are (N,) tensors; swing_fraction,
-    standing_height_m and swing_clearance_m are floats.
+    standing_height_m and swing_clearance_m are floats. command_lift_gain and
+    stance_push_m: see compute_command_foot_positions.
     """
     foot_targets = compute_reference_foot_positions(
         time_s,
@@ -263,4 +296,14 @@ def compute_reference_joint_angles(
         swing_clearance_m,
         forward_back_clearance_m,
     )
-    return solve_leg_joint_angles(foot_targets)
+    beat_index, beat_fraction = compute_beat_state(time_s, beat_period_s)
+    command = compute_command_foot_positions(
+        foot_targets,
+        beat_index,
+        beat_fraction,
+        swing_fraction,
+        standing_height_m,
+        command_lift_gain,
+        stance_push_m,
+    )
+    return solve_leg_joint_angles(command)

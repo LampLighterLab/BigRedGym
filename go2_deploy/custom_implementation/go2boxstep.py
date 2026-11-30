@@ -22,6 +22,9 @@ Notes for course staff
   reference into ``cfg.default_dof_pos`` every control step. For the same reason
   ``dof_pos_obs`` is overridden to the raw joint angles (training observes
   q - 0).
+- **Gain-compensated targets.** At kp 30 the stance legs sag and the swing
+  foot barely lifts, so the commanded targets double the swing lift and extend
+  the stance legs up to 6 cm while the other pair swings (as in training).
 - **PD gains and command path match the DeployConfig defaults.** This branch
   trains at kp = 30, kd = 2 (randomized x0.85-1.15 and x0.75-1.25) with a
   500 Hz physics step, reproduces the 0.095 s EMA on the corrections exactly,
@@ -45,6 +48,11 @@ SWING_FRACTION = 0.2 * 70.0 / 60.0  # one pair's swing, fraction of a beat
 STANDING_HEIGHT_M = 0.30  # hip joint above the feet
 SWING_CLEARANCE_M = 0.06  # swing foot lift, sideways beats
 FORWARD_BACK_CLEARANCE_M = 0.10  # swing foot lift, forward and back beats
+# Gain compensation of the commanded targets (kp 30 sags the stance legs and
+# barely lifts the swing foot): swing lift x COMMAND_LIFT_GAIN, stance legs
+# extended by STANCE_PUSH_M * sin(pi * u_other) while the other pair swings.
+COMMAND_LIFT_GAIN = 2.0
+STANCE_PUSH_M = 0.06
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
@@ -92,11 +100,12 @@ def clamp(value, low, high):
 
 
 def compute_foot_offsets(beat_index, beat_fraction):
-    """Return each foot's (x, y, z) offset from neutral, FL, FR, RL, RR [m].
+    """Return each foot's commanded (x, y, z) offset from neutral [m].
 
-    Lead pair swings in [0, sigma), follow pair in [sigma, 2 sigma); the body
-    moves rest to rest over [0, 2 sigma). Offset = d * (q - p) * e, lift
-    g_c * sin(pi * u). Zero on hold beats.
+    FL, FR, RL, RR. Lead pair swings in [0, sigma), follow pair in
+    [sigma, 2 sigma); the body moves rest to rest over [0, 2 sigma). Offset =
+    d * (q - p) * e; height = gain * g_c * sin(pi * u) minus the stance push.
+    Zero on hold beats.
     """
     if not BEAT_IS_MOVING[beat_index]:
         return [(0.0, 0.0, 0.0)] * 4
@@ -114,9 +123,15 @@ def compute_foot_offsets(beat_index, beat_fraction):
     for is_left in LEG_IS_LEFT:
         leads = is_left == BEAT_LEADS_WITH_LEFT[beat_index]
         swing_progress = lead_progress if leads else follow_progress
+        other_progress = follow_progress if leads else lead_progress
         relative = STEP_SIZE_M * (smooth_step(swing_progress) - body_progress)
         lift = clearance * math.sin(math.pi * swing_progress)
-        offsets.append((relative * direction_x, relative * direction_y, lift))
+        # Commanded (gain-compensated) height, as in
+        # boxstep_reference.compute_command_foot_positions.
+        swinging = 0.0 < swing_progress < 1.0
+        push = 0.0 if swinging else STANCE_PUSH_M * math.sin(math.pi * other_progress)
+        height = COMMAND_LIFT_GAIN * lift - push
+        offsets.append((relative * direction_x, relative * direction_y, height))
     return offsets
 
 
