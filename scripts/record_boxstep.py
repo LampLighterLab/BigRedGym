@@ -116,7 +116,13 @@ def main():
         model.vis.global_.offwidth = max(model.vis.global_.offwidth, FRAME_WIDTH)
         model.vis.global_.offheight = max(model.vis.global_.offheight, FRAME_HEIGHT)
         data = env._backend._datas[0]
+        # Brighter headlight; collision geoms are what the headless model keeps.
+        model.vis.headlight.ambient[:] = [0.45, 0.45, 0.45]
+        model.vis.headlight.diffuse[:] = [0.7, 0.7, 0.7]
         renderer = mujoco.Renderer(model, FRAME_HEIGHT, FRAME_WIDTH)
+        scene_option = mujoco.MjvOption()
+        scene_option.geomgroup[:] = 1  # show every geom group, floor included
+        scene_option.flags[mujoco.mjtVisFlag.mjVIS_CONTACTPOINT] = True
         camera = make_camera(env)
         encoder = start_encoder(path)
         steps_per_frame = max(1, round(1.0 / (env.dt * FRAMES_PER_SECOND)))
@@ -136,7 +142,7 @@ def main():
             base = env.root_states[0, :3].cpu().numpy()
             camera.lookat[:2] += 0.2 * (base[:2] - camera.lookat[:2])
             camera.lookat[2] = 0.25
-            renderer.update_scene(data, camera)
+            renderer.update_scene(data, camera, scene_option=scene_option)
             encoder.stdin.write(renderer.render().tobytes())
         encoder.stdin.close()
         encoder.wait()

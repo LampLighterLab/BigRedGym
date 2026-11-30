@@ -127,6 +127,10 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
             "step_size",
         ]
         smooth_exploration = False
+        # Lower starting exploration noise (was 1.0): with the deploy filter in
+        # the loop each action moves the applied correction only 10 % per step,
+        # and run Nov30_16-05-48_'s noise grew from 1.0 to 2.7 without learning.
+        init_noise_std = 0.5
 
     class critic(Go2RunnerCfg.critic):
         obs = [
@@ -203,7 +207,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
         max_grad_norm = 1.0
         rollout_size = 2**16
         use_clipped_value_loss = True
-        entropy_coef = 0.01
+        # Was 0.01; lowered with the in-loop deploy filter (see actor noise).
+        entropy_coef = 0.001
         schedule = "adaptive"
         desired_kl = 0.01
         lr_range = [2e-5, 1e-2]
