@@ -1,87 +1,53 @@
-# Phase 1 — Go2 Policy Deployment (Linux)
+# Go2Osc Phase 1 submission
 
-## 1. Setup
+## Train
 
-From the repository root:
-
-```bash
-uv sync --frozen
-```
-
-## 2. Run the policy in simulation
+Use task `go2osc` for **1,000 training iterations**. The task uses 64 environments
+by default. For example:
 
 ```bash
-uv run --frozen python scripts/play.py \
-  --task go2osc \
-  --device cpu \
-  --num_envs 1 \
-  --experiment_name go2osc \
-  --load_run varying_freq_standing_knee_clearance_90_deg_phase_aa3ea0f \
-  --checkpoint 1000 \
-  --original_cfg
+uv run --frozen --extra gpu --no-dev scripts/train.py \
+  --task go2osc --device cuda:0 --headless --max_iterations 1000
 ```
 
-## 3. Verify the deployment configuration
+The run is saved under `logs/go2osc/<run>/`. Submit that run folder after
+training, including its `model_*.pt` checkpoint and automatically saved
+`files/gym/envs/go2/go2osc.py` and `go2osc_config.py` snapshots. The custom
+deployment implementation does not pin a run or checkpoint; deployment selects
+the latest saved run and checkpoint, or a run supplied explicitly.
+
+## Custom implementation
+
+Use `go2_deploy/custom_implementation/go2osc_custom.py`, which defines the
+`CustomConfig` subclass for task `go2osc`. The actor has **61 observations**:
+base angular velocity (3), projected gravity (3), commands (3), joint position
+offsets (12), joint velocities (12), previous joint targets (12), phase sine
+and cosine (8), phase frequency (4), and measured vertical foot force (4).
+The custom observation sizes, scaling, and default joint positions are written
+in that file directly, without importing the training environment or config.
+
+The actor outputs **12 joint position offsets**. Training and deployment use
+50 Hz control, kp=20, kd=0.5, no action smoothing, and oscillator frequencies
+from 0–5 Hz. The four legs start 90° apart; training resamples a shared
+frequency every 2 seconds, including exact 0 Hz. Forward commands are
+0.3–0.7 m/s; lateral and yaw commands are zero. This policy uses measured
+foot force as an input, so the deployment adapter computes it from the
+`LowState.foot_force` readings.
+
+The included force calibration is provisional: offsets `[12, 8, 11, 12]`
+counts, a shared gain of 1.5994565 N/count, and assumed 15 kg mass. Its
+channel-to-foot order has not been verified on the deployment robot.
+
+## Check a trained run
 
 ```bash
-uv run --frozen pytest tests/unit_tests/test_go2osc_deploy.py -q
+uv run --frozen python scripts/play.py --task go2osc --backend mujoco \
+  --device cpu --num_envs 1 --experiment_name go2osc \
+  --load_run <run> --original_cfg
+
+uv run --frozen python scripts/export_go2_policy.py \
+  --task go2osc --name go2osc_phase1 --run_name <run>
 ```
 
-```bash
-uv run --frozen python -c "from go2_deploy.deploy_config import DeployConfig; from go2_deploy.utility.import_custom_impl import load_custom_impl; c=DeployConfig(load_custom_impl('go2osc')); print(c.task_name, c.obs_dim())"
-```
-
-Expected output: `go2osc 61`. The matching checkpoint is
-`logs/go2osc/varying_freq_standing_knee_clearance_90_deg_phase_aa3ea0f/model_1000.pt`.
-
-## 4. Export the policy
-
-```bash
-uv run --frozen python \
-  scripts/export_go2_policy.py \
-  --task go2osc \
-  --name go2osc_with_force \
-  --run_name varying_freq_standing_knee_clearance_90_deg_phase_aa3ea0f
-```
-
-The exported policy is saved in `logs/policies/go2osc_with_force/`. Before
-exporting for the robot, set the shared deployment control rate, gains, and
-action smoothing to match training: 50 Hz, kp=20, kd=0.5, and no smoothing.
-
-## 5. Deploy on the real robot
-
-Follow `README_DEPLOY.md` for Unitree SDK installation
-and Ethernet configuration.
-
-`Go2OscCustom.force_calibration` uses provisional estimates from
-`logs/deploy/sidharth-logs/foot_force_analysis.json`: unloaded offsets
-`[12, 8, 11, 12]` counts, a shared gain of 1.5994565 N/count, and an assumed
-15 kg mass. The identity `LowState.foot_force` order has not been verified;
-check the channel-to-foot mapping before deployment.
-The policy expects each foot's upward force divided by body weight.
-Also keep movement commands within the training range (forward 0.3–0.7 m/s,
-lateral 0, yaw 0) and verify joint limits and the emergency-stop procedure
-with course staff. In the attached deployment terminal, type `u` or `d` and
-press Enter to change the shared oscillator frequency by 0.25 Hz within 0–5 Hz.
-
-Once approved, run:
-
-```bash
-uv run --frozen --extra unitree_sdk \
-  python -m go2_deploy.deploy eth0 \
-  --bundle logs/policies/go2osc_with_force
-```
-
-Replace `eth0` with the appropriate network interface.
-
-## Policy configuration
-
-- Observation dimension: 61
-- Action dimension: 12
-- Control frequency: 50 Hz
-- Initial gait frequency: 2 Hz
-- Phase offsets: 0°, 90°, 180°, 270°
-- Checkpoint: 1000 from `varying_freq_standing_knee_clearance_90_deg_phase_aa3ea0f`
-
-Physical deployment remains subject to hardware calibration
-and supervised testing.
+The export command chooses the latest checkpoint within `<run>`. Physical
+testing should follow the course staff's robot setup and safety procedure.

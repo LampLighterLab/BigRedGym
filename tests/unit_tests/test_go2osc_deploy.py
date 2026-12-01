@@ -16,6 +16,10 @@ def test_go2osc_deploy_observation_contract():
     cfg = DeployConfig(load_custom_impl("go2osc"))
 
     assert cfg.task_name == "go2osc"
+    assert (cfg.ctrl_freq, cfg.kp, cfg.kd, cfg.exp_moving_avg) == (
+        50, 20.0, 0.5, False
+    )
+    assert cfg.command_limits == {"lin_vel_x": 0.7, "lin_vel_y": 0.0, "yaw_vel": 0.0}
     assert cfg.obs_vector == list(Go2OscRunnerCfg.actor.obs)
     assert cfg.obs_dim() == 61
     assert cfg.custom_impl.custom_obs_sizes == {

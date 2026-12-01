@@ -1,15 +1,4 @@
-"""Go2 oscillator observations and buffers for the saved go2osc policy.
-
-To run our trained task:
-
-```
-uv run --frozen python scripts/play.py \
-  --task go2osc --device cpu --num_envs 1 \
-  --experiment_name go2osc \
-  --load_run varying_freq_standing_knee_clearance_90_deg_phase_aa3ea0f \
-  --checkpoint 1000 --original_cfg
-```
-"""
+"""Go2 oscillator observations and buffers for a trained go2osc policy."""
 
 import math
 import threading
@@ -21,6 +10,11 @@ from go2_deploy.custom_implementation.custom_config import CustomConfig
 
 class Go2OscCustom(CustomConfig):
     task_name = "go2osc"
+    ctrl_freq = 50
+    kp = 20.0
+    kd = 0.5
+    exp_moving_avg = False
+    command_limits = {"lin_vel_x": 0.7, "lin_vel_y": 0.0, "yaw_vel": 0.0}
     frequency_step = 0.25
     frequency_range = (0.0, 5.0)
 
@@ -35,7 +29,7 @@ class Go2OscCustom(CustomConfig):
         "mass_kg": 15.0,
     }
 
-    # Actor observation order from the old go2osc training run (61 values).
+    # Actor observation order from the go2osc training task (61 values).
     obs_vector = [
         "base_ang_vel",
         "projected_gravity",
