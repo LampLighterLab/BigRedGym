@@ -7,7 +7,7 @@ class Go2OscCfg(Go2Cfg):
 
     class env(Go2Cfg.env):
         num_envs = 64
-        episode_length_s = 8
+        episode_length_s = 12
 
     class init_state(Go2Cfg.init_state):
         reset_mode = "reset_to_basic"
@@ -56,9 +56,10 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         class reward(Go2RunnerCfg.critic.reward):
             class weights(Go2RunnerCfg.critic.reward.weights):
                 force_tracking = 4.0
-                rear_swing_clearance = 0.5
                 collision = 2.0
-                min_base_height = 1.5  # Was 3 before
+                tracking_lin_vel = 2.0
+                min_base_height = 0.3
+                orientation = 6.0
 
     class algorithm(Go2RunnerCfg.algorithm):
         rollout_size = 16384
