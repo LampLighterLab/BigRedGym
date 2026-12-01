@@ -59,9 +59,9 @@ class DeployConfig:
         ]
     )
 
-    default_dof_pos = getattr(
-    custom, "default_dof_pos", default_dof_pos
-)
+    default_dof_pos = torch.as_tensor(
+        getattr(custom, "default_dof_pos", default_dof_pos), dtype=torch.float32
+    )
 
     # s: how often terminal should print ctrl freq, instructions
     terminal_log_period = 2.0

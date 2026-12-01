@@ -1,41 +1,11 @@
 import math
 import torch
-from gym.envs.go2.go2osc_config import Go2OscCfg, Go2OscRunnerCfg
+from go2_deploy.custom_implementation.go2osc_phase1_custom import Go2OscPhase1Custom
 from gym.envs.go2.go2_oscillators import phase_rate, step, desired_force
 
-class CustomDeployConfig:
+class CustomDeployConfig(Go2OscPhase1Custom):
+    """Phase 1 settings for the deployment module interface."""
 
-    kp = 20.0
-    kd = 0.5
-
-    exp_moving_avg = False
-
-    command_limits = {"lin_vel_x": 0.7,"lin_vel_y": 0.0,"yaw_vel": 0.0,}
-
-    force_calibration = None
-
-    task_name = "go2osc"
-
-    ctrl_freq = Go2OscCfg.control.ctrl_frequency
-
-    default_dof_pos = torch.tensor([0.0, 0.66, -1.36] * 4)
-    obs_vector = list(Go2OscRunnerCfg.actor.obs)
-
-    custom_obs_sizes = {
-        "phase_obs": 8,
-        "phase_frequency": 4,
-        "measured_grf": 4,
-        "target_grf": 4,
-    }
-
-    hardware_approved = False
-
-    joint_position_limits = None
-
-    max_sensor_age_s = 0.1
-
-    class DeployScaling(Go2OscCfg.scaling):
-        pass
 
 # Initialize any custom buffers your implementation uses (for 1 environment)
 def get_custom_buffers_dict():
@@ -46,30 +16,28 @@ def get_custom_buffers_dict():
         "phase_obs": torch.cat(
             (torch.sin(phase), torch.cos(phase))
         ),
-        "phase_frequency": torch.full((4,), Go2OscCfg.osc.omega),
+        "phase_frequency": torch.full((4,), 2.0),
         "measured_grf": torch.zeros(4),
-        "target_grf": desired_force(phase, Go2OscCfg.osc.amplitude),
+        "target_grf": desired_force(phase, math.pi / 4),
         "last_osc_update_t": None,
     }
 
 # Define how your custom buffers should be updated at the control frequency
 def advance_oscillators(controller, normalized_grf, dt):
-    osc = Go2OscCfg.osc
-
     controller.measured_grf = normalized_grf.clamp_min(0.0)
     grf = controller.measured_grf.clamp(max=1.0)
 
     controller.phase = step(
         controller.phase,
         grf,
-        osc.omega,
-        osc.sigma,
-        osc.xi,
+        2.0,
+        1.0,
+        0.0,
         dt,
     )
 
     controller.target_grf = desired_force(
-        controller.phase, osc.amplitude
+        controller.phase, math.pi / 4
     )
 
     controller.phase_obs = torch.cat(
@@ -80,9 +48,9 @@ def advance_oscillators(controller, normalized_grf, dt):
     controller.phase_frequency = phase_rate(
         controller.phase,
         grf,
-        osc.omega,
-        osc.sigma,
-        osc.xi,
+        2.0,
+        1.0,
+        0.0,
     ) / (2 * math.pi)
 
 def update_custom_buffers(controller, t):
@@ -112,7 +80,7 @@ def update_custom_buffers(controller, t):
     controller.last_osc_update_t = t
 
     # Reproduce the simulation's 200 Hz integration.
-    sim_dt = 1.0 / Go2OscCfg.control.desired_sim_frequency
+    sim_dt = 1.0 / 200.0
     substeps = max(1, math.ceil(dt / sim_dt))
 
     for _ in range(substeps):
@@ -219,4 +187,3 @@ def validate_action(controller, action):
 
     if not 0.3 - 1e-6 <= vx <= 0.7 + 1e-6:
         raise RuntimeError("Command outside training range")
-    

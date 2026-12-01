@@ -1,0 +1,38 @@
+Loaded original configs from: logs/go2osc_height15_seed123/Nov28_18-00-47_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_height15_seed123/Nov28_18-00-47_/model_500.pt
+ROLLOUT go2osc_height15_seed123 seed=123 mpc=False steps=400 fall=False
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+ROLLOUT go2osc_height15_rear_clearance_seed123 seed=123 mpc=False steps=400 fall=False
+Loaded original configs from: logs/go2osc_height15_seed123/Nov28_18-00-47_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_height15_seed123/Nov28_18-00-47_/model_500.pt
+ROLLOUT go2osc_height15_seed123 seed=124 mpc=False steps=400 fall=False
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+ROLLOUT go2osc_height15_rear_clearance_seed123 seed=124 mpc=False steps=400 fall=False
+Loaded original configs from: logs/go2osc_height15_seed123/Nov28_18-00-47_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_height15_seed123/Nov28_18-00-47_/model_500.pt
+ROLLOUT go2osc_height15_seed123 seed=125 mpc=False steps=400 fall=False
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+ROLLOUT go2osc_height15_rear_clearance_seed123 seed=125 mpc=False steps=400 fall=False
+RESULT experiment_A samples=900 height_std_mm=62.89 vertical_rms=0.802 pitch_std_deg=4.08 FL_FR=0.837 RL_RR=0.460 front_rear=0.600 scuff_pct=[0.0, 0.0, 9.030099868774414, 9.278350830078125] mid_clearance_mm=[77.77196502685547, 75.02289581298828, 4.891887187957764, 7.032393455505371] forward_mean=0.450 forward_rmse=0.071 grf_rmse=[0.12100430577993393, 0.13777929544448853, 0.20976342260837555, 0.2009226381778717]
+RESULT rear_clearance samples=900 height_std_mm=68.17 vertical_rms=0.869 pitch_std_deg=3.03 FL_FR=0.870 RL_RR=0.662 front_rear=0.629 scuff_pct=[0.3378378450870514, 0.0, 5.2805280685424805, 4.166666507720947] mid_clearance_mm=[129.0642547607422, 107.74583435058594, 13.167135238647461, 14.683450698852539] forward_mean=0.429 forward_rmse=0.087 grf_rmse=[0.1278839409351349, 0.14117306470870972, 0.13679097592830658, 0.1859070062637329]

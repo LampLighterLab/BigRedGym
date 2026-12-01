@@ -75,7 +75,7 @@ def get_play_args(argv=None):
     return parser.parse_args(argv)
 
 
-def setup(args):
+def setup(args, *, staircase=None):
     # Register tasks (imports the task classes).
     import gym.envs  # noqa: F401
 
@@ -87,6 +87,10 @@ def setup(args):
     )
 
     # Play-time overrides — small batch, long episodes, no pushes.
+    if staircase is not None:
+        if args.backend != "mujoco" or env_cfg.terrain.mesh_type != "plane":
+            raise ValueError("Stair playback requires MuJoCo with a ground plane")
+        env_cfg.terrain.playback_staircase = staircase
     env_cfg.env.num_envs = args.num_envs
     env_cfg.env.episode_length_s = 50
     if hasattr(env_cfg, "commands"):

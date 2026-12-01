@@ -92,21 +92,24 @@ class Go2OscPhase1Custom(CustomConfig):
         main_controller.last_osc_update_t = t
 
     def validate_hardware(self, cfg):
+        self.validate_common_hardware(cfg)
+        calibration = self.force_calibration
+        if calibration is None:
+            raise RuntimeError("Measured foot-force calibration is required")
+        if calibration["field"] not in ("foot_force", "foot_force_est"):
+            raise ValueError("Invalid foot-force sensor field")
+        self.normalize_force(calibration["offsets"], calibration)
+
+    def validate_common_hardware(self, cfg):
         if (cfg.ctrl_freq, cfg.kp, cfg.kd, cfg.exp_moving_avg) != (
             self.ctrl_freq,
             self.kp,
             self.kd,
             self.exp_moving_avg,
         ) or cfg.command_limits != self.command_limits:
-            raise RuntimeError("Deployment settings do not match Phase 1 training")
-        if self.force_calibration is None:
-            raise RuntimeError("Measured foot-force calibration is required")
+            raise RuntimeError("Deployment settings do not match training")
         if not self.hardware_approved:
-            raise RuntimeError("Course staff must approve the robot configuration")
-        calibration = self.force_calibration
-        if calibration["field"] not in ("foot_force", "foot_force_est"):
-            raise ValueError("Invalid foot-force sensor field")
-        self.normalize_force(calibration["offsets"], calibration)
+            raise RuntimeError("Hardware configuration not approved")
         if self.joint_position_limits is None:
             raise RuntimeError("Robot-specific joint limits are required")
         lower, upper = map(torch.as_tensor, self.joint_position_limits)

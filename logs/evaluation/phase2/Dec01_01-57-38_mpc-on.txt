@@ -1,0 +1,30 @@
+Loaded original configs from: logs/go2osc_phase2_straight_gait_seed123/Dec01_01-57-38_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_straight_gait_seed123/Dec01_01-57-38_/model_500.pt
+Steps: 400; position: (1.548, -0.789) m; final planar speed: 0.062 m/s
+Forward velocity mean actual/target: 0.246/0.367 m/s; RMSE: 0.151 m/s; stand-hold steps: 26
+Vertical force RMSE: 0.241 body weights
+Non-foot floor contacts by physics substep: {}
+Settled at waypoint: False; terminated: False
+Loaded original configs from: logs/go2osc_phase2_straight_gait_seed123/Dec01_01-57-38_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_straight_gait_seed123/Dec01_01-57-38_/model_500.pt
+Steps: 400; position: (1.487, 0.228) m; final planar speed: 0.075 m/s
+Forward velocity mean actual/target: 0.195/0.368 m/s; RMSE: 0.185 m/s; stand-hold steps: 22
+Vertical force RMSE: 0.287 body weights
+Non-foot floor contacts by physics substep: {}
+Settled at waypoint: False; terminated: False
+Loaded original configs from: logs/go2osc_phase2_straight_gait_seed123/Dec01_01-57-38_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_straight_gait_seed123/Dec01_01-57-38_/model_500.pt
+Steps: 400; position: (0.691, 0.084) m; final planar speed: 0.194 m/s
+Forward velocity mean actual/target: 0.087/0.400 m/s; RMSE: 0.326 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.254 body weights
+Non-foot floor contacts by physics substep: {}
+Settled at waypoint: False; terminated: False
