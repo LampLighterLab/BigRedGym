@@ -56,7 +56,10 @@ class Go2Osc(Go2):
 
     def _post_physics_step(self):
         super()._post_physics_step()
+        self._advance_oscillators()
+        self._update_oscillator_observations()
 
+    def _advance_oscillators(self):
         grf = self._vertical_grndforce().clamp(max=1.0)
 
         dt = self.dt / self.cfg.control.decimation
@@ -69,8 +72,6 @@ class Go2Osc(Go2):
             self.cfg.osc.xi,
             dt
         )
-
-        self._update_oscillator_observations()
 
     def _reward_orientation(self):
         error = self.projected_gravity.clone()
@@ -88,11 +89,15 @@ class Go2Osc(Go2):
         random_phases = 2 * math.pi * torch.rand_like(self.phase)
 
         masked_update(self.phase, random_phases, reset_mask)
+        self._reset_oscillator_profiles(reset_mask)
 
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
 
         self._update_oscillator_observations()
+
+    def _reset_oscillator_profiles(self, reset_mask):
+        pass
 
     def _reward_calf_contact(self):
         forces = self.contact_forces[:, self._calf_contact_indices]

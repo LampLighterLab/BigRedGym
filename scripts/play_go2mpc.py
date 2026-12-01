@@ -170,13 +170,13 @@ def main():
     if options.estimated_position and options.velocity_estimator is None:
         parser.error("--estimated-position requires --velocity-estimator")
     args = get_play_args(playback_args)
-    if (args.task, args.backend, args.device, args.num_envs) != (
-        "go2osc",
-        "mujoco",
-        "cpu",
-        1,
-    ):
-        parser.error("use --task go2osc --backend mujoco --device cpu --num_envs 1")
+    if args.task not in ("go2osc", "go2osc_phase2") or (
+        args.backend, args.device, args.num_envs
+    ) != ("mujoco", "cpu", 1):
+        parser.error(
+            "use --task go2osc or go2osc_phase2 with "
+            "--backend mujoco --device cpu --num_envs 1"
+        )
     staircase = None
     if options.stair_rise is not None:
         if not math.isfinite(options.stair_rise) or options.stair_rise <= 0:
