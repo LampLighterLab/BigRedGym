@@ -91,9 +91,10 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
 def config_from_meta(meta, custom_impl=None):
     """DeployConfig with every policy-coupled field taken from the bundle.
 
-    Deploy-only settings (ctrl_freq, EMA, logging) keep their DeployConfig
-    defaults. Missing keys raise KeyError on purpose. custom_impl supplies the
-    custom buffers/obs pieces (default: the one for the bundle's task_name).
+    Deploy-only settings (ctrl_freq, EMA, logging) come from DeployConfig,
+    including task-specific overrides. Missing keys raise KeyError on purpose.
+    custom_impl supplies the custom buffers/obs pieces (default: the one for
+    the bundle's task_name).
     """
     if custom_impl is None:
         custom_impl = load_custom_impl(meta["task_name"])

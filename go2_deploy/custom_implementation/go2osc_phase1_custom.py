@@ -1,4 +1,4 @@
-"""TA CustomConfig adapter for the 65-observation dev Phase 1 policies."""
+"""CustomConfig adapter for the 65-observation Phase 1 Go2Osc policy."""
 
 import math
 

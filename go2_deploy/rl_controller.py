@@ -11,9 +11,9 @@ from gym.utils.task_registry import select_backend, task_registry
 LOG_ROOT = Path(GYM_ROOT_DIR) / "logs"
 
 
-def resolve_run_dir(task_name, run_name=None):
-    """logs/<task_name>/<run_name>, or the most recent run with a checkpoint."""
-    task_dir = LOG_ROOT / task_name
+def resolve_run_dir(task_name, run_name=None, experiment_name=None):
+    """Find a run under its experiment folder, which may differ from task_name."""
+    task_dir = LOG_ROOT / (experiment_name or task_name)
     if not task_dir.is_dir():
         raise FileNotFoundError(f"No logs for task '{task_name}': {task_dir} not found")
     if run_name is not None:
@@ -27,8 +27,8 @@ def resolve_run_dir(task_name, run_name=None):
     return max(runs, key=lambda d: d.stat().st_ctime)
 
 
-# Returns the Actor of a run in logs/<task_name>/ (default: most recent), where
-# task_name comes from deploy_cfg.custom_impl. The task class, env and train
+# Returns the actor of the configured policy run (or the latest run under
+# logs/<task_name> when no run is configured). The task class, env and train
 # configs all come from that run's saved source, not from the repo's gym.envs;
 # the only code taken from outside the log is the CustomConfig extension.
 # Builds the training env, so only use this on the PC; the robot loads bundles.
@@ -36,10 +36,18 @@ def setup_actor(run_name=None, deploy_cfg=None):
     if deploy_cfg is None:
         raise ValueError("Must pass the DeployConfig built from the task's custom_impl")
     task_name = deploy_cfg.task_name
-    run_dir = resolve_run_dir(task_name, run_name)
+    policy_run = getattr(deploy_cfg.custom_impl, "policy_run", None)
+    experiment_name, default_run, checkpoint_number = (
+        policy_run if policy_run is not None else (task_name, None, -1)
+    )
+    run_dir = resolve_run_dir(
+        task_name, run_name or default_run, experiment_name=experiment_name
+    )
     if not any(run_dir.glob("model_*.pt")):
         raise FileNotFoundError(f"No model_*.pt checkpoint in {run_dir}")
-    checkpoint = run_dir / select_model(str(run_dir), -1)
+    checkpoint = run_dir / select_model(
+        str(run_dir), checkpoint_number if run_name is None else -1
+    )
 
     # Raises OriginalCfgError if the run's snapshot does not declare task_name
     with original_task_from_run(task_name, run_dir) as (task_class, env_cfg, train_cfg):
