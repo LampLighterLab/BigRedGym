@@ -12,8 +12,9 @@ Symbols follow BOXSTEP_MATH.md:
     q    foot progress over ground   p  body progress over ground
     d    step size (m)               h  standing height, g_c swing clearance
 
-Leg order is FL, FR, RL, RR; joint order is hip, thigh, calf. Pair order is
-left, right. Body frame: x forward, y left, z up.
+Leg order is FL, FR, RL, RR; joint order is hip, thigh, calf. Pair 0 is the
+pair holding FL, pair 1 the other: left and right legs on pace beats, FL+RR
+and FR+RL on trot beats. Body frame: x forward, y left, z up.
 """
 
 import math
@@ -33,11 +34,17 @@ BEAT_DIRECTIONS = torch.tensor(
         [0.0, 0.0],  # 5 hold
     ]
 )
+# True: pair 0 (the pair holding FL) swings first.
 BEAT_LEADS_WITH_LEFT = torch.tensor([True, False, False, False, True, False])
 BEAT_IS_MOVING = torch.tensor([True, True, False, True, True, False])
 # Forward and back beats lift the swing feet higher (front feet caught the
 # ground on a forward step on the real robot, 2026-11-30).
 BEAT_IS_FORWARD_BACK = torch.tensor([True, False, False, True, False, False])
+# AI-assisted: forward and back beats pair the legs diagonally (trot), sideways
+# beats by side (pace). With pace pairs on a forward step only one side's legs
+# push, and the body yawed and slid sideways instead of moving forward (runs
+# Dec01_07-59-30_, Dec01_14-44-43_; user's decision 2026-12-01).
+BEAT_IS_TROT = BEAT_IS_FORWARD_BACK.clone()
 
 # Leg geometry from go2.urdf, MATH 3.1.
 HIP_OFFSET_M = 0.0955
@@ -45,8 +52,10 @@ LINK_LENGTH_M = 0.213
 CALF_STRAIGHTEST_RAD = -0.83776
 CALF_MOST_BENT_RAD = -2.7227
 LEG_SIDE_SIGN = torch.tensor([1.0, -1.0, 1.0, -1.0])
-# Which pair (0 = left, 1 = right) each leg belongs to: the pace gait.
+# Which pair each leg belongs to, FL, FR, RL, RR. Pace: 0 = left, 1 = right.
+# Trot: 0 = FL+RR, 1 = FR+RL.
 LEG_PAIR_INDEX = torch.tensor([0, 1, 0, 1])
+LEG_PAIR_INDEX_TROT = torch.tensor([0, 1, 1, 0])
 
 
 def compute_beat_state(time_s, beat_period_s):
@@ -72,8 +81,17 @@ def compute_beat_of_box(beat_index):
     return torch.nn.functional.one_hot(beat_index, BEATS_PER_BOX).float()
 
 
+def compute_leg_pair_index(beat_index):
+    """Return (N, 4) long: the pair (0 or 1) each leg swings with this beat."""
+    device = beat_index.device
+    is_trot = BEAT_IS_TROT.to(device)[beat_index].unsqueeze(1)
+    return torch.where(
+        is_trot, LEG_PAIR_INDEX_TROT.to(device), LEG_PAIR_INDEX.to(device)
+    )
+
+
 def compute_swing_progress(beat_index, beat_fraction, swing_fraction):
-    """Return u (N, 2) in [0, 1] for the left and right pair. Zero on holds."""
+    """Return u (N, 2) in [0, 1] for pair 0 and pair 1. Zero on holds."""
     is_moving = BEAT_IS_MOVING.to(beat_index.device)[beat_index]
     leads_with_left = BEAT_LEADS_WITH_LEFT.to(beat_index.device)[beat_index]
     lead_progress = torch.clamp(beat_fraction / swing_fraction, 0.0, 1.0)
@@ -105,7 +123,7 @@ def compute_foot_offsets(
     Horizontal: r = d * (q - p) * e_k. Vertical: g_c * sin(pi * u).
     """
     pair_progress = compute_swing_progress(beat_index, beat_fraction, swing_fraction)
-    foot_progress = pair_progress[:, LEG_PAIR_INDEX.to(beat_index.device)]
+    foot_progress = pair_progress.gather(1, compute_leg_pair_index(beat_index))
     foot_ground_progress = 0.5 * (1.0 - torch.cos(math.pi * foot_progress))
     body_progress = compute_body_progress(beat_fraction, swing_fraction)
     direction = BEAT_DIRECTIONS.to(beat_fraction.device)[beat_index]
@@ -137,7 +155,7 @@ def compute_scheduled_stance(beat_index, beat_fraction, swing_fraction):
     left_swinging = torch.where(leads_with_left, lead_swinging, follow_swinging)
     right_swinging = torch.where(leads_with_left, follow_swinging, lead_swinging)
     pair_swinging = torch.stack((left_swinging, right_swinging), dim=1)
-    return ~pair_swinging[:, LEG_PAIR_INDEX.to(beat_index.device)]
+    return ~pair_swinging.gather(1, compute_leg_pair_index(beat_index))
 
 
 def compute_body_velocity(
@@ -265,9 +283,9 @@ def compute_command_foot_positions(
     reference moves it during the lead swing).
     """
     pair_progress = compute_swing_progress(beat_index, beat_fraction, swing_fraction)
-    pair_index = LEG_PAIR_INDEX.to(beat_index.device)
-    foot_progress = pair_progress[:, pair_index]
-    other_progress = pair_progress[:, 1 - pair_index]
+    pair_index = compute_leg_pair_index(beat_index)
+    foot_progress = pair_progress.gather(1, pair_index)
+    other_progress = pair_progress.gather(1, 1 - pair_index)
     swinging = (foot_progress > 0.0) & (foot_progress < 1.0)
     lift = reference_foot_positions[..., 2] + standing_height_m
     push = stance_push_m * torch.sin(math.pi * other_progress) * (~swinging)

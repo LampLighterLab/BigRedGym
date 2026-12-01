@@ -32,7 +32,7 @@ class Go2BoxStepCfg(Go2Cfg):
         # with the tempo (PR review). 0.2 s at 70 BPM, as before.
         swing_fraction = 0.2 * 70.0 / 60.0
         standing_height_m = STANDING_HEIGHT_M  # h
-        swing_clearance_m = 0.06  # g_c, sideways (pace) beats
+        swing_clearance_m = 0.06  # g_c, sideways (pace-paired) beats
         # g_c on forward and back beats: higher, because the front feet caught
         # the ground on a forward step on the real robot (2026-11-30).
         forward_back_clearance_m = 0.10

@@ -52,7 +52,7 @@ STABLE_BODY_RATE_RAD_S = 0.2
 STABLE_HOLD_S = 0.1
 LEG_NAMES = ["FL", "FR", "RL", "RR"]
 JOINT_NAMES = ["hip", "thigh", "calf"]
-PAIR_NAMES = ["left", "right"]
+PAIR_NAMES = ["pair 0 (left / FL+RR)", "pair 1 (right / FR+RL)"]
 
 
 # ------------------------------------------------------
@@ -293,6 +293,13 @@ def measure_time_to_stability(log, beats):
     return np.array(times)
 
 
+# AI-assisted: pairs depend on the beat (trot forward/back, pace sideways).
+def pair_feet(beat_index):
+    """Return the feet of pair 0 and pair 1 on this beat, as index lists."""
+    trot = bool(reference.BEAT_IS_TROT[beat_index])
+    return ([0, 3], [1, 2]) if trot else ([0, 2], [1, 3])
+
+
 def count_scheduled_touchdowns(beat_index):
     return 1 if reference.BEAT_IS_MOVING[beat_index] else 0
 
@@ -306,7 +313,8 @@ def count_foot_repositioning(log, beats):
         extra_per_foot = np.maximum(
             per_foot - count_scheduled_touchdowns(beat_index), 0
         )
-        extras.append([extra_per_foot[[0, 2]].sum(), extra_per_foot[[1, 3]].sum()])
+        pair_0, pair_1 = pair_feet(beat_index)
+        extras.append([extra_per_foot[pair_0].sum(), extra_per_foot[pair_1].sum()])
     return np.array(extras).reshape(-1, 2)
 
 
@@ -327,7 +335,8 @@ def measure_repositioning_air_time(log, beats):
             else:
                 continue
             per_foot[foot] = (~foot_contact[anchor:]).sum() * log["dt"]
-        air_times.append([per_foot[[0, 2]].mean(), per_foot[[1, 3]].mean()])
+        pair_0, pair_1 = pair_feet(beat_index)
+        air_times.append([per_foot[pair_0].mean(), per_foot[pair_1].mean()])
     return np.array(air_times).reshape(-1, 2)
 
 
@@ -343,9 +352,9 @@ def measure_step_timing(log, beats, swing_fraction):
         beat_start_time = log["beat_time_s"][first_step, env_id] - (
             log["beat_fraction"][first_step, env_id] * beat_period
         )
+        pair_0, _ = pair_feet(beat_index)
         for foot in range(4):
-            is_left = foot in (0, 2)
-            leads = is_left == left_leads
+            leads = (foot in pair_0) == left_leads
             scheduled = (1 if leads else 2) * swing_fraction * beat_period
             foot_touchdowns = touchdowns[first_step:end_step, env_id, foot]
             if not foot_touchdowns.any():

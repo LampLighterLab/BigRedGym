@@ -124,9 +124,16 @@ def test_left_and_right_pairs_never_swing_at_the_same_time(tempo_bpm):
     left_swinging = ~stance[:, 0]
     right_swinging = ~stance[:, 1]
     assert not (left_swinging & right_swinging).any()
-    # Each leg pair agrees within itself (pace gait).
-    assert torch.equal(stance[:, 0], stance[:, 2])
-    assert torch.equal(stance[:, 1], stance[:, 3])
+    # Each leg pair agrees within itself: by side on pace beats (sideways),
+    # diagonally on trot beats (forward and back).
+    trot = reference.BEAT_IS_TROT[beat_index]
+    pace = ~trot
+    assert torch.equal(stance[pace, 0], stance[pace, 2])
+    assert torch.equal(stance[pace, 1], stance[pace, 3])
+    assert torch.equal(stance[trot, 0], stance[trot, 3])
+    assert torch.equal(stance[trot, 1], stance[trot, 2])
+    # Forward and back beats really swing diagonals (not side pairs).
+    assert (stance[trot, 0] != stance[trot, 2]).any()
     # The swing windows of u do not overlap either.
     swing_progress = reference.compute_swing_progress(
         beat_index, beat_fraction, swing_fraction

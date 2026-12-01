@@ -74,13 +74,17 @@ BEAT_DIRECTIONS = [
 BEAT_LEADS_WITH_LEFT = [True, False, False, False, True, False]
 BEAT_IS_MOVING = [True, True, False, True, True, False]
 BEAT_IS_FORWARD_BACK = [True, False, False, True, False, False]
+# Forward and back beats pair the legs diagonally (trot); sideways by side.
+BEAT_IS_TROT = [True, False, False, True, False, False]
 
 HIP_OFFSET_M = 0.0955
 LINK_LENGTH_M = 0.213
 CALF_STRAIGHTEST_RAD = -0.83776
 CALF_MOST_BENT_RAD = -2.7227
 LEG_SIDE_SIGN = [1.0, -1.0, 1.0, -1.0]  # FL, FR, RL, RR
-LEG_IS_LEFT = [True, False, True, False]  # pace gait: left pair, right pair
+# Pair 0 (the pair holding FL) per leg, FL, FR, RL, RR.
+LEG_IN_PAIR_0_PACE = [True, False, True, False]  # left legs
+LEG_IN_PAIR_0_TROT = [True, False, False, True]  # FL + RR
 
 # Unitree motor order -> canonical FL, FR, RL, RR (same as deploy_utility).
 UNITREE_TO_CANONICAL_JOINT_IDX = torch.tensor([3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8])
@@ -105,7 +109,8 @@ def clamp(value, low, high):
 def compute_foot_offsets(beat_index, beat_fraction):
     """Return each foot's commanded (x, y, z) offset from neutral [m].
 
-    FL, FR, RL, RR. Lead pair swings in [0, sigma), follow pair in
+    FL, FR, RL, RR. Pairs are diagonal (FL+RR, FR+RL) on forward and back
+    beats and by side on sideways beats. Lead pair swings in [0, sigma), follow pair in
     [sigma, 2 sigma); the body moves rest to rest over [0, 2 sigma). Offset =
     step_gain * d * (q - p) * e; height = gain * g_c * sin(pi * u) minus the
     stance push.
@@ -124,8 +129,10 @@ def compute_foot_offsets(beat_index, beat_fraction):
         else SWING_CLEARANCE_M
     )
     offsets = []
-    for is_left in LEG_IS_LEFT:
-        leads = is_left == BEAT_LEADS_WITH_LEFT[beat_index]
+    trot = BEAT_IS_TROT[beat_index]
+    in_pair_0 = LEG_IN_PAIR_0_TROT if trot else LEG_IN_PAIR_0_PACE
+    for leg_in_pair_0 in in_pair_0:
+        leads = leg_in_pair_0 == BEAT_LEADS_WITH_LEFT[beat_index]
         swing_progress = lead_progress if leads else follow_progress
         other_progress = follow_progress if leads else lead_progress
         relative = (

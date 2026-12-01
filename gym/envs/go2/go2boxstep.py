@@ -11,7 +11,7 @@ from gym.utils.sampling import masked_update, torch_rand_float
 
 
 class Go2BoxStep(Go2):
-    """Waltz box step in a pace gait, driven by a beat clock.
+    """Waltz box step driven by a beat clock (trot pairs forward/back, pace sideways).
 
     The reference supplies absolute joint angles in gait_reference (default joint
     angles are zero), and the policy adds dof_pos_target corrections on top. All
