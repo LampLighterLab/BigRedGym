@@ -25,7 +25,9 @@ class Go2BoxStepCfg(Go2Cfg):
 
     class boxstep:
         tempo_bpm_range = [70.0, 70.0]  # changed from 105 BPM on 2026-11-13
-        step_size_range = [0.25, 0.30]  # d [m]
+        # d [m]. Was 0.25-0.30: at kp 30 runs 2-7 covered only 6-48 % of the
+        # forward/back steps even once the feet lifted cleanly (run 8).
+        step_size_range = [0.18, 0.22]
         # sigma: one leg pair's swing as a fraction of the beat, so it scales
         # with the tempo (PR review). 0.2 s at 70 BPM, as before.
         swing_fraction = 0.2 * 70.0 / 60.0

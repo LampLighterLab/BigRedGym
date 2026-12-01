@@ -43,7 +43,7 @@ from go2_deploy.state import State
 # Settings (Go2BoxStepCfg.boxstep at training time)
 # ---------------------------------------------------------------------------
 TEMPO_BPM = 70.0  # trained at 70 BPM
-STEP_SIZE_M = 0.25  # trained on 0.25-0.30 m; deploy the smallest
+STEP_SIZE_M = 0.20  # trained on 0.18-0.22 m; deploy the middle
 SWING_FRACTION = 0.2 * 70.0 / 60.0  # one pair's swing, fraction of a beat
 STANDING_HEIGHT_M = 0.30  # hip joint above the feet
 SWING_CLEARANCE_M = 0.06  # swing foot lift, sideways beats
