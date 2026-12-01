@@ -393,16 +393,35 @@ class Go2BoxStep(Go2):
         width = self.cfg.boxstep.displacement_tracking_width
         return torch.exp(-error / width**2)
 
-    def _reward_orientation(self):
-        """Reward a level body: exp(-(g_xy / width)^2) per axis, summed.
+    def _is_hold_beat(self):
+        """Return (N,) bool, True on the box's hold beats."""
+        beat_index, _ = self._compute_beat_state()
+        return ~reference.BEAT_IS_MOVING.to(self.device)[beat_index]
 
-        Go2's version divides by tracking_sigma (0.25), so 7.7 deg of tilt
-        still scored 0.93 of the maximum and run Nov30_22-11-34_ stood tilted
-        through every hold beat. orientation_width 0.1 is about 6 deg.
+    def _reward_orientation(self):
+        """Reward a level body, strictly on hold beats.
+
+        Moving beats keep Go2's kernel exp(-g_xy^2 / tracking_sigma), which
+        allows the sway of a pace step. Hold beats use exp(-(g_xy / width)^2)
+        with orientation_width 0.1 (about 6 deg): with Go2's kernel run
+        Nov30_22-11-34_ stood 7.7 deg tilted through every hold, and with the
+        strict kernel on every beat run Nov30_23-28-26_ held still but
+        stopped stepping cleanly.
         """
-        width = self.cfg.boxstep.orientation_width
-        error = torch.square(self.projected_gravity[:, :2] / width)
-        return torch.sum(torch.exp(-error), dim=1)
+        gravity_xy = self.projected_gravity[:, :2]
+        loose = torch.exp(
+            -torch.square(gravity_xy) / self.cfg.reward_settings.tracking_sigma
+        )
+        strict = torch.exp(
+            -torch.square(gravity_xy / self.cfg.boxstep.orientation_width)
+        )
+        hold = self._is_hold_beat().unsqueeze(1)
+        return torch.sum(torch.where(hold, strict, loose), dim=1)
+
+    def _reward_ang_vel_xy(self):
+        """Reward low roll/pitch rate on hold beats only (zero on moving beats)."""
+        rate = self.base_ang_vel[:, :2] / self.scales["base_ang_vel"]
+        return torch.sum(self._sqrdexp(rate), dim=1) * self._is_hold_beat()
 
     def _reward_swing_height_tracking(self):
         """Swing feet follow the reference lift: exp(-(err / width)^2).

@@ -42,7 +42,8 @@ class Go2BoxStepCfg(Go2Cfg):
         command_lift_gain = 2.0
         stance_push_m = 0.06
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
-        # projected-gravity units (0.1 is about 6 deg of tilt). Run 6.
+        # projected-gravity units (0.1 is about 6 deg of tilt), applied on
+        # hold beats only (run 7).
         orientation_width = 0.1
         foot_radius_m = FOOT_RADIUS_M
         # Deploy-stack command path, reproduced in training (2026-11-30):
@@ -171,8 +172,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # Kept from go2trot (same values unless noted).
                 tracking_ang_vel = 2.0  # yaw rate target is zero
                 lin_vel_z = 0.25  # go2trot has 0.0; the plan keeps this term
-                # Raised from 0.01 for run 6: Nov30_22-11-34_ rocked at
-                # 0.46 rad/s roll/pitch through the hold beats.
+                # Hold beats only (run 7; zero on moving beats). Was 0.01 on
+                # every beat: Nov30_22-11-34_ rocked at 0.46 rad/s through the
+                # holds. 1.0 on every beat (run 6) hurt the stepping.
                 ang_vel_xy = 1.0
                 # Raised from go2trot's 1.0: at 1.0, 40 deg of pitch cost only
                 # 0.8 and the policy traded it for velocity reward.
