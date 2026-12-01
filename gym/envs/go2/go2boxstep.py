@@ -383,15 +383,29 @@ class Go2BoxStep(Go2):
         of a moving beat p = 1, so the target is the full step; on hold beats
         the direction is zero, so the target is to stay put.
         """
+        width = self.cfg.boxstep.displacement_tracking_width
+        return torch.exp(-self._beat_displacement_error() / width**2)
+
+    def _beat_displacement_error(self):
+        """Return (N,) squared distance from this beat's displacement target [m^2]."""
         beat_index, beat_fraction = self._compute_beat_state()
         body_progress = reference.compute_body_progress(
             beat_fraction, self.cfg.boxstep.swing_fraction
         )
         direction = reference.BEAT_DIRECTIONS.to(self.device)[beat_index]
         target = (self.step_size.squeeze(1) * body_progress).unsqueeze(1) * direction
-        error = torch.sum(torch.square(self.beat_displacement - target), dim=1)
-        width = self.cfg.boxstep.displacement_tracking_width
-        return torch.exp(-error / width**2)
+        return torch.sum(torch.square(self.beat_displacement - target), dim=1)
+
+    # AI-assisted: narrow twin of the displacement reward (run 10).
+    def _reward_tracking_beat_displacement_fine(self):
+        """Narrow-kernel twin of tracking_beat_displacement (width 0.07 m).
+
+        The wide kernel gives gradient far from the corner; this one rewards
+        landing on it. Run Dec01_04-51-26_ stopped 9 cm short of its forward
+        steps, where the wide kernel still pays 0.82.
+        """
+        width = self.cfg.boxstep.displacement_fine_width
+        return torch.exp(-self._beat_displacement_error() / width**2)
 
     def _is_hold_beat(self):
         """Return (N,) bool, True on the box's hold beats."""

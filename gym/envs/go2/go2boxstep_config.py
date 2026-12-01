@@ -72,6 +72,11 @@ class Go2BoxStepCfg(Go2Cfg):
         # forward steps, where 0.10 scores 0.04 and gives no gradient (the
         # back steps, near target, worked). 0.20 is about one step (run 9).
         displacement_tracking_width = 0.20
+        # AI-assisted: narrow second kernel on the same displacement error [m].
+        # Run Dec01_04-51-26_ (width 0.20 only) reached 54 % of the forward
+        # step; 9 cm short, 0.20 still pays 0.82, so little pull is left near
+        # the target. 0.07 pays 0.19 there and 1.0 on target (run 10).
+        displacement_fine_width = 0.07
         # Provisional: width of the exp(-err^2 / width^2) stance-foot placement
         # reward [m]. Run Nov13_15-31-54_ had a 16 cm median error (scores 0.26
         # mean); the reference alone has 9 cm from joint lag (scores 0.42).
@@ -202,6 +207,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # Body reaches each corner (run Nov13_02-32-57_ covered 19-67 %
                 # of each step). Provisional.
                 tracking_beat_displacement = 4.0
+                # Narrow kernel on the same error (run 10).
+                tracking_beat_displacement_fine = 4.0
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
