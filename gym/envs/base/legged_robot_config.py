@@ -39,6 +39,7 @@ from .mujoco_config import MuJoCoCfg
 
 class LeggedRobotCfg(BaseConfig):
     class env:
+        randomize_initial_episode_counters = True
         num_envs = 4096
         num_actuators = 12
         env_spacing = 3.0

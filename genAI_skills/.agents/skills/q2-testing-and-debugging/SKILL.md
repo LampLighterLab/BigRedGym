@@ -65,6 +65,13 @@ backend. Record what executed.
 
 ## Match evidence to the change
 
+For `go2jump`, test first-flight-only apex and sustained landing, no-flight cases,
+contact flicker/rebounds, masked resets, dt compensation, terminal precedence,
+and finite reward values even where runner masks are zero. Playback tests must
+also cover queued height/trigger inputs and pending versus active goals. Real
+MuJoCo GUI trials are required for shortcut coexistence and repeated trials;
+mocked callbacks and headless runs do not prove these properties.
+
 Intervention evaluation uses the independent simulation project; see
 `docs/intervention_testing.md` and `environments/simulation/README.md`. Run
 `learning/intervention/` for analytic selection/spec/normalization/derivative/RNG

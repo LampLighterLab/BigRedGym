@@ -77,6 +77,15 @@ smoke-import the registered task from an isolated installation.
 
 ## Prove the task
 
+For event-triggered tasks such as `go2jump`, keep command time separate from
+episode counters and define waiting, trigger acceptance, flight, recovery, and
+reset explicitly. Masked resets must clear event history without touching other
+worlds. Retained trot-clock observations do not imply inherited gait rewards.
+Preserve done flags through `_reset_idx`: the on-policy runner consumes them
+after resetting worlds; inherited next-step buffer clearing owns their lifetime.
+Check `env.randomize_initial_episode_counters` when initial truncation would
+invalidate an event; both base config families default to the historical behavior.
+
 1. Add registry, layout/routing, asset-limit/inertia, and reward/observation
    shape tests appropriate to the task.
 2. Run the full unit gate:

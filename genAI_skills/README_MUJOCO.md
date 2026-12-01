@@ -373,6 +373,13 @@ campaign launchers are no longer maintained workflows.
 
 ## Limitations and validation scope
 
+`go2jump` has CPU/Warp task and real CPU GUI wiring checks, not a demonstrated
+working jump controller. Its initial 100-iteration baseline obtained no height or
+landing bonuses, and nominal checkpoint evaluation found no successful jump.
+See [jump training and interactive playback](#jump-training-and-interactive-playback)
+and the linked study report for readiness failures, event-detector boundaries,
+the corrected viewer teardown, and deferred reward scope.
+
 Prediction consumers can request an owned static model description with
 `describe_prediction_model()`. Warp additionally provides
 `capture_prediction_state(env_ids)` for nonsleeping Euler worlds. Snapshots
@@ -570,8 +577,291 @@ uv run --frozen scripts/train.py [OPTIONS]
 | `mini_cheetah_osc` | Mini Cheetah (oscillator) | Floating-base | 12 |
 | `go2` | Unitree Go2 | Floating-base | 12 |
 | `go2trot` | Unitree Go2 (trot based on clock) | Floating-base | 12 |
+| `go2jump` | Unitree Go2 (triggered height-conditioned jump) | Floating-base | 12 |
 | `humanoid` | MIT Humanoid | Floating-base | 30 |
 | `humanoid_running` | Humanoid (running) | Floating-base | 30 |
+
+## Jump training and interactive playback
+
+`go2jump` targets peak **base-origin height above flat ground**, not rise from
+stance or whole-body center-of-mass height. Initial targets span 0.45–0.65 m.
+The actor has 47 inputs and the critic 51; the 12 residual joint-position actions
+and independent trot-clock features are retained. Trot checkpoints cannot be
+loaded directly. Use a fresh jump run and a unique name:
+
+```bash
+uv run --frozen scripts/train.py --task go2jump --device cuda:0 --headless \
+  --num_envs 4096 --max_iterations 600 --run_name jump-initial-<unique-label>
+```
+
+This is a training recipe, not evidence that 600 iterations suffice. Training
+uses supported settling, a randomized waiting period, then one automatic trigger
+per episode. Before a trigger, elapsed time is -1 s; after it, elapsed time starts
+at zero. The event uses confirmed flight, one first-flight apex score, sustained
+four-foot landing, and a recovery interval. Deadlines prevent indefinite waiting
+or failed jump attempts. Initial episode counters are not randomized for jump.
+
+For the GUI, use MuJoCo **CPU**, one environment, and omit `--headless`:
+
+```bash
+uv run --frozen scripts/play.py --task go2jump --device cpu --num_envs 1 \
+  --experiment_name go2jump --load_run <run-directory> --checkpoint <iteration>
+```
+
+The run argument is the directory name under `logs/go2jump/`, not a checkpoint
+path. Interactive playback waits for an explicit trigger, unlike training.
+Use **F8** to decrease pending height by 0.02 m, **F9** to increase it, and
+**F10** to trigger when ready. These bindings were audited as unbound in MuJoCo
+3.11.0; callbacks do not suppress built-in viewer shortcuts. The keycode-only
+callback provides no release metadata, so no physical-key-press debounce
+guarantee is made. Active/unready trigger attempts are rejected rather than queued
+for a future trial.
+Height changes select the next jump's goal; they never alter an active goal.
+Completed/failed trials reset and rearm for repeated attempts. Follow the key
+legend printed at startup; exact bindings and viewer compatibility are recorded
+with playback verification in the [execution plan](../docs/plans/jump_controller_plan.md).
+
+Initial rewards are peak accuracy, stable landing, tilt, horizontal drift,
+post-touchdown motion, actuation regularization, and unsafe motion/contact.
+After the unsuccessful initial experiment, the user approved dense launch
+shaping: `jump_launch_velocity` weight 1.0 and `jump_launch_delay` weight 1.1.
+The velocity score is squared, clipped upward speed divided by
+`sqrt(2*9.81*max(goal_height-current_height, 0.001))`. Nonpositive remaining rise
+earns zero velocity credit. The delay rate is -1 before its outer weight.
+Both terms apply only after triggering while any foot supports the robot, pause
+in unconfirmed airborne gaps, and permanently stop after confirmed flight or
+event failure/deadline. They never restart on landing or rebound. Their combined
+supported rate is always negative with these weights; tiny-hop exploitation
+remains an experimental risk. They do not address pre-trigger readiness.
+
+The next approved extension adds `jump_ready_progress` (weight 1.0) and
+`jump_ready_completion` (weight 5.0). Progress pays only improvements in the
+episode's best uninterrupted stable hold, normalized by 0.3 s. Completion pays
+once on first readiness. Total generated readiness payment is bounded by 6.0
+per episode; it is not a continuous standing reward. Both terms are discrete
+payments with runner-dt compensation and stop once the event is triggered.
+Current stability thresholds are unchanged, so even progress still requires
+some samples satisfying all instantaneous stability conditions.
+
+Direct lifetime counters are written under `task/metric_*` in `vitals.jsonl`
+for progress units, readiness completions, stable samples, accepted triggers,
+finished episodes and readiness deadlines. They survive environment resets and
+are not divided by episode duration or averaged over the last 100 episodes.
+They count generated events; ordinary reward masking on physical termination
+can still reduce credited reward. Other tasks opt in through
+`BaseTask.training_metric_names`, whose default is empty.
+
+Impact and foot-slip rewards remain deferred. A no-takeoff event earns no achievement bonus;
+the present reward design does not guarantee exploration of jumping.
+
+Jump uses a symmetric nominal standing posture and **80/2** PD
+stiffness/damping; the inherited 20/0.5 trot gains failed standing support in
+the initial zero-action probe. This approved task-specific gain change does not
+alter residual action units or routing. Training 50 Hz control with 200 Hz
+physics improves event sampling; it does not establish contact-impact fidelity.
+When resuming older saved configs, the new
+`env.randomize_initial_episode_counters` field must be set explicitly (false for
+jump, true for historical task behavior); training reports migration instructions
+rather than silently substituting a default.
+
+**Evidence boundary:** synthetic reward tests and short smoke training establish
+wiring, not height accuracy or reliable landing. Short flight can be rejected if
+flight confirmation misses ascent. CPU GUI controls require a real viewer trial;
+headless tests do not establish shortcut coexistence. GPU policy quality and
+CPU transfer must be measured separately. This task makes no hardware-safety,
+VSim, or exact offline snapshot/replay guarantee.
+
+The initial native X11 key probe exercised F8/F9/F10 and repeated trials with
+panels shown and hidden, using zero residual support to isolate interaction.
+An initial native exit crash was fixed by joining owned viewer threads before
+interpreter teardown; both corrected probes exit cleanly. This establishes
+keyboard/viewer wiring, not successful learned jumping. See the execution plan
+for the retained failed evidence and current training measurements.
+
+The initial approved 100-iteration Warp baseline did **not** learn the task:
+neither achievement bonus was observed during training, and nominal checkpoint
+evaluation produced zero scored apices/recovered landings across 48 trials per
+backend. Many trials failed readiness. See the
+[initial experiment report](../docs/plans/supplements/jump_controller/REPORT.md)
+before extending training or treating this as a working jump policy. No deferred
+reward has been added automatically in response to that failure.
+The explicitly approved launch extension was subsequently trained for 100 fresh
+iterations: evaluation again found zero scored apices/recovered landings, and
+both launch terms were zero in every recorded training window. See the
+[launch experiment report](../docs/plans/supplements/jump_controller/LAUNCH_REPORT.md)
+for the suspected readiness/exposure bottleneck and evidence limits. Old saved
+configs retain their selected run's reward set with `--original_cfg`; current
+configs enable launch and readiness extensions. The evaluator records
+their totals separately and rejects a partially configured pair. Comparing
+reward totals under these two configs is not a policy-improvement measurement.
+
+The readiness extension's approved 100-iteration trial generated partial
+progress but recorded zero completed readiness holds or triggers during
+stochastic training. Deterministic nominal acceptance increased to 29/48 Warp
+and 34/48 CPU, still with no scored apex or recovered landing. See the
+[readiness report](../docs/plans/supplements/jump_controller/READINESS_REPORT.md)
+for raw counters, startup/averaging caveats and the remaining hard-predicate
+bottleneck. This is not a validated jump policy.
+
+The subsequently approved fresh 600-iteration run learned readiness without
+changing rewards or relaxing the guard: the final 100 iterations generated
+22,309 first-readiness completions and 18,766 triggers, versus zero in the first
+100. Nominal deterministic checkpoint 600 accepted all 48/48 trials on each
+backend, but produced no scored apex. One CPU recovered landing is not proof
+of the requested height. See the
+[600-iteration follow-up](../docs/plans/supplements/jump_controller/READINESS_600_REPORT.md).
+The 100-iteration failure did not establish that readiness was unlearnable;
+successful height-controlled jumping remains unvalidated.
+
+A paired checkpoint-600 continuation compared readiness weights 1/5 versus
+0.5/2.5 for 100 additional updates each, with model/optimizer state restored.
+Both checkpoint-700 policies accepted all 96 nominal CPU/Warp trials but had
+zero scored apices. Halving readiness reduced stochastic training triggers
+without a consistent launch benefit; defaults remain 1/5. See the
+[paired fine-tuning report](../docs/plans/supplements/jump_controller/FINETUNE_REPORT.md).
+
+The follow-up linear launch-score ablation is recorded in the plan's
+[Exec continuation](../docs/plans/supplements/jump_controller/EXEC_CONTINUED.md).
+It keeps readiness weights 1/5 and changes only the supported launch score
+from `q²` to `q`; the product default remains quadratic. Use the study launcher
+with `--branch linear` and the metadata-aware study evaluator. Generic resume
+from config snapshots alone does not recover this runtime-only reward choice.
+Both forms are integrated as diagnostics so a larger selected linear reward
+is not mistaken for more physical ascent.
+The approved 100-update linear continuation increased logged launch credit
+about 59-fold, but common-score/velocity comparisons were mixed and both policies
+had zero scored apices across their 96 nominal CPU/Warp probes. Product defaults
+remain quadratic and readiness 1/5; see Exec V9 for the setup and consequences.
+The existing plan Exec entries retain the chronological training curriculum.
+
+Exec V10 adds matched `--branch sigma_control` and `--branch sigma_reset`
+continuations from checkpoint 600. The reset sets all twelve state-independent
+action standard deviations to 0.05 **once after checkpoint restoration**, clears
+only that Parameter's actor-optimizer state, and leaves it learnable thereafter.
+There is no floor or fixed-noise phase; rewards and product defaults stay
+unchanged. Metadata records per-action before/after values and state isolation.
+Deterministic playback/evaluation uses mean actions, not these sampled sigmas.
+Thus physical evaluation measures the learned policy, while training sigma
+trajectories document actual exploration exposure.
+The approved 100-update paired trial kept final mean sigma higher (.03263 versus
+.02115), but reduced training triggers and produced zero scored apices in 96
+final probes per arm. Final common quadratic launch scores were lower for reset
+in all six backend/height cases; sampled upward maxima changed inconsistently.
+This did not establish a launch benefit. Defaults remain unchanged; Exec V10
+contains the complete setup, checks, trajectory and physical results.
+
+Exec V11 tests launch coefficient 1 versus 10 with paired `--branch launch_control`
+and `--branch launch_x10` checkpoint-600 continuations. Both retain quadratic
+scoring and original checkpoint sigma; only the treatment reward coefficient
+changes. Copied saved configs persist the coefficient for `--original_cfg`;
+product defaults remain at 1. Compare raw integrated scores/physical launch
+events rather than the mechanically rescaled weighted reward. The Exec entry
+records the approved budget, actual artifacts, results and consequences.
+
+V11's 100-update continuations showed 9.54x larger weighted launch credit but
+4.6% lower coefficient-adjusted training credit. Final weight-10 policy had no
+confirmed flight or scored apex in 96 CPU/Warp probes; both sampled supported
+upward maxima and common quadratic scores were lower in all six height/backend
+cases. Control had one lifecycle recovered landing, no eligible apex. This is
+a single-seed null physical-benefit result, not proof all larger weights fail;
+default launch coefficient remains 1. See actual setup/results in Exec V11.
+
+Exec V12's opt-in `--branch launch_x100` reused that control and trained one
+100-update checkpoint-600 treatment. Weighted launch credit rose 95.2x, but
+coefficient-adjusted training credit was 4.8% lower. Final probes detected
+7/96 flights versus control 1/96, yet no scored apex; sampled supported upward
+velocity and raw quadratic launch score were lower in all six backend/height
+cases. Lifecycle recovery is not height success. Defaults remain unchanged;
+actual setup, hashes, tests and consequences are in Exec V12.
+
+Exec V13 compares experiment-local `--branch delay_control` and `--branch delay_low`
+continuations from checkpoint600: launch velocity coefficient1, delay1.1 versus.1,
+quadratic score, readiness1/5 and original sigma. Copied saved configs persist the
+coefficient; product defaults are unchanged. Compare unweighted physics-integrated
+score and physical ascent rather than the mechanically reduced negative reward.
+This ablation does not fix the observed contact-loss/landing-bonus shortcut.
+
+The paired100-update V13 trial completed: lower delay increased accepted training
+triggers10.4% and logged velocity reward4.8%, but both physical upward-velocity
+maxima and unweighted quadratic scores were lower in all six backend/height cases.
+Neither policy scored an apex in96 probes each. Two low-delay lifecycle recoveries
+are not requested-height successes; no delay-default change is supported here.
+Actual setups, artifacts and consequences are recorded in Exec V13.
+
+Exec V14 compares `--branch exit_contact_velocity` (confirmed contact loss AND
+ballistic body-upward-velocity threshold on the same physics sample) against
+`--branch exit_velocity` (velocity threshold alone), reusing A-only control.
+Both keep quadratic velocity coefficient1, delay1.1, readiness1/5 and checkpoint
+sigma. The new runtime-only `launch_exit_mode` must be restored from study metadata;
+generic saved configs alone do not encode it. Default remains legacy `contact`.
+New modes continue launch shaping/delay through unsupported samples until the
+selected exit latches or existing event lifecycle ends. Landing qualification is
+unchanged and may still recover without threshold achievement; report
+`launch_complete` independently. Actor observations still exclude base/COM
+linear/vertical velocity; critic and task rewards may use privileged measurements.
+Evaluator `launch_duration_s` is actual eligible integration exposure. Historical
+`supported_launch_duration_s` is only an alias and includes unsupported intervals
+in new modes. Do not equate differently masked score averages across exits;
+use event counts and common active-trajectory physical velocity measurements.
+
+The V14 paired100-update continuations reached neither velocity exit in any of
+96probes each; reused A-only control also had no exits in its96probes. All288
+accepted triggers, zero scored apices, no consistent physical velocity gain.
+One A-and-B1 trial recovered landing without B1, demonstrating unchanged lifecycle
+termination can precede launch achievement. Actual setup/results/consequences
+are in Exec V14; default A-only selection and all coefficients remain unchanged.
+
+V15 tests `landing_control` versus `landing_valid_launch`, both A-and-B1 launch
+exit and unchanged coefficients/sigma. The treatment additionally requires
+`launch_complete` before accumulating settled-landing hold, paying landing reward
+or beginning successful recovery. Safety and existing deadlines remain active.
+Its runtime `landing_qualification=valid_launch` must be restored from branch
+metadata; legacy/default qualification remains `legacy`. Generic saved configs
+alone do not carry this selector. The approved experiment uses300additional
+updates per arm from checkpoint600 to900; setup/results belong to Exec V15.
+
+Completed V15: qualification prevented unearned landing/recovery, with no such
+payments in the treatment; legacy control still had one unqualified recovery.
+Raw quadratic ascent scores improved in all six CPU/Warp height cases, while
+sampled active upward maxima improved four of six. Neither arm achieved valid
+launch or scored apex in96probes each. This is partial ascent-score progress,
+not learned jumping; matched probes use one training seed. Full setup/trends,
+physical metrics and consequences are in Exec V15. Defaults remain unchanged.
+
+V16 uses `qualified_launch_control` / `qualified_launch_x10`: both require valid
+launch for landing/recovery and simultaneous A-and-B1 launch exit. Only velocity
+coefficient1/10 differs, with delay1.1, readiness1/5, quadratic score and original
+checkpoint sigma fixed. Each independently resumes600 for300 additional updates
+to900. These experiment-local weight overrides and runtime selectors persist in
+branch artifacts; generic saved configs alone do not restore runtime selectors.
+Compare unweighted ascent/physical metrics, not the mechanically rescaled reward.
+Actual setup/results continue in
+[`EXEC_CONTINUED_2.md`](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_2.md).
+
+Completed V16: both300-update ascent curves increased, but weight10 had lower
+coefficient-adjusted training velocity rates in every100-update block and lower
+final physical upward maxima/unweighted scores in all six backend/height cases.
+Both policies accepted all96nominal probes and reached deadlines without confirmed
+flight, valid launch or apex. This single-seed negative result does not establish
+a physical limit or isolate why coordination failed; defaults remain unchanged.
+
+For event-level study measurements (no automatic pass/fail thresholds):
+
+```bash
+uv run --frozen python docs/plans/supplements/jump_controller/evaluate_checkpoint.py \
+  --load_run <run-directory> --checkpoint <iteration> --device cpu \
+  --replicas 4 --seed 17 --output /tmp/opencode/jump-evaluation.json
+```
+
+Use `--device cuda:0` for a separate Warp measurement. The helper disables
+domain randomization/pushes, matches initial task RNG seeds across heights,
+counts failed-to-become-ready episodes in denominators, and retains final event
+state before any reset. Without an eligible apex, height error is null, not zero.
+Report final recovery success separately from an earlier landing latch.
+The evaluator's physical velocity maxima are control-boundary samples, not
+true physics-substep maxima; its launch score/exposure integrals use physics
+substeps. Do not interpret a recovered landing without an eligible apex as
+requested-height success.
 
 ## Architecture
 
@@ -837,3 +1127,134 @@ Q2/
 ├── genAI_skills/                        ← developer guidance and validation scope
 └── pyproject.toml
 ```
+### Jump rollout-horizon study
+
+The experiment-local launcher branches `rollout_control` and `rollout_long`
+compare4096 worlds×16 control steps (.32s) with256 worlds×256 steps (5.12s).
+Both retain65536 transitions/update, minibatch32768 and24gradient steps, qualified
+landing/A∧B1/quadratic launch1/delay1.1/readiness1/5, and original checkpoint sigma.
+The branches enforce300 additional updates from the pinned checkpoint600, ending
+at900. Defaults and generic training are unchanged. `branch_metadata.json` records
+actual collection geometry, including any small CPU prepare-only override.
+
+Longer buffers do not reset or synchronize triggers, eliminate GAE attenuation,
+or guarantee the complete event is within one buffer. Fewer worlds also change
+concurrent diversity/RNG and GPU efficiency; assess equal transition budgets and
+physical trajectories rather than update count or wall time alone. Actual setup,
+verification and outcomes live in
+[Exec V17](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_2.md).
+
+Completed V17: both arms accepted all96 nominal evaluation triggers but reached
+deadlines without confirmed flight, valid launch or apex. Long-rollout sampled
+upward velocity and unweighted launch score were lower in all six height/backend
+cases despite more accepted training triggers. This single-seed geometry test did
+not demonstrate a launch benefit; defaults remain unchanged. Reduced concurrent
+diversity and unchanged gamma/lambda prevent treating it as proof that temporal
+credit assignment is irrelevant.
+
+### Jump concave launch-score study
+
+Opt-in `concave_control` / `concave_launch` resume the same checkpoint600 with
+quadratic x² / concave 2x-x² for x=clip(vz/v_required,0,1). Both use4096worlds×16
+steps,300additional updates, qualified landing/A∧B1, launch1/delay1.1/readiness1/5
+and original checkpoint sigma. Defaults remain quadratic. Runtime form/exit/
+qualification are restored from branch metadata by the study evaluator; generic
+saved config alone does not encode those selections. Common diagnostic integrals
+include quadratic, linear and concave forms under the same physical gate.
+Fixed intermediate checkpoint physical checks distinguish stronger ascent from
+the mechanically larger small-velocity reward; final900 is prespecified. Actual
+setup/results/consequences are in
+[Exec V18](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_2.md).
+
+Completed V18: fixed checkpoint600/700/800/900 Warp trends show increasing sampled
+upward velocity in both forms, not growing motion unique to concavity. Final
+concave common quadratic score is higher in5/6height/backend cases, but sampled
+peak velocity only2/6; both policies have zero valid launch/apex in96final probes
+each. Training selected credit is not cross-form evidence. Single-seed/matched
+nominal probes, not reliability estimates; defaults remain quadratic.
+
+### Fresh qualified concave study
+
+`docs/plans/supplements/jump_controller/train_fresh_concave.py` starts new
+networks/optimizers at iteration zero, explicitly disables resume, and audits
+initial sigma and empty optimizer state. V19 uses readiness weights1/5, concave
+launch score, contact-and-velocity exit and valid-launch-qualified landing,
+launch weights1/1.1, seed17/4096Warp worlds, 1000updates and checkpoint1000 as the
+prespecified final evaluation. Default task selectors remain unchanged. Runtime
+selectors are restored from branch metadata by the study evaluator, not from
+saved configuration alone. Actual setup/results are in
+[Exec V19](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_2.md).
+
+Completed V19: readiness became reliable and selected launch credit grew during
+fresh training, but checkpoint1000 had zero flight/valid launch/apex/qualified
+landing across96CPU/Warp probes. Mean per-world sampled upward maxima were
+approximately .138–.139m/s Warp and .122–.124m/s CPU. Stronger integrated ascent
+credit is not a takeoff; no matched fresh quadratic control or multi-seed
+causal claim was established. Defaults remain unchanged.
+
+V20 follows with `train_launch_followup.py`: `fresh_x10` starts new networks
+with launch weight10; `continue` restores the pinned V19 checkpoint1000 with
+weight1 for another1000 updates to checkpoint2000. Both retain the concave score,
+qualified landing/exit and readiness settings. The launcher persists actual
+reward overrides/selectors, verifies fresh or restored optimizer state, and
+aligns the resumed adaptive LR scalar without resetting sigma. These are distinct
+weight and duration questions, not matched continuation arms. A fixed budget is
+used before assessing plateau; no automatic training extension. Actual results
+belong in [Exec V20](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_2.md).
+
+Completed V20: fresh weight10 retained rising credit and larger sampled upward
+maxima (.38–.46m/s among active replicas), but readiness accepted86/96 probes.
+Unchanged weight1 continuation to2000 flattened/declined in logged launch credit,
+with .16–.18m/s maxima and91/96 accepted. Neither had valid launch/apex/landing
+in final CPU/Warp checks; all192 reached deadlines. These conditional sampled
+maxima are not true physics extrema or requested-height success. One-seed,
+different-history studies, no default promotion or automatic budget extension.
+
+V21 adds `train_launch_followup.py --branch continue_x10`, pinning the V20
+fresh-weight10 checkpoint1000 for1000 additional updates to2000. It restores
+all four state dictionaries and saved weight10 without a sigma intervention;
+runtime selectors, geometry and other weights remain unchanged. Physical
+ascent/crouch coordination and100-update curves, not weighted credit alone,
+decide progress. Setup/results: [Exec V21](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_2.md).
+
+V21's additional1000 updates raised sampled active upward-speed maxima from
+.38–.46 to.58–.68m/s across the final height/backend probes. The final100-update
+launch-credit window still grew3.8%, not a clear plateau; no valid launch or
+qualified landing occurred. At.55m,200Hz first crouch dips deepened to39–44mm,
+but3–8 asymmetric dips persisted and all-four thigh/calf flexion remained rare.
+See actual Exec V21 for failed-readiness denominators, the one low apex in the
+.65m probe, checkpoint provenance and evidence limitations. Defaults unchanged.
+
+V22 uses `train_plateau_continuation.py` for a bounded weight10 continuation
+from pinned checkpoint2000 to3000, then optionally4000. The operational plateau
+rule compares the final200 logged launch-rate mean with the preceding200:
+growth greater than5% permits one more1000-update stage. The launcher verifies
+lineage/configs/restoration and recomputes eligibility before stage two; it cannot
+start a stage at4000. This numerical reward rule is not proof of physical
+convergence. Saved settings/selectors and sigma remain unchanged; actual decisions
+and physical endpoint checks are in
+[Exec V22](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_3.md).
+
+Completed V22: growth was5.18%at3000, permitting the approved final block;
+9.15%at4000 still failed the operational plateau criterion, but the maximum
+budget was exhausted and training stopped. Final sampled upward maxima rose to
+.95–1.07m/s, all96nominal trials accepted, yet zero selected valid launches or
+qualified landings. Force-flight/apex detections increased without requested-height
+success. Setup, curves, actual decisions, physical checks and limitations are in
+Exec V22; no defaults were promoted.
+
+V23 separately authorizes at most three more1000-update blocks from pinned4000,
+using `train_plateau_extension.py`. It retains the same200-window/5% rule and
+unchanged training settings, revalidates prior-stage decisions and lineage before
+continuation, and cannot start a stage at7000. This does not enlarge the historical
+V22 budget. Actual decisions and endpoint physical checks are recorded in
+[Exec V23](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_3.md).
+
+Completed V23: the first1000-update block reached5000 and met the operational
+plateau criterion (last200mean1.142404 versus preceding2001.125682,+1.49%).
+Training stopped; no6000/7000 blocks ran. Final sampled upward maxima increased
+to1.00–1.12m/s, all96nominal probes accepted, but zero selected valid launches or
+qualified landings.45first-apex detections remained below requested heights.
+Physical progress does not negate the fixed reward stopping rule or prove a
+physical ceiling. Actual curves, decisions and evidence limitations are in Exec
+V23; no defaults promoted.

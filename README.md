@@ -124,6 +124,14 @@ do not import CORL.
 
 # Testing
 
+## Height-conditioned jumps
+
+`go2jump` retains trot proprioception and actions, but replaces velocity commands
+with trigger time and requested peak base height. Start a fresh policy; trot
+checkpoints have a different observation layout. See
+[jump training and interactive playback](genAI_skills/README_MUJOCO.md#jump-training-and-interactive-playback)
+for controls, lifecycle, and validation limitations.
+
 To test your policy in simulation, run ```scripts/play.py```:
 
 ```

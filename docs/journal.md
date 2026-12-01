@@ -1199,3 +1199,135 @@ environments and passed post-cleanup tests; details in
 
 Archived [artifact_retention_cleanup_plan.md](plans/artifact_retention_cleanup_plan.md)
 in place with verification history preserved; user authorized the BRG commit.
+
+## [2026-11-28] Edit — jump infrastructure verified; initial policy unsuccessful
+
+Implemented the approved [jump controller plan](plans/jump_controller_plan.md);
+the initial 100-iteration experiment did not produce successful jumps. Awaiting
+review; verification details and the next decision remain in the plan.
+
+## [2026-11-28] Edit — approved launch shaping extension
+
+Added the user-approved velocity/delay extension to the
+[jump controller plan](plans/jump_controller_plan.md) implementation; no new
+training run or commit authorized. Verification results remain in the plan.
+
+## [2026-11-29] Edit — launch-shaping experiment unsuccessful
+
+Executed the separately approved 100-iteration experiment from the
+[jump controller plan](plans/jump_controller_plan.md); CPU/Warp evaluations found
+no qualifying apex or recovered landing. Awaiting the user's next decision.
+
+## [2026-11-29] Edit — readiness shaping trial executed
+
+Implemented and ran the separately approved readiness extension from the
+[jump controller plan](plans/jump_controller_plan.md): partial reward is active
+and deterministic acceptance improves, but the 100-iteration stochastic trial
+does not achieve readiness or demonstrate successful jumps.
+
+## [2026-11-29] Edit — longer readiness experiment
+
+Ran the approved fresh 600-iteration test from the
+[jump controller plan](plans/jump_controller_plan.md): readiness improves
+substantially, while requested-height jumping remains unvalidated.
+
+## [2026-11-29] Edit — paired readiness-weight continuation
+
+Ran the approved checkpoint-600 forks from the
+[jump controller plan](plans/jump_controller_plan.md): halving readiness weights
+did not consistently improve launch; requested-height jumping remains unvalidated.
+
+## [2026-11-29] Edit — linear launch-score ablation
+
+Implemented and preflight-verified the opt-in linear score from the
+[jump controller plan](plans/jump_controller_plan.md); its approved checkpoint-600
+continuation increases selected launch credit but shows no consistent physical
+benefit or scored apex in the matched CPU/Warp probes. Results are in Exec V9.
+
+## [2026-11-29] Edit — one-time exploration-sigma reset ablation
+
+Validated the paired checkpoint-600 study from the
+[jump controller plan](plans/jump_controller_plan.md); the paired continuations
+kept sigma higher but disrupted training readiness and produced no scored apices
+in final CPU/Warp evaluation. Setup, results and consequences are in Exec V10.
+
+## [2026-11-29] Edit — launch-velocity weight ablation
+
+Paired checkpoint-600 continuations at launch coefficients 1 and 10 showed no
+physical launch benefit; defaults unchanged. Setup, results and consequences
+are recorded in Exec V11 of the [jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — launch coefficient 100
+
+Checkpoint-600 weight-100 continuation increased flight detections but produced
+no scored apex; physical launch diagnostics were below the reused control.
+Setup and results are recorded in Exec V12 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — launch delay-weight ablation
+
+Matched checkpoint-600 continuations with delay1.1/.1 increased trigger exposure
+but lower delay produced no scored apex and lower physical launch diagnostics.
+Setup, results and consequences are recorded in Exec V13 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — launch-exit criterion ablation
+
+Checkpoint-600 continuations found no velocity-exit achievements or scored
+apices; physical launch benefit unobserved. Setup, results and consequences
+are recorded in Exec V14 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — valid-launch landing qualification
+
+Paired300-update checkpoint-600 continuations increased qualified-mode ascent
+scores but found no valid launch/apex. Setup, results and consequences in Exec V15 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — qualified launch coefficient
+
+Paired300-update checkpoint-600 continuations found lower physical ascent with
+velocity weight10 despite qualified landing; setup/results/consequences in Exec V16 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — temporal rollout coverage
+
+Paired300-update continuations found no valid takeoff with either rollout;
+5.12s reduced sampled ascent and raw launch scores. Setup/results in Exec V17 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-11-29] Edit — concave launch incentive
+
+Paired300-update score-shape ablation showed rising physical ascent in both arms,
+mixed concave advantage and no valid takeoff; results in Exec V18 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — fresh qualified concave training
+
+Fresh1000 updates improved ascent credit with reliable readiness, but no valid
+takeoff in final CPU/Warp checks; results in Exec V19 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — launch weight and longer training follow-up
+
+Fresh weight10 improved physical ascent with reduced readiness; weight1
+continuation flattened, and neither achieved valid launch. Results in Exec V20 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — continue weight10 to assess plateau
+
+Another1000 updates increased ascent without a clear reward plateau; crouches
+deepened but remained asymmetric and no valid launch occurred. Details in Exec V21 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — bounded plateau continuation
+
+Two conditional1000-update blocks improved ascent without reaching the fixed
+reward plateau rule or valid launch; budget exhausted. Details in Exec V22 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — further bounded plateau checks
+
+Stopped at5000 after1.49% reward growth met the fixed plateau rule; ascent increased
+but no valid launch/qualified landing. Details in Exec V23 of the
+[jump controller plan](plans/jump_controller_plan.md).

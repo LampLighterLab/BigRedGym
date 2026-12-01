@@ -61,8 +61,30 @@ supported; orphaned sweep configurations were retired.
   budget in the current runner/script before scheduling a long run.
 - Loading for inference should restore model and normalization state, switch
   to evaluation mode, and avoid optimizer loading unless resuming training.
+- Current `OnPolicyRunner` uses an additional update budget: loading iteration
+  600 with `max_iterations=100` ends at 700. A new run's direct task counters
+  restart with its new worlds; they are not parent-plus-resumed lifetime totals.
+- Checkpoint load restores actor/critic and both optimizer trees, but not the
+  simulator/RNG trajectory or PPO2's separate adaptive `learning_rate` scalar.
+  The jump study's `docs/plans/supplements/jump_controller/finetune_readiness.py`
+  explicitly aligns that scalar to the restored actor optimizer LR and audits
+  exact state/config restoration. This does not change the generic loader.
+- Experiment-local reward overrides must survive a saved-config round-trip.
+  Otherwise `--original_cfg` may silently evaluate the old weights. Preserve
+  parent artifacts and product defaults; record actual active configs, not just
+  source-file hashes, and compare equal-budget forks from the same checkpoint.
 
 ## Play and evaluate
+
+For `go2jump`, follow the height/trigger lifecycle in
+`genAI_skills/README_MUJOCO.md` rather than applying velocity teleoperation.
+Use a fresh jump checkpoint, one MuJoCo CPU environment, and the startup key
+legend for GUI playback. Pending-height edits must not change an active goal.
+Waiting/trigger/recovery behavior and CPU transfer need explicit validation;
+short smoke training does not establish successful jumping.
+Jump GUI keys are F8/F9 (next height) and F10 (trigger); verify native bindings
+again when upgrading MuJoCo. Join the owned passive-viewer startup threads on
+exit: requesting viewer close alone can race Python's GLFW teardown.
 
 - Use `scripts/play.py` for interactive playback. MuJoCo Warp is
   headless; use MuJoCo CPU for its passive viewer. VSim's viewer/keyboard code

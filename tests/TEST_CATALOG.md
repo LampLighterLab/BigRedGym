@@ -9,6 +9,130 @@ limitations and evidence boundaries are recorded in
 
 ## Reading the review
 
+### Triggered Go2 jumps
+
+`test_go2jump_plateau_extension.py` protects the separately authorized V23 cap:
+pinned checkpoint4000, recomputed prior-stage stopping decisions and immutable
+lineage/configuration before starts at5000/6000, exactly1000 additional updates,
+and no stage beginning at7000. Historical V22 authorization remains unchanged.
+These routing/restoration/budget tests do not prove physical convergence.
+
+`test_go2jump_plateau.py` protects the V22 bounded continuation contract:
+pinned checkpoint2000, valid first-stage lineage before checkpoint3000 resume,
+exactly1000 additional updates per stage, unchanged weight10 configuration and
+optimizer/sigma preservation. The last200 versus preceding200 finite launch-rate
+decision must exceed5% to permit stage two; equality, decline and both-zero means
+stop, missing/nonfinite values fail, and no stage starts at4000. These tests
+verify routing/stopping logic, not physical convergence or learned jumping.
+
+`test_go2jump_followup.py` protects V20 fresh weight10 versus unchanged weight1
+continuation routing, copied reward overrides, parent/state restoration audits,
+fresh empty optimizers and explicit 1000-update budgets. Wiring and snapshot
+tests are not evidence of improved launch or a physical reward plateau.
+V21 extends the same contracts to the weight10 checkpoint continuation:
+branch-specific parent/hash and saved weight10 must be preserved, with no
+sigma reset and exactly1000 additional updates to checkpoint2000.
+
+`test_go2jump_fresh.py` protects fresh study initialization: no resume or parent
+checkpoint, empty initial optimizer state, approved runtime selectors and reward
+weights, truthful prepare-only geometry and iteration-zero budget metadata.
+It does not establish successful learning; Exec V19 records the real experiment.
+
+Concave launch-score tests protect clipped `2x-x²` math, unchanged quadratic
+default, physical-time integration, selector/reset and gate contracts. V18 study
+wiring persists score form independently of qualified landing/exit/weights.
+Common physical diagnostics and fixed checkpoint trends, not a mechanically
+larger concave reward, are required to establish progressively stronger ascent.
+
+V17 rollout study tests protect fixed65536 samples/update and unchanged reward/
+qualified-landing selectors while routing4096×16 versus256×256 collection geometry.
+Restoration/snapshot/metadata checks distinguish the actual prepare-only geometry
+from planned GPU training. These wiring checks do not establish improved long-horizon
+credit assignment or valid jump discovery.
+
+V16 study tests isolate velocity weights1/10 with qualified landing and A∧B1 in
+both arms, preserve parent snapshots and all-four-state restoration, and require
+consistent runtime metadata for300 additional updates to900. These tests establish
+experiment wiring, not a physical launch benefit from a larger coefficient.
+
+V15 `test_go2jump_landing_qualification.py` protects opt-in valid-launch landing
+qualification: no rewarded settled landing or successful recovery before the
+selected launch criterion; unchanged safety/deadlines, masked resets, selector
+persistence and legacy behavior. Study metadata and launcher tests cover matched
+legacy/qualified forks with the same A-and-B1 exit and coefficients. These are
+indicator/restoration oracles, not evidence that PPO discovers a jump.
+
+`test_go2jump.py` checks the registered observation/action contract, independent
+trigger clock, retained phase oscillator, zero velocity commands, nominal CPU
+support/readiness, goal validation and latching, masked reset isolation, and
+pure finite reward readers. `test_go2jump_events.py` synthetic trajectories distinguish
+first flight from rebounds and test one-shot scoring and dt compensation.
+Launch-shaping cases cover signed/saturated velocity, remaining absolute-height
+rise and finite guard, grounded gating, unconfirmed-contact flicker, permanent
+flight latching, reset, and integrated time costs across decimation choices.
+These are math/lifecycle oracles, not learned height/landing quality evidence.
+`test_go2jump_warp.py` runs real CUDA nominal support, trigger, and no-takeoff
+deadline checks when explicitly selected with `-m warp`.
+It also verifies finite signed launch terms and nonpositive combined launch rate
+under the approved coefficient pair, without asserting learned takeoff quality.
+
+`test_go2jump_playback.py` checks queued input, pending versus active heights,
+range/retrigger behavior, and task-specific playback setup. The original-config
+suite checks explicit migration of the initial-counter flag before simulator
+creation. Real CPU GUI trials are still required to establish native shortcut
+coexistence, repeated visible trials, and clean window exit.
+
+`test_go2jump_readiness.py` protects best-hold progress, interrupted-hold farming
+prevention, exactly-once completion before automatic trigger clearing, pure
+readers, masked resets, discrete-payment dt compensation and the six-unit cap.
+It also checks cumulative direct counters survive resets without double-counting
+finished events. `test_task_training_metrics.py` checks optional task metric
+registration and iteration-end scalar snapshots independent of episodic reward
+windows. These oracles do not demonstrate readiness learned under exploration.
+
+`test_go2jump_finetune.py` protects the study's two-weight-only config forks,
+parent immutability, carried saved-config round-trip, explicit rejection of
+missing/duplicate source assignments, derived runtime fields, and exact tensor
+state comparison. `test_go2jump_evaluation.py` checks control-boundary velocity
+sampling masks and physics-integrated launch score/exposure diagnostics,
+including absent samples and completed worlds. These are study-tool contracts,
+not evidence that reduced readiness weights improve jumping.
+
+The fine-tuning suite also protects the V10 one-time sigma intervention:
+unchanged Parameter identity and learnability, exact preservation of mean-policy
+and critic state, and deletion of only sigma's optimizer entry after restoration.
+Metadata distinguishes fresh matched control and reset branches; no freeze or
+floor is implied. Learned exploration and physical takeoff require real trials.
+
+V11 launch-weight fork tests require coefficient 1/10 as the only config
+difference, unchanged parent/source defaults and saved-config round-trip of the
+treatment coefficient. Runtime shape metadata must stay explicitly quadratic;
+larger weighted credit is not evidence of improved physical launch.
+
+The same isolation, invalid-parent and checkpoint-restore tests cover V12's
+weight-100 treatment. They establish reproducibility of the coefficient override,
+not that a larger coefficient improves learned takeoff.
+
+V13 delay forks require delay coefficients 1.1/.1 as the only branch difference,
+velocity coefficient 1 and readiness 1/5, exact restoration without sigma changes,
+parent-delay validation and copied-config round-trip. Lower negative reward alone
+does not establish physical launch progress or fix the landing-bonus shortcut.
+
+V14 protects actor exclusion of privileged base/COM linear velocity and opt-in
+launch-exit selection: simultaneous confirmed detachment plus ballistic body-vz
+threshold versus velocity-only, per-world completion latch/reset, active-event
+selector immutability, continued shaping through unsupported intervals, unchanged
+legacy masks and metadata round-trip. Physical motion still requires real trials;
+unchanged lifecycle landing may terminate an event before launch achievement.
+
+`test_go2jump_launch_linear.py` protects the opt-in linear launch form against
+the unchanged quadratic default: exact score/rate math, saturation and height
+guard, phase gates, immutable active-event selection, reset persistence,
+dt integration, reader purity, and common linear/quadratic diagnostics. Study
+launcher/evaluator tests also protect metadata restoration and explicit legacy
+quadratic handling. A larger linear reward is not evidence of improved ascent;
+compare common-shape diagnostics and physical events in Exec V9.
+
 ### Intervention library and headless tester
 
 Use the independent `environments/simulation` project for the complete optional

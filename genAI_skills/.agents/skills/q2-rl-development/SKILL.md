@@ -44,6 +44,72 @@ Do not infer behavior from a config field alone; find its consumer.
 
 ## Rewards
 
+The on-policy runner multiplies reward values by control dt and masks ordinary
+rewards on physical termination. Event bonuses therefore need explicit dt
+compensation and separate terminal adapters where appropriate; do not double
+integrate continuous costs. Keep reward readers pure and preserve physics-substep
+events until the control-step read. For `go2jump`, velocity commands become two
+event inputs, changing observation width and preventing direct trot checkpoint
+reuse. See the jump section in `genAI_skills/README_MUJOCO.md`.
+For default jump launch shaping, log velocity and delay rates separately, gate
+them only on post-trigger supported samples, and permanently stop on confirmed
+flight. Opt-in launch-exit ablations may instead keep shaping/delay through
+unsupported samples until a body-velocity criterion is achieved. Persist and
+restore the runtime exit selector; never infer it from reward coefficients.
+For contact-and-velocity exit, require both on the same physics sample, not
+independently latched achievements. Keep launch completion separate from
+unchanged landing recovery: lifecycle termination can still precede achievement.
+An opt-in qualified-landing contract must gate both the settled-landing payment
+and successful recovery outcome on valid launch achievement; masking only the
+reward leaves the cost-escaping lifecycle shortcut intact. Preserve safety
+penalties and deadlines for unqualified attempts. Persist the qualification
+selector independently of launch exit and coefficients; legacy artifacts must
+restore explicit legacy semantics. Removing a shortcut can increase sparsity,
+so evaluate physical discovery separately from indicator correctness.
+Report integration exposure accurately when comparing supported-only legacy
+scores with all-launch treatment scores. These are different masks, not directly
+interchangeable physical metrics. Actor observations must not gain privileged
+body/COM linear velocity merely because rewards/events use it.
+Retain the finite height guard even on masked samples; no credit is due for a
+target already reached while supported. Never infer readiness improvement from
+a reward that starts only after an accepted trigger.
+For readiness shaping, keep best-hold progress and first-completion pulses
+separate from continuous reward rates. Do not reset their history on contact
+flicker or rejected triggers. Use direct opt-in task counters in addition to
+rolling reward averages to distinguish generated readiness events, credited
+payments and actual trigger exposure. A strict instantaneous predicate can
+still make a progress reward sparse.
+
+For launch-score ablations, keep the product's quadratic default unless the
+experiment explicitly selects another form. Compare policies using physical
+velocity/events and the same physics-integrated diagnostic score: changing
+`q²` to `q` increases reward even for unchanged motion. The jump study launcher
+persists runtime-only form selection in branch metadata, and its evaluator
+restores that selection; a config-source snapshot alone does not capture it.
+Generic training resume does not restore this study-only selector automatically.
+
+For concave `2q-q²` launch shaping, retain clipped q∈[0,1], the finite remaining-
+height guard and no target-already-reached credit. Stronger small-ascent reward
+does not guarantee growing oscillation amplitude: sustained moderate pulses can
+also accumulate credit. Evaluate fixed intermediate checkpoints using physical
+upward maxima, valid takeoffs and common diagnostic score math; select the final
+checkpoint in advance rather than cherry-picking a transient oscillation.
+
+For exploration-reset ablations, restore and audit the checkpoint before changing
+the actor's state-independent `std` Parameter in place under `torch.no_grad()`.
+Keep Parameter identity and learnability; clearing its optimizer entry is a
+separate explicit treatment choice, not a generic resume requirement. Verify
+all other actor/critic and optimizer state is unchanged. A one-time reset is
+not a freeze or floor: log per-action initial/final sigma and its training
+trajectory, readiness disruption and physical launch evidence. Deterministic
+mean-policy evaluation does not directly sample the exploration sigma.
+
+For reward-coefficient ablations, compare unweighted component values and
+physics-integrated normalized diagnostics, not the mechanically rescaled logged
+reward. Keep other coefficients, checkpoint/optimizer state, sigma and rollout
+geometry fixed; persist experiment-local overrides in saved configs and verify
+their round-trip before training. Do not silently promote treatment defaults.
+
 - A nonzero runner-config weight selects `_reward_<name>`; zero weights should
   remove unused computation. Each reward returns shape `[num_envs]`.
 - `_sqrdexp(error)` is maximized when `error == 0`. Write down the intended
@@ -67,6 +133,16 @@ Treat these as separate controls:
 When comparing backends or configurations, hold temporal horizon and collected
 sample count constant unless that variable is the experiment. Equal minibatch
 size alone does not make two PPO experiments equivalent.
+
+For temporal-horizon ablations, report consecutive steps and simulated seconds
+per world, not just total rollout samples. Holding samples/update fixed while
+reducing worlds increases direct GAE coverage but also changes concurrent diversity,
+RNG population and GPU utilization. Environments continue across rollout boundaries;
+GAE bootstraps the last next-state value rather than directly propagating rewards
+across cleared buffers. Unaligned triggers can still fall near a long buffer's end.
+Keep gamma/lambda unchanged in an isolated horizon test and acknowledge their
+remaining temporal attenuation. Persist actual geometry and additional-update
+budget in experiment artifacts, not merely intended command-line settings.
 
 Discount and GAE values may be derived from physical horizons and control dt.
 Re-run frequency conversion rather than editing derived values.
