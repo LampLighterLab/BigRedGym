@@ -19,7 +19,7 @@ class Go2PayloadCfg(Go2TrotCfg):
         # Per-episode actuation latency [s], in 5 ms physics substeps: the PD
         # loop holds the previous target this long after each new action.
         # Covers inference plus DDS on hardware; at most one policy step.
-        action_delay_range = [0.0, 0.02]
+        action_delay_range = [0.01, 0.02]
 
     class commands(Go2TrotCfg.commands):
         class ranges(Go2TrotCfg.commands.ranges):
@@ -42,7 +42,7 @@ class Go2PayloadCfg(Go2TrotCfg):
             }
 
         class payload(Go2TrotCfg.domain_randomization.payload):
-            mass_range = [0.0, 5.0]
+            mass_range = [0.0, 10.0]
             # Base collision box top is z=0.057; box center sits half its
             # height above that. Re-measure against the hardware mount.
             mount_pos = [0.0, 0.0, 0.097]
@@ -58,7 +58,7 @@ class Go2PayloadCfg(Go2TrotCfg):
         dof_pos_target = 4 * [0.2, 0.5, 0.5]
         base_height_target = 0.3
         # [mass kg, COM offset x, y, z m], matching domain_randomization.payload.
-        payload_obs = [5.0, 0.05, 0.02, 0.02]
+        payload_obs = [10.0, 0.05, 0.02, 0.02]
 
 
 class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):

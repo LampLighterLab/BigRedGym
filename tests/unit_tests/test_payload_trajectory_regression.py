@@ -111,10 +111,10 @@ def _build_task(device, backend_name, payload=True):
     cfg.seed = SEED
     cfg.env.num_envs = NUM_ENVS
     cfg.push_robots.toggle = False
-    # The reference used this range; preserve the same randomized contacts.
+    # The reference used these ranges; preserve the same randomized contacts
+    # and payloads.
     cfg.domain_randomization.startup.contact_friction_range = [0.5, 1.0]
-    if not payload:
-        cfg.domain_randomization.payload.mass_range = None
+    cfg.domain_randomization.payload.mass_range = [0.0, 5.0] if payload else None
     task_registry.convert_frequencies_to_params(cfg, Go2PayloadRunnerCfg())
     set_seed(cfg.seed)
     backend = select_backend(cfg, device, backend_name)

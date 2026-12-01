@@ -150,6 +150,25 @@ def test_swing_height_penalizes_dragging_swing_feet_only():
     torch.testing.assert_close(lifted._reward_swing_height(), torch.tensor([0.0]))
 
 
+def test_swing_height_target_lands_softly():
+    task = _foot_task([0.022] * 4)
+    # FL leg phase over its swing (pi, 2 pi): liftoff, mid-swing, touchdown.
+    phases = torch.tensor([1.0, 1.25, 1.5, 1.9375, 2.0 - 1e-4]) * torch.pi
+    height = []
+    for phase in phases:
+        task.phase = phase.reshape(1, 1)
+        height.append(task._swing_height_target()[0, 0])
+    height = torch.stack(height)
+    torch.testing.assert_close(height[2], torch.tensor(0.08))
+    torch.testing.assert_close(height[1], torch.tensor(0.04))
+    # A plain half-sine still asks for 1.6 cm here and lands at 1 m/s at 2 Hz.
+    assert height[3] < 0.004
+    assert height[[0, 4]].abs().max() < 1e-6
+
+    task.phase = torch.full((1, 1), 0.5 * torch.pi)  # FL mid-stance
+    assert task._swing_height_target()[0, 0] == 0.0
+
+
 def test_feet_slip_counts_light_contact_but_not_airborne_feet():
     # FL drags under light load, FR is a planted stance foot, RR moves in air.
     task = _foot_task(

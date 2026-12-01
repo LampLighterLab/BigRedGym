@@ -172,11 +172,14 @@ class Go2Payload(Go2Trot):
         return -(self.raw_action - self.last_raw_action).square().mean(dim=1)
 
     def _swing_height_target(self):
-        """Half-sine foot clearance over each scheduled swing, zero in stance."""
+        """Squared half-sine foot clearance over each scheduled swing, zero in
+        stance. Unlike a plain half-sine, it asks for zero vertical speed at
+        liftoff and touchdown, so it doesn't reward slamming the foot down.
+        """
         # Configs saved before the swing-height reward existed use 8 cm, which
         # is what the reference gait's swing flexion gives at 0.30 m.
         apex = getattr(self.cfg.reward_settings, "swing_height", 0.08)
-        return apex * torch.relu(-torch.sin(self._leg_phases()))
+        return apex * torch.relu(-torch.sin(self._leg_phases())).square()
 
     def _foot_clearance(self):
         """Bottom of the 22 mm foot sphere above the flat ground plane."""
