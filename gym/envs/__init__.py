@@ -20,6 +20,9 @@ class_dict = {
     "Pendulum": ".pendulum.pendulum",
     "Go2": ".go2.go2",
     "Go2Trot": ".go2.go2trot",
+    "Go2TrotSym": ".go2.go2trotsym",
+    "Go2Gait": ".go2.go2gait",
+    "Go2GaitDeploy": ".go2.go2gaitdeploy",
 }
 
 config_dict = {
@@ -36,6 +39,21 @@ config_dict = {
     "PendulumPSDCfg": ".pendulum.pendulum_PSD_config",
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
+    "Go2GaitCfg": ".go2.go2gait_config",
+    "Go2GaitDeployCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployTrotCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployRampCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployRampTrotCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployNoemaCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployNoemaTrotCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployEmaMixCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployAblDhCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblCmdCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblNoemaCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblNolatCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblGainsCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblEntropyCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitTrotCfg": ".go2.go2gait_config",
 }
 
 runner_config_dict = {
@@ -51,7 +69,27 @@ runner_config_dict = {
     "PendulumSACRunnerCfg": ".pendulum.pendulum_SAC_config",
     "PendulumPSDRunnerCfg": ".pendulum.pendulum_PSD_config",
     "Go2RunnerCfg": ".go2.go2_config",
+    "Go2SymCfg": ".go2.go2sym_config",
+    "Go2TrotSymCfg": ".go2.go2trotsym_config",
+    "Go2TrotSymRunnerCfg": ".go2.go2trotsym_config",
+    "Go2SymRunnerCfg": ".go2.go2sym_config",
     "Go2TrotRunnerCfg": ".go2.go2trot_config",
+    "Go2GaitRunnerCfg": ".go2.go2gait_config",
+    "Go2GaitDeployRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployTrotRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployRampRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployRampTrotRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployNoemaRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployNoemaTrotRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployEmaMixRunnerCfg": ".go2.go2gaitdeploy_config",
+    "Go2GaitDeployAblDhRunnerCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblCmdRunnerCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblNoemaRunnerCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblNolatRunnerCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblGainsRunnerCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitDeployAblEntropyRunnerCfg": ".go2.go2gaitdeploy_ablation_config",
+    "Go2GaitTrotRunnerCfg": ".go2.go2gait_config",
+    "Go2GaitFreeRunnerCfg": ".go2.go2gait_config",
 }
 
 task_dict = {
@@ -87,7 +125,73 @@ task_dict = {
     "sac_pendulum": ["Pendulum", "PendulumSACCfg", "PendulumSACRunnerCfg"],
     "psd_pendulum": ["Pendulum", "PendulumPSDCfg", "PendulumPSDRunnerCfg"],
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
+    "go2sym": ["Go2", "Go2SymCfg", "Go2SymRunnerCfg"],
+    "go2trotsym": ["Go2TrotSym", "Go2TrotSymCfg", "Go2TrotSymRunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
+    "go2gait": ["Go2Gait", "Go2GaitCfg", "Go2GaitRunnerCfg"],
+    "go2gaitdeploy": ["Go2GaitDeploy", "Go2GaitDeployCfg", "Go2GaitDeployRunnerCfg"],
+    "go2gaitdeploy_trot": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployTrotCfg",
+        "Go2GaitDeployTrotRunnerCfg",
+    ],
+    "go2gaitdeploy_ramp": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployRampCfg",
+        "Go2GaitDeployRampRunnerCfg",
+    ],
+    "go2gaitdeploy_ramp_trot": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployRampTrotCfg",
+        "Go2GaitDeployRampTrotRunnerCfg",
+    ],
+    "go2gaitdeploy_noema": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployNoemaCfg",
+        "Go2GaitDeployNoemaRunnerCfg",
+    ],
+    "go2gaitdeploy_noema_trot": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployNoemaTrotCfg",
+        "Go2GaitDeployNoemaTrotRunnerCfg",
+    ],
+    "go2gaitdeploy_emamix": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployEmaMixCfg",
+        "Go2GaitDeployEmaMixRunnerCfg",
+    ],
+    "go2gaitdeploy_abl_dh": [
+        "Go2Gait",
+        "Go2GaitDeployAblDhCfg",
+        "Go2GaitDeployAblDhRunnerCfg",
+    ],
+    "go2gaitdeploy_abl_cmd": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployAblCmdCfg",
+        "Go2GaitDeployAblCmdRunnerCfg",
+    ],
+    "go2gaitdeploy_abl_noema": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployAblNoemaCfg",
+        "Go2GaitDeployAblNoemaRunnerCfg",
+    ],
+    "go2gaitdeploy_abl_nolat": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployAblNolatCfg",
+        "Go2GaitDeployAblNolatRunnerCfg",
+    ],
+    "go2gaitdeploy_abl_gains": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployAblGainsCfg",
+        "Go2GaitDeployAblGainsRunnerCfg",
+    ],
+    "go2gaitdeploy_abl_entropy": [
+        "Go2GaitDeploy",
+        "Go2GaitDeployAblEntropyCfg",
+        "Go2GaitDeployAblEntropyRunnerCfg",
+    ],
+    "go2gait_trot": ["Go2Gait", "Go2GaitTrotCfg", "Go2GaitTrotRunnerCfg"],
+    "go2gait_free": ["Go2Gait", "Go2GaitCfg", "Go2GaitFreeRunnerCfg"],
 }
 
 

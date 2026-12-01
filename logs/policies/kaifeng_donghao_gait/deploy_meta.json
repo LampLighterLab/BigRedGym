@@ -1,0 +1,114 @@
+{
+  "task_name": "go2gaitdeploy_emamix",
+  "obs_vector": [
+    "base_ang_vel",
+    "projected_gravity",
+    "commands",
+    "gait_offsets",
+    "phase_frequency",
+    "base_height_command",
+    "footswing_height_command",
+    "gait_clock",
+    "dof_pos_obs",
+    "dof_vel",
+    "dof_pos_target"
+  ],
+  "obs_sizes": {
+    "base_ang_vel": 3,
+    "projected_gravity": 3,
+    "commands": 3,
+    "gait_offsets": 3,
+    "phase_frequency": 1,
+    "base_height_command": 1,
+    "footswing_height_command": 1,
+    "gait_clock": 8,
+    "dof_pos_obs": 12,
+    "dof_vel": 12,
+    "dof_pos_target": 12
+  },
+  "scaling": {
+    "base_ang_vel": 0.3,
+    "projected_gravity": 1.0,
+    "commands": [
+      3.0,
+      1.0,
+      3.0
+    ],
+    "gait_offsets": 1.0,
+    "phase_frequency": 4.0,
+    "base_height_command": 0.3,
+    "footswing_height_command": 0.1,
+    "gait_clock": 1.0,
+    "dof_pos_obs": [
+      1.0472,
+      2.53075,
+      0.94247,
+      1.0472,
+      2.53075,
+      0.94247,
+      1.0472,
+      2.53075,
+      0.94247,
+      1.0472,
+      2.53075,
+      0.94247
+    ],
+    "dof_vel": [
+      2.0,
+      2.0,
+      4.0,
+      2.0,
+      2.0,
+      4.0,
+      2.0,
+      2.0,
+      4.0,
+      2.0,
+      2.0,
+      4.0
+    ],
+    "dof_pos_target": [
+      0.125,
+      0.25,
+      0.25,
+      0.125,
+      0.25,
+      0.25,
+      0.125,
+      0.25,
+      0.25,
+      0.125,
+      0.25,
+      0.25
+    ]
+  },
+  "default_dof_pos": [
+    0.0,
+    0.800000011920929,
+    -1.5,
+    0.0,
+    0.800000011920929,
+    -1.5,
+    0.0,
+    0.800000011920929,
+    -1.5,
+    0.0,
+    0.800000011920929,
+    -1.5
+  ],
+  "kp": 30.0,
+  "kd": 2.0,
+  "command_limits": {
+    "lin_vel_x": 2.0,
+    "lin_vel_y": 1.0,
+    "yaw_vel": 3.0
+  },
+  "num_obs": 59,
+  "num_actions": 12,
+  "policy_sha256": "9bdc86b051ff0e6d23c0e6bec7b3962a7465cc04181d67a01281e0963e048222",
+  "provenance": {
+    "exported_at": "2026-12-01T01:37:52.693395",
+    "run_dir": "logs/go2gaitdeploy_emamix/Nov30_19-17-10_gdmix_none_s1",
+    "git_commit": "c356478a4e4ec5e41c76612e2c8fa299e21a93d7"
+  }
+}

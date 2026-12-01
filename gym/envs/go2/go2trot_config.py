@@ -60,11 +60,17 @@ class Go2TrotCfg(Go2Cfg):
     class commands(Go2Cfg.commands):
         # Standard deviation in m/s around the forward-command centers below.
         var = 0.1
+        # Training samples the height command; keyboard teleop turns this off
+        # so timed and reset-time resampling leave the operator's height alone.
+        resample_base_height = True
 
         class ranges(Go2Cfg.commands.ranges):
             lin_vel_x = [-0.5, 0.0, 0.5, 1.0, 2.0]
             lin_vel_y = 0.5
             yaw_vel = 1.5
+            # Base-height command [m], sampled uniformly. The lower end keeps
+            # ~5 cm above where the base touches the ground (~0.10 m).
+            base_height = [0.15, 0.35]
 
     class push_robots(Go2Cfg.push_robots):
         toggle = True
@@ -94,11 +100,18 @@ class Go2TrotCfg(Go2Cfg):
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = Go2Cfg.reward_settings.base_height_target
+        # Error normalization [m] of tracking_base_height only. Kept separate
+        # from scaling.base_height (observation scale) and tracking_sigma
+        # (shared by the velocity rewards) so it can be tuned on its own.
+        base_height_tracking_scale = 0.15
 
     class scaling(Go2Cfg.scaling):
         # Canonical RobotLayout order is FL, FR, RL, RR, with
         # hip, thigh, calf inside each leg. Backends map native order to it.
         base_height = 0.3
+        # Same scale as the base_height observation so the critic compares
+        # command and measurement in the same units.
+        base_height_command = base_height
         dof_pos = 4 * [1.0472, 2.53075, 0.94247]
         dof_pos_obs = dof_pos
         # Residual radians per policy unit, independent of observation ranges.
@@ -169,6 +182,7 @@ class Go2TrotRunnerCfg(Go2RunnerCfg):
                 feet_contact_forces = 0.0
                 dof_near_home = 0.0
                 min_base_height = 0.5
+                tracking_base_height = 0.0
                 action_rate = 0.1
                 action_rate2 = 0.05
                 trot_support = 3.0
