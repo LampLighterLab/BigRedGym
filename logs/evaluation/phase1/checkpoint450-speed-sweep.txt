@@ -1,0 +1,77 @@
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.30 seed=123 speed=0.514 force_rmse=0.148 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.30 seed=124 speed=0.494 force_rmse=0.202 fall=False hits={'FL_calflower1': 1}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.30 seed=125 speed=0.420 force_rmse=0.173 fall=False hits={'FL_calflower1': 3}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.40 seed=123 speed=0.508 force_rmse=0.209 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.40 seed=124 speed=0.506 force_rmse=0.216 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.40 seed=125 speed=0.423 force_rmse=0.173 fall=False hits={'FL_calflower1': 1}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.60 seed=123 speed=0.529 force_rmse=0.179 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.60 seed=124 speed=0.502 force_rmse=0.184 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.60 seed=125 speed=0.434 force_rmse=0.163 fall=False hits={'FL_calflower1': 2}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.70 seed=123 speed=0.536 force_rmse=0.171 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.70 seed=124 speed=0.534 force_rmse=0.202 fall=False hits={}
+Loaded original configs from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase1_straight_gait_seed123/Dec01_03-25-07_/model_450.pt
+RESULT command=0.70 seed=125 speed=0.440 force_rmse=0.178 fall=False hits={'FL_calflower1': 1}
+
+Matched 0.50 m/s trials
+RESULT {"checkpoint": 450, "command": 0.5, "seed": 123, "fall": false, "non_foot_contacts": {}, "speed": 0.516, "speed_rmse": 0.053, "force_rmse": [0.163, 0.273, 0.198, 0.206], "clearance_mm": [149.5, 130.1, 51.5, 63.7], "mid_swing_scuff_pct": [0.0, 0.0, 0.0, 0.0]}
+RESULT {"checkpoint": 450, "command": 0.5, "seed": 124, "fall": false, "non_foot_contacts": {}, "speed": 0.505, "speed_rmse": 0.054, "force_rmse": [0.17, 0.144, 0.242, 0.185], "clearance_mm": [174.1, 133.1, 54.4, 69.6], "mid_swing_scuff_pct": [0.0, 0.0, 0.0, 0.0]}
+RESULT {"checkpoint": 450, "command": 0.5, "seed": 125, "fall": false, "non_foot_contacts": {}, "speed": 0.435, "speed_rmse": 0.085, "force_rmse": [0.12, 0.108, 0.142, 0.185], "clearance_mm": [148.9, 117.8, 47.6, 54.9], "mid_swing_scuff_pct": [0.0, 0.0, 0.0, 0.0]}
