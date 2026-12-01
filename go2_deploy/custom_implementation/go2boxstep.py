@@ -53,6 +53,9 @@ FORWARD_BACK_CLEARANCE_M = 0.10  # swing foot lift, forward and back beats
 # extended by STANCE_PUSH_M * sin(pi * u_other) while the other pair swings.
 COMMAND_LIFT_GAIN = 2.0
 STANCE_PUSH_M = 0.06
+# Horizontal offsets from neutral x COMMAND_STEP_GAIN (stance feet further
+# behind, swing foot further ahead), so kp 30 pushes the body along.
+COMMAND_STEP_GAIN = 1.5
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
@@ -104,7 +107,8 @@ def compute_foot_offsets(beat_index, beat_fraction):
 
     FL, FR, RL, RR. Lead pair swings in [0, sigma), follow pair in
     [sigma, 2 sigma); the body moves rest to rest over [0, 2 sigma). Offset =
-    d * (q - p) * e; height = gain * g_c * sin(pi * u) minus the stance push.
+    step_gain * d * (q - p) * e; height = gain * g_c * sin(pi * u) minus the
+    stance push.
     Zero on hold beats.
     """
     if not BEAT_IS_MOVING[beat_index]:
@@ -124,7 +128,11 @@ def compute_foot_offsets(beat_index, beat_fraction):
         leads = is_left == BEAT_LEADS_WITH_LEFT[beat_index]
         swing_progress = lead_progress if leads else follow_progress
         other_progress = follow_progress if leads else lead_progress
-        relative = STEP_SIZE_M * (smooth_step(swing_progress) - body_progress)
+        relative = (
+            COMMAND_STEP_GAIN
+            * STEP_SIZE_M
+            * (smooth_step(swing_progress) - body_progress)
+        )
         lift = clearance * math.sin(math.pi * swing_progress)
         # Commanded (gain-compensated) height, as in
         # boxstep_reference.compute_command_foot_positions.

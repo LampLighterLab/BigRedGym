@@ -43,6 +43,12 @@ class Go2BoxStepCfg(Go2Cfg):
         # balances). Rewards still score the uncompensated reference.
         command_lift_gain = 2.0
         stance_push_m = 0.06
+        # AI-assisted: horizontal gain compensation (run 12). Commanded
+        # horizontal foot offsets from neutral are scaled by this: at kp 30 the
+        # body covered 2 cm of the 10 cm the reference moves it in the lead
+        # swing of a forward beat (run Dec01_06-16-49_), and caught up while
+        # all four feet were down.
+        command_step_gain = 1.5
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).

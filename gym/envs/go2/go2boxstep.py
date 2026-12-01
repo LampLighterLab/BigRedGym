@@ -126,6 +126,7 @@ class Go2BoxStep(Go2):
             settings.standing_height_m,
             settings.command_lift_gain,
             settings.stance_push_m,
+            settings.command_step_gain,
         )
         self.gait_reference[:] = reference.solve_leg_joint_angles(
             command_foot_positions
