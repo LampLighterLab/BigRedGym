@@ -207,8 +207,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # its feet down under 10% of the time. Raised from 2.0 (run 11):
                 # with the narrow displacement kernel, run Dec01_05-36-50_
                 # reached its corners by hopping (planted feet off 14.5 %, all
-                # feet off 8.7 % of moving beats).
-                scheduled_support = 4.0
+                # feet off 8.7 % of moving beats). 4.0 did not beat run 9
+                # (runs 11-13); back to 2.0 (run 14 repeats run 9's settings).
+                scheduled_support = 2.0
                 # Calf (shin/knee) ground contact, one point per calf body
                 # touching (asset.penalize_contacts_on). Was unset, so 0.
                 collision = 1.0
@@ -220,8 +221,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 tracking_beat_displacement = 4.0
                 # Narrow kernel on the same error (run 10). 4.0 with support 2.0
                 # hopped (Dec01_05-36-50_); 4.0 with support 4.0 sat between
-                # that and run 9 (Dec01_06-16-49_). Halved (run 13).
-                tracking_beat_displacement_fine = 2.0
+                # that and run 9 (Dec01_06-16-49_); 2.0 (Dec01_08-45-26_) was
+                # worse than both. Off (run 14 repeats run 9's settings).
+                tracking_beat_displacement_fine = 0.0
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
