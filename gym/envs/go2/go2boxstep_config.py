@@ -196,8 +196,11 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 action_rate2 = 0.025
                 # Pace schedule (same values as trot_support / swing_contact).
                 # Raised from 0.625: run Nov13_01-15-36_ kneeled on its shins with
-                # its feet down under 10% of the time.
-                scheduled_support = 2.0
+                # its feet down under 10% of the time. Raised from 2.0 (run 11):
+                # with the narrow displacement kernel, run Dec01_05-36-50_
+                # reached its corners by hopping (planted feet off 14.5 %, all
+                # feet off 8.7 % of moving beats).
+                scheduled_support = 4.0
                 # Calf (shin/knee) ground contact, one point per calf body
                 # touching (asset.penalize_contacts_on). Was unset, so 0.
                 collision = 1.0
