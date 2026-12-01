@@ -47,8 +47,10 @@ class Go2BoxStepCfg(Go2Cfg):
         # horizontal foot offsets from neutral are scaled by this: at kp 30 the
         # body covered 2 cm of the 10 cm the reference moves it in the lead
         # swing of a forward beat (run Dec01_06-16-49_), and caught up while
-        # all four feet were down.
-        command_step_gain = 1.5
+        # all four feet were down. 1.5 (run Dec01_07-59-30_) made it worse:
+        # with pace pairs the extra stance push yawed the body 5 deg and moved
+        # it 5 cm sideways, 0 cm forward, in the lead swing. Off (1.0).
+        command_step_gain = 1.0
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).
@@ -216,8 +218,10 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # Body reaches each corner (run Nov13_02-32-57_ covered 19-67 %
                 # of each step). Provisional.
                 tracking_beat_displacement = 4.0
-                # Narrow kernel on the same error (run 10).
-                tracking_beat_displacement_fine = 4.0
+                # Narrow kernel on the same error (run 10). 4.0 with support 2.0
+                # hopped (Dec01_05-36-50_); 4.0 with support 4.0 sat between
+                # that and run 9 (Dec01_06-16-49_). Halved (run 13).
+                tracking_beat_displacement_fine = 2.0
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0

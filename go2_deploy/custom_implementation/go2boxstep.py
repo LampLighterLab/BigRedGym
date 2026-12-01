@@ -55,7 +55,7 @@ COMMAND_LIFT_GAIN = 2.0
 STANCE_PUSH_M = 0.06
 # Horizontal offsets from neutral x COMMAND_STEP_GAIN (stance feet further
 # behind, swing foot further ahead), so kp 30 pushes the body along.
-COMMAND_STEP_GAIN = 1.5
+COMMAND_STEP_GAIN = 1.0  # 1.5 tried in run 12; off
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
