@@ -77,7 +77,7 @@ BEAT_IS_FORWARD_BACK = [True, False, False, True, False, False]
 # Forward and back beats pair the legs diagonally (trot); sideways by side.
 BEAT_IS_TROT = [True, False, False, True, False, False]
 # The body moves its step over this fraction of the beat (at least 2 sigma).
-BODY_WINDOW_FRACTION = 0.8
+BODY_WINDOW_FRACTION = 1.0
 
 HIP_OFFSET_M = 0.0955
 LINK_LENGTH_M = 0.213

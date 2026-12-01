@@ -49,8 +49,11 @@ BEAT_IS_TROT = BEAT_IS_FORWARD_BACK.clone()
 # to rest (never shorter than the two swings, 2 sigma). Was 2 sigma (0.47 at
 # 70 BPM): the body had to reach 0.79 m/s, and at kp 30 trot seed 1
 # (Dec01_18-08-51_) covered about 12 of 20 cm. 0.8 gives 0.46 m/s and leaves
-# 0.17 s to settle before the next beat (user's go-ahead 2026-12-01).
-BODY_WINDOW_FRACTION = 0.8
+# 0.17 s to settle before the next beat (user's go-ahead 2026-12-01). 0.8
+# reached 76-87 % of forward/back over two seeds (Dec01_20-01-31_,
+# Dec01_20-54-28_), short mostly in the follow swing where the body is
+# fastest; 1.0 lowers the peak to 0.37 m/s (body at rest only on the beat).
+BODY_WINDOW_FRACTION = 1.0
 
 # Leg geometry from go2.urdf, MATH 3.1.
 HIP_OFFSET_M = 0.0955

@@ -365,6 +365,22 @@ class Go2BoxStep(Go2):
         missing = self.scheduled_stance & ~self._detect_foot_contact()
         return (~missing.any(dim=1)).float()
 
+    # AI-assisted: rest-phase support (2026-12-01).
+    def _reward_rest_support(self):
+        """1 when all four feet are down after both swings of a moving beat.
+
+        Zero during the swings and on hold beats (scheduled_support covers
+        those). Run Dec01_20-01-31_ lifted planted feet 11 % of the time, 62 %
+        of it after the swings while the body still moved over them; raising
+        scheduled_support on every phase (run Dec01_06-16-49_) shortened the
+        steps instead.
+        """
+        beat_index, beat_fraction = self._compute_beat_state()
+        moving = reference.BEAT_IS_MOVING.to(self.device)[beat_index]
+        after_swings = beat_fraction >= 2.0 * self.cfg.boxstep.swing_fraction
+        all_down = self._detect_foot_contact().all(dim=1)
+        return (moving & after_swings & all_down).float()
+
     def _reward_swing_contact(self):
         """Penalize load carried by feet scheduled as swing."""
         scheduled_swing = (~self.scheduled_stance).float()

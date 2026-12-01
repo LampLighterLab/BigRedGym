@@ -210,6 +210,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # feet off 8.7 % of moving beats). 4.0 did not beat run 9
                 # (runs 11-13); back to 2.0 (run 14 repeats run 9's settings).
                 scheduled_support = 2.0
+                # All four feet down after the swings of a moving beat (on top
+                # of scheduled_support there), 2026-12-01.
+                rest_support = 2.0
                 # Calf (shin/knee) ground contact, one point per calf body
                 # touching (asset.penalize_contacts_on). Was unset, so 0.
                 collision = 1.0
