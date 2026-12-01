@@ -40,6 +40,9 @@ class Go2Osc(Go2):
     def _post_physics_step(self):
         super()._post_physics_step()
 
+        # Latch a fall even if the base recovers before the next control step.
+        self.terminated |= self.base_height[:, 0] < self.cfg.reward_settings.min_base_height
+
         grf = self._vertical_grndforce().clamp(max=1.0)
 
         dt = self.dt / self.cfg.control.decimation

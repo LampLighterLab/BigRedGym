@@ -16,6 +16,9 @@ class Go2OscCfg(Go2Cfg):
         ctrl_frequency = 50
         desired_sim_frequency = 200
 
+    class reward_settings(Go2Cfg.reward_settings):
+        min_base_height = 0.25
+
     class osc:
         omega = 2.0
         sigma = 1.0
@@ -58,8 +61,11 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
                 force_tracking = 4.0
                 collision = 2.0
                 tracking_lin_vel = 2.0
-                min_base_height = 0.3
+                min_base_height = 4.0
                 orientation = 6.0
+
+            class termination_weight(Go2RunnerCfg.critic.reward.termination_weight):
+                termination = 10.0
 
     class algorithm(Go2RunnerCfg.algorithm):
         rollout_size = 16384
