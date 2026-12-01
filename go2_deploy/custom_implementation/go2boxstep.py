@@ -76,6 +76,8 @@ BEAT_IS_MOVING = [True, True, False, True, True, False]
 BEAT_IS_FORWARD_BACK = [True, False, False, True, False, False]
 # Forward and back beats pair the legs diagonally (trot); sideways by side.
 BEAT_IS_TROT = [True, False, False, True, False, False]
+# The body moves its step over this fraction of the beat (at least 2 sigma).
+BODY_WINDOW_FRACTION = 0.8
 
 HIP_OFFSET_M = 0.0955
 LINK_LENGTH_M = 0.213
@@ -111,7 +113,7 @@ def compute_foot_offsets(beat_index, beat_fraction):
 
     FL, FR, RL, RR. Pairs are diagonal (FL+RR, FR+RL) on forward and back
     beats and by side on sideways beats. Lead pair swings in [0, sigma), follow pair in
-    [sigma, 2 sigma); the body moves rest to rest over [0, 2 sigma). Offset =
+    [sigma, 2 sigma); the body moves rest to rest over [0, max(2 sigma, W)). Offset =
     step_gain * d * (q - p) * e; height = gain * g_c * sin(pi * u) minus the
     stance push.
     Zero on hold beats.
@@ -121,7 +123,8 @@ def compute_foot_offsets(beat_index, beat_fraction):
     sigma = SWING_FRACTION
     lead_progress = clamp(beat_fraction / sigma, 0.0, 1.0)
     follow_progress = clamp((beat_fraction - sigma) / sigma, 0.0, 1.0)
-    body_progress = smooth_step(min(beat_fraction / (2.0 * sigma), 1.0))
+    body_window = max(2.0 * sigma, BODY_WINDOW_FRACTION)
+    body_progress = smooth_step(min(beat_fraction / body_window, 1.0))
     direction_x, direction_y = BEAT_DIRECTIONS[beat_index]
     clearance = (
         FORWARD_BACK_CLEARANCE_M

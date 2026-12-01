@@ -44,6 +44,7 @@ def test_settings_match_training_config(deploy):
     assert deploy.COMMAND_STEP_GAIN == pytest.approx(settings.command_step_gain)
     assert deploy.BEAT_IS_FORWARD_BACK == reference.BEAT_IS_FORWARD_BACK.tolist()
     assert deploy.BEAT_IS_TROT == reference.BEAT_IS_TROT.tolist()
+    assert deploy.BODY_WINDOW_FRACTION == pytest.approx(reference.BODY_WINDOW_FRACTION)
     assert deploy.BEAT_LEADS_WITH_LEFT == reference.BEAT_LEADS_WITH_LEFT.tolist()
     assert deploy.BEATS_PER_BOX == reference.BEATS_PER_BOX
 

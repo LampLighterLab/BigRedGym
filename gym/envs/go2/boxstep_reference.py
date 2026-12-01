@@ -45,6 +45,12 @@ BEAT_IS_FORWARD_BACK = torch.tensor([True, False, False, True, False, False])
 # push, and the body yawed and slid sideways instead of moving forward (runs
 # Dec01_07-59-30_, Dec01_14-44-43_; user's decision 2026-12-01).
 BEAT_IS_TROT = BEAT_IS_FORWARD_BACK.clone()
+# AI-assisted: fraction of the beat over which the body moves its step, rest
+# to rest (never shorter than the two swings, 2 sigma). Was 2 sigma (0.47 at
+# 70 BPM): the body had to reach 0.79 m/s, and at kp 30 trot seed 1
+# (Dec01_18-08-51_) covered about 12 of 20 cm. 0.8 gives 0.46 m/s and leaves
+# 0.17 s to settle before the next beat (user's go-ahead 2026-12-01).
+BODY_WINDOW_FRACTION = 0.8
 
 # Leg geometry from go2.urdf, MATH 3.1.
 HIP_OFFSET_M = 0.0955
@@ -104,9 +110,17 @@ def compute_swing_progress(beat_index, beat_fraction, swing_fraction):
     return swing_progress * is_moving.unsqueeze(1)
 
 
+def compute_body_window(swing_fraction):
+    """Return the beat fraction over which the body moves: max(2 sigma, W)."""
+    if torch.is_tensor(swing_fraction):
+        return torch.clamp(2.0 * swing_fraction, min=BODY_WINDOW_FRACTION)
+    return max(2.0 * swing_fraction, BODY_WINDOW_FRACTION)
+
+
 def compute_body_progress(beat_fraction, swing_fraction):
-    """Return p (N,) in [0, 1]: option B, rest-to-rest over the two swings."""
-    window_progress = torch.clamp(beat_fraction / (2.0 * swing_fraction), max=1.0)
+    """Return p (N,) in [0, 1]: rest-to-rest over the body window."""
+    window = compute_body_window(swing_fraction)
+    window_progress = torch.clamp(beat_fraction / window, max=1.0)
     return 0.5 * (1.0 - torch.cos(math.pi * window_progress))
 
 
@@ -162,7 +176,7 @@ def compute_body_velocity(
     beat_index, beat_fraction, swing_fraction, step_size_m, beat_period_s
 ):
     """Return the reference body velocity d * dp/dt * e_k (N, 2) in m/s."""
-    window = 2.0 * swing_fraction
+    window = compute_body_window(swing_fraction)
     in_window = beat_fraction < window
     progress_rate_per_beat = (
         (math.pi / (2.0 * window)) * torch.sin(math.pi * beat_fraction / window)

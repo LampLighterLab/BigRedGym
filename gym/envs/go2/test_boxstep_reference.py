@@ -6,12 +6,14 @@ import pytest
 import torch
 
 from gym.envs.go2 import boxstep_reference as reference
+from gym.envs.go2.go2boxstep_config import Go2BoxStepCfg
 
 BEAT_PERIOD_S = 60.0 / 105.0
 SWING_TIME_S = 0.2
 STANDING_HEIGHT_M = 0.30
 SWING_CLEARANCE_M = 0.06
 REACH_LIMIT_M = 2.0 * reference.LINK_LENGTH_M * math.cos(0.83776 / 2.0)
+LARGEST_TRAINED_STEP_M = Go2BoxStepCfg.boxstep.step_size_range[1]
 
 
 # Forward kinematics (MATH 3.2), now shared with the task's foot placement reward.
@@ -88,7 +90,7 @@ def test_forward_kinematics_matches_math_notes_default_pose():
 
 def test_reference_angles_put_feet_on_the_commanded_targets():
     time_s, beat_period = sample_whole_box(BEAT_PERIOD_S, samples_per_beat=200)
-    step_size = torch.full_like(time_s, 0.30)
+    step_size = torch.full_like(time_s, LARGEST_TRAINED_STEP_M)
     joint_angles = reference.compute_reference_joint_angles(
         time_s,
         beat_period,
@@ -177,7 +179,10 @@ def test_body_displacement_over_all_six_beats_is_zero():
 
 
 def test_farthest_thigh_to_foot_distance_at_largest_step_is_within_reach():
-    offsets = compute_box_offsets(step_size_m=0.30)
+    # Largest trained step. With the 0.8-beat body window the swing foot gets
+    # further ahead of its hip than with the old 2-sigma window, so 0.30 m
+    # (the MATH 3.7 table) no longer fits; about 0.28 m is the limit.
+    offsets = compute_box_offsets(step_size_m=LARGEST_TRAINED_STEP_M)
     feet = (
         reference.compute_neutral_foot_positions(STANDING_HEIGHT_M).to(torch.float64)
         + offsets
@@ -186,8 +191,6 @@ def test_farthest_thigh_to_foot_distance_at_largest_step_is_within_reach():
     leg_plane_length_squared = foot_y**2 + foot_z**2 - reference.HIP_OFFSET_M**2
     thigh_to_foot = torch.sqrt(foot_x**2 + leg_plane_length_squared)
     assert thigh_to_foot.max() < REACH_LIMIT_M
-    # MATH 3.7 table: outward side step at d = 0.30, h = 0.30 reaches 0.376 m.
-    assert thigh_to_foot.max() == pytest.approx(0.376, abs=2e-3)
 
 
 def test_hold_beats_have_zero_offsets_and_all_feet_in_stance():
