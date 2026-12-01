@@ -67,9 +67,11 @@ class Go2BoxStepCfg(Go2Cfg):
         # Provisional: width of the exp(-(omega_z / width)^2) yaw-rate reward
         # [rad/s]. At 0.3, the 0.28 rad/s of run Nov13_02-15-31_ scores 0.42.
         yaw_rate_tracking_width = 0.3
-        # Provisional: width of the exp(-|Δx - d·p·e|^2 / width^2) per-beat
-        # displacement reward [m]. Half a 0.27 m step short scores about 0.16.
-        displacement_tracking_width = 0.10
+        # Width of the exp(-|Δx - d·p·e|^2 / width^2) per-beat displacement
+        # reward [m]. Was 0.10: run Dec01_00-52-45_ covered 2 cm of its 20 cm
+        # forward steps, where 0.10 scores 0.04 and gives no gradient (the
+        # back steps, near target, worked). 0.20 is about one step (run 9).
+        displacement_tracking_width = 0.20
         # Provisional: width of the exp(-err^2 / width^2) stance-foot placement
         # reward [m]. Run Nov13_15-31-54_ had a 16 cm median error (scores 0.26
         # mean); the reference alone has 9 cm from joint lag (scores 0.42).
