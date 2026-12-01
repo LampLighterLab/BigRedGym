@@ -13,6 +13,7 @@ from gym.utils.torch_quat import quat_apply
 
 
 class Phase2Config(Go2OscPhase1Custom):
+    policy_run = ("go2osc_phase2_from_phase1_450_seed123", "Dec01_06-01-49_", 40)
     command_limits = {"lin_vel_x": 0.45, "lin_vel_y": 0.0, "yaw_vel": 0.0}
     obs_vector = [key for key in Go2OscPhase1Custom.obs_vector if key != "measured_grf"]
     custom_obs_sizes = {

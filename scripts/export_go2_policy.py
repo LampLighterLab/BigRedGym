@@ -34,16 +34,28 @@ def git_commit():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--name", required=True, help="Bundle name")
-    parser.add_argument("--run_name", help="Training run in logs/ (default: latest)")
+    parser.add_argument("--run_name", help="Training run in logs/")
     parser.add_argument("--out_root", default=DEFAULT_OUT_ROOT)
     parser.add_argument("--experiment_name")
-    parser.add_argument("--checkpoint", type=int, default=-1)
+    parser.add_argument("--checkpoint", type=int)
     args = parser.parse_args()
 
     cfg = DeployConfig()
-    actor = setup_actor(run_name=args.run_name,deploy_cfg=cfg,experiment_name=args.experiment_name,checkpoint=args.checkpoint,)
+    experiment, run, checkpoint = args.experiment_name, args.run_name, args.checkpoint
+    selected = getattr(cfg.custom, "policy_run", None)
+    if selected is not None and (experiment, run, checkpoint) == (None, None, None):
+        experiment, run, checkpoint = selected
+    checkpoint = -1 if checkpoint is None else checkpoint
+    actor = setup_actor(
+        run_name=run, deploy_cfg=cfg, experiment_name=experiment, checkpoint=checkpoint
+    )
     out_dir = os.path.join(args.out_root, args.name)
-    provenance = {"run_name": args.run_name or "latest", "git_commit": git_commit()}
+    provenance = {
+        "experiment_name": experiment or cfg.task_name,
+        "run_name": run or "latest",
+        "checkpoint": checkpoint,
+        "git_commit": git_commit(),
+    }
     meta_path = export_bundle(actor, cfg, out_dir, provenance)
     print(f"Wrote {meta_path}")
 

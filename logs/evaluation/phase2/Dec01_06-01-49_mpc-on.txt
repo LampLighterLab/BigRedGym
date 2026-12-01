@@ -1,0 +1,198 @@
+Checkpoint 0 seed 123
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_0.pt
+Steps: 325; position: (1.340, -0.569) m; final planar speed: 0.275 m/s
+Forward velocity mean actual/target: 0.123/0.394 m/s; RMSE: 0.329 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.344 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 2, 'FR_hip': 149, 'FR_thigh': 1, 'Head_lower': 111, 'RR_hip': 48, 'RR_thigh': 3, 'base': 1}
+Settled at waypoint: False; terminated: True
+Checkpoint 0 seed 124
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_0.pt
+Steps: 400; position: (1.291, -0.403) m; final planar speed: 0.002 m/s
+Forward velocity mean actual/target: 0.375/0.375 m/s; RMSE: 0.089 m/s; stand-hold steps: 192
+Vertical force RMSE: 0.320 body weights
+Non-foot floor contacts by physics substep: {'RL_calf': 394, 'RR_calf': 396}
+Settled at waypoint: False; terminated: False
+Checkpoint 0 seed 125
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_0.pt
+Steps: 336; position: (1.256, -0.364) m; final planar speed: 0.076 m/s
+Forward velocity mean actual/target: 0.102/0.397 m/s; RMSE: 0.346 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.351 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 3, 'FR_hip': 210, 'FR_thigh': 4, 'Head_lower': 91, 'RL_calf': 1, 'RL_thigh': 3, 'RR_hip': 48, 'RR_thigh': 5, 'base': 3}
+Settled at waypoint: False; terminated: True
+Checkpoint 20 seed 123
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_20.pt
+Steps: 320; position: (1.234, -0.706) m; final planar speed: 0.014 m/s
+Forward velocity mean actual/target: 0.141/0.395 m/s; RMSE: 0.324 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.333 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 29, 'FR_hip': 62, 'FR_thigh': 1, 'Head_lower': 65, 'RL_calf': 2, 'RL_hip': 25, 'RL_thigh': 3, 'RR_hip': 32, 'RR_thigh': 2, 'base': 8}
+Settled at waypoint: False; terminated: True
+Checkpoint 20 seed 124
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_20.pt
+Steps: 400; position: (1.355, -0.348) m; final planar speed: 0.002 m/s
+Forward velocity mean actual/target: 0.427/0.376 m/s; RMSE: 0.117 m/s; stand-hold steps: 215
+Vertical force RMSE: 0.339 body weights
+Non-foot floor contacts by physics substep: {'RL_calf': 549, 'RR_calf': 517}
+Settled at waypoint: False; terminated: False
+Checkpoint 20 seed 125
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_20.pt
+Steps: 306; position: (1.465, -0.379) m; final planar speed: 0.271 m/s
+Forward velocity mean actual/target: 0.152/0.391 m/s; RMSE: 0.305 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.352 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 2, 'FR_hip': 65, 'FR_thigh': 8, 'Head_lower': 61, 'RL_calf': 1, 'RL_thigh': 1, 'RR_hip': 28, 'RR_thigh': 2, 'base': 1}
+Settled at waypoint: False; terminated: True
+Checkpoint 40 seed 123
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_40.pt
+Steps: 400; position: (1.516, -0.916) m; final planar speed: 0.034 m/s
+Forward velocity mean actual/target: 0.242/0.351 m/s; RMSE: 0.165 m/s; stand-hold steps: 38
+Vertical force RMSE: 0.345 body weights
+Non-foot floor contacts by physics substep: {}
+Settled at waypoint: False; terminated: False
+Checkpoint 40 seed 124
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_40.pt
+Steps: 400; position: (1.504, -0.763) m; final planar speed: 0.007 m/s
+Forward velocity mean actual/target: 0.407/0.375 m/s; RMSE: 0.110 m/s; stand-hold steps: 196
+Vertical force RMSE: 0.350 body weights
+Non-foot floor contacts by physics substep: {'FL_calf': 2}
+Settled at waypoint: False; terminated: False
+Checkpoint 40 seed 125
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_40.pt
+Steps: 400; position: (1.511, -0.181) m; final planar speed: 0.218 m/s
+Forward velocity mean actual/target: 0.169/0.372 m/s; RMSE: 0.257 m/s; stand-hold steps: 4
+Vertical force RMSE: 0.355 body weights
+Non-foot floor contacts by physics substep: {'FR_hip': 85, 'Head_lower': 145}
+Settled at waypoint: False; terminated: False
+Checkpoint 60 seed 123
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_60.pt
+Steps: 400; position: (1.398, -0.689) m; final planar speed: 0.106 m/s
+Forward velocity mean actual/target: 0.191/0.365 m/s; RMSE: 0.272 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.349 body weights
+Non-foot floor contacts by physics substep: {'Head_lower': 173}
+Settled at waypoint: False; terminated: False
+Checkpoint 60 seed 124
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_60.pt
+Steps: 400; position: (1.346, -0.730) m; final planar speed: 0.002 m/s
+Forward velocity mean actual/target: 0.417/0.372 m/s; RMSE: 0.110 m/s; stand-hold steps: 192
+Vertical force RMSE: 0.335 body weights
+Non-foot floor contacts by physics substep: {'RL_calf': 317, 'RR_calf': 310}
+Settled at waypoint: False; terminated: False
+Checkpoint 60 seed 125
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_60.pt
+Steps: 400; position: (1.216, -0.150) m; final planar speed: 0.017 m/s
+Forward velocity mean actual/target: 0.152/0.381 m/s; RMSE: 0.287 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.356 body weights
+Non-foot floor contacts by physics substep: {'Head_lower': 195}
+Settled at waypoint: False; terminated: False
+Checkpoint 80 seed 123
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_80.pt
+Steps: 321; position: (1.724, -0.142) m; final planar speed: 0.565 m/s
+Forward velocity mean actual/target: 0.191/0.377 m/s; RMSE: 0.270 m/s; stand-hold steps: 16
+Vertical force RMSE: 0.367 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 90, 'FR_calf': 3, 'Head_lower': 135, 'Head_upper': 1, 'RL_hip': 25, 'RL_thigh': 3, 'base': 1}
+Settled at waypoint: False; terminated: True
+Checkpoint 80 seed 124
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_80.pt
+Steps: 400; position: (1.509, -0.853) m; final planar speed: 0.006 m/s
+Forward velocity mean actual/target: 0.382/0.373 m/s; RMSE: 0.098 m/s; stand-hold steps: 174
+Vertical force RMSE: 0.319 body weights
+Non-foot floor contacts by physics substep: {}
+Settled at waypoint: False; terminated: False
+Checkpoint 80 seed 125
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_80.pt
+Steps: 385; position: (1.593, 0.320) m; final planar speed: 0.176 m/s
+Forward velocity mean actual/target: 0.140/0.379 m/s; RMSE: 0.290 m/s; stand-hold steps: 7
+Vertical force RMSE: 0.364 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 99, 'FL_thigh': 1, 'Head_lower': 292, 'Head_upper': 7, 'RL_hip': 34, 'RL_thigh': 2, 'RR_hip': 1, 'base': 2}
+Settled at waypoint: False; terminated: True
+Checkpoint 100 seed 123
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_100.pt
+Steps: 371; position: (1.831, 0.064) m; final planar speed: 0.326 m/s
+Forward velocity mean actual/target: 0.191/0.377 m/s; RMSE: 0.263 m/s; stand-hold steps: 35
+Vertical force RMSE: 0.355 body weights
+Non-foot floor contacts by physics substep: {'FL_hip': 134, 'FL_thigh': 9, 'Head_lower': 99, 'RL_hip': 77, 'RL_thigh': 3, 'base': 4}
+Settled at waypoint: False; terminated: True
+Checkpoint 100 seed 124
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_100.pt
+Steps: 400; position: (1.351, -0.495) m; final planar speed: 0.001 m/s
+Forward velocity mean actual/target: 0.376/0.376 m/s; RMSE: 0.097 m/s; stand-hold steps: 191
+Vertical force RMSE: 0.329 body weights
+Non-foot floor contacts by physics substep: {'RL_calf': 520, 'RR_calf': 504}
+Settled at waypoint: False; terminated: False
+Checkpoint 100 seed 125
+Loaded original configs from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=16384 (batch_size=2048, num_envs=1)
+Loading model from: logs/go2osc_phase2_from_phase1_450_seed123/Dec01_06-01-49_/model_100.pt
+Steps: 400; position: (1.284, 0.198) m; final planar speed: 0.359 m/s
+Forward velocity mean actual/target: 0.157/0.388 m/s; RMSE: 0.285 m/s; stand-hold steps: 0
+Vertical force RMSE: 0.355 body weights
+Non-foot floor contacts by physics substep: {'Head_lower': 96}
+Settled at waypoint: False; terminated: False

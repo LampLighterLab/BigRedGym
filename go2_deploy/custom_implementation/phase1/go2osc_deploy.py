@@ -6,6 +6,8 @@ from gym.envs.go2.go2_oscillators import phase_rate, step, desired_force
 class CustomDeployConfig(Go2OscPhase1Custom):
     """Phase 1 settings for the deployment module interface."""
 
+    policy_run = ("go2osc_phase1_straight_gait_seed123", "Dec01_03-25-07_", 450)
+
 
 # Initialize any custom buffers your implementation uses (for 1 environment)
 def get_custom_buffers_dict():
