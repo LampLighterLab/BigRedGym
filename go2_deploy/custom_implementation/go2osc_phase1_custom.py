@@ -10,7 +10,6 @@ from go2_deploy.custom_implementation.custom_config import CustomConfig
 class Go2OscPhase1Custom(CustomConfig):
     task_name = "go2osc"
     policy_phase = "phase1"
-    policy_run = ("go2osc_phase1_straight_gait_seed123", "Dec01_03-25-07_", 450)
     ctrl_freq = 50
     kp = 20.0
     kd = 0.5
@@ -18,8 +17,15 @@ class Go2OscPhase1Custom(CustomConfig):
     command_limits = {"lin_vel_x": 0.7, "lin_vel_y": 0.0, "yaw_vel": 0.0}
     default_dof_pos = [0.0, 0.66, -1.36] * 4
 
-    # Set from measurements for the robot being tested. See normalize_force().
-    force_calibration = None
+    # Provisional estimates from logs/deploy/sidharth-logs/foot_force_analysis.json.
+    # Channel order was not identified, so verify it on the deployment robot.
+    force_calibration = {
+        "field": "foot_force",
+        "offsets": [12.0, 8.0, 11.0, 12.0],
+        "gains": [1.5994565217391306] * 4,
+        "order": [0, 1, 2, 3],
+        "mass_kg": 15.0,
+    }
     joint_position_limits = None
     hardware_approved = False
     max_sensor_age_s = 0.1
