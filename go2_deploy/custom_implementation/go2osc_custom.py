@@ -24,13 +24,13 @@ class Go2OscCustom(CustomConfig):
     frequency_step = 0.25
     frequency_range = (0.0, 5.0)
 
-    # Uncalibrated Go2 EDU baseline. Only the approximate 15 kg mass comes
-    # from the model specification. The SDK's foot_force values are integers,
-    # not documented as newtons, and their FL/FR/RL/RR order is unverified.
-    # Replace offsets, gains, and order with measurements from this robot.
+    # Estimated from logs/deploy/sidharth-logs/foot_force_analysis.json.
+    # Offsets are unloaded sensor counts; the shared gain assumes the robot
+    # weighs 15 kg. Foot-channel order was not established by those logs, so
+    # the identity order below remains provisional.
     force_calibration = {
-        "offsets": [0.0, 0.0, 0.0, 0.0],
-        "gains": [1.0, 1.0, 1.0, 1.0],
+        "offsets": [12.0, 8.0, 11.0, 12.0],
+        "gains": [1.5994565217391306] * 4,
         "order": [0, 1, 2, 3],
         "mass_kg": 15.0,
     }

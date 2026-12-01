@@ -92,13 +92,19 @@ def test_go2osc_requires_foot_force_calibration():
         custom.update_custom_buffers(controller, 10.0)
 
 
-def test_go2osc_default_force_baseline():
+def test_go2osc_logged_force_calibration():
     custom = load_custom_impl("go2osc")
-    assert custom.force_calibration["mass_kg"] == 15.0
-    normalized = custom.normalize_foot_forces(
-        [15.0 * 9.81 / 4] * 4, custom.force_calibration
-    )
-    assert torch.allclose(normalized, torch.full((4,), 0.25))
+    calibration = custom.force_calibration
+    assert calibration["mass_kg"] == 15.0
+    assert calibration["offsets"] == [12.0, 8.0, 11.0, 12.0]
+    assert calibration["gains"] == pytest.approx([1.5994565217391306] * 4)
+    assert calibration["order"] == [0, 1, 2, 3]
+
+    unloaded = custom.normalize_foot_forces([12.0, 8.0, 11.0, 11.0], calibration)
+    assert torch.equal(unloaded, torch.zeros(4))
+
+    standing = custom.normalize_foot_forces([42.0, 28.0, 23.0, 42.0], calibration)
+    assert standing.sum().item() == pytest.approx(1.0)
 
 
 def test_deployment_keyboard_changes_all_leg_frequencies(monkeypatch):

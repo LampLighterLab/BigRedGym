@@ -53,10 +53,11 @@ action smoothing to match training: 50 Hz, kp=20, kd=0.5, and no smoothing.
 Follow `README_DEPLOY.md` for Unitree SDK installation
 and Ethernet configuration.
 
-`Go2OscCustom.force_calibration` has an uncalibrated Go2 EDU baseline: zero
-offsets, unit gains, identity foot order, and 15 kg mass. Only the approximate
-mass comes from the robot specification. Check the `LowState.foot_force` order,
-unloaded offsets, and conversion to newtons on this robot before deployment.
+`Go2OscCustom.force_calibration` uses provisional estimates from
+`logs/deploy/sidharth-logs/foot_force_analysis.json`: unloaded offsets
+`[12, 8, 11, 12]` counts, a shared gain of 1.5994565 N/count, and an assumed
+15 kg mass. The identity `LowState.foot_force` order has not been verified;
+check the channel-to-foot mapping before deployment.
 The policy expects each foot's upward force divided by body weight.
 Also keep movement commands within the training range (forward 0.3–0.7 m/s,
 lateral 0, yaw 0) and verify joint limits and the emergency-stop procedure
