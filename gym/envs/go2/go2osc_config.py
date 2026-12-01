@@ -51,11 +51,14 @@ class Go2OscCfg(Go2Cfg):
 
     class domain_randomization(Go2Cfg.domain_randomization):
         class startup(Go2Cfg.domain_randomization.startup):
-            contact_friction_range = None
-            link_mass_scale_range = None
+            contact_friction_range = [0.5, 1.0]
+            link_mass_scale_range = [0.9, 1.1]
 
         class episode(Go2Cfg.domain_randomization.episode):
-            scale_ranges = {}  # Keep the nominal PD gains fixed.
+            scale_ranges = {
+                "p_gains": [0.9, 1.1],
+                "d_gains": [0.9, 1.1],
+            }
 
     class scaling(Go2Cfg.scaling):
         base_ang_vel = [0.3, 0.3, 0.1]
