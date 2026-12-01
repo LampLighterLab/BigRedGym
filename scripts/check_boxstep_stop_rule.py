@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import scripts.evaluate_boxstep as evaluate  # noqa: E402
 from gym.envs.go2 import boxstep_reference as reference  # noqa: E402
+from gym.utils.torch_quat import quat_rotate_inverse  # noqa: E402
 
 BEAT_NAMES = {0: "fwd", 1: "right", 3: "back", 4: "left"}
 FOOT_NAMES = ["FL", "FR", "RL", "RR"]
@@ -91,6 +92,12 @@ def roll_out(run, num_envs, num_boxes):
         gravity_xy = env.projected_gravity[:, :2].norm(dim=1)
         log["tilt"].append(torch.asin(torch.clamp(gravity_xy, max=1.0)))
         log["rate"].append(env.base_ang_vel[:, :2].abs().max(dim=1).values)
+        world_x = torch.zeros_like(env.root_states[:, :3])
+        world_x[:, 0] = 1.0
+        world_x_in_body = quat_rotate_inverse(env.base_quat, world_x)
+        log["heading"].append(
+            torch.atan2(-world_x_in_body[:, 1], world_x_in_body[:, 0])
+        )
     return env, {key: torch.stack(value).cpu() for key, value in log.items()}
 
 
@@ -194,6 +201,7 @@ def score(env, log):
             f" roll/pitch rate mean {float(rate.mean()):.2f} rad/s"
             f" (<0.2 {100 * float(still):.0f}%)"
         )
+    print_beat_motion(env, log)
     print("signed swing-lift error (peak - target) [cm]:")
     for beat, name in BEAT_NAMES.items():
         cells = []
@@ -202,6 +210,48 @@ def score(env, log):
             if values:
                 cells.append(f"{foot_name} {100 * sum(values) / len(values):+.1f}")
         print(f"  {name:5s} " + "  ".join(cells))
+
+
+def print_beat_motion(env, log):
+    """Mean body motion per beat type, split into lead swing, follow swing, rest.
+
+    World-frame dx, dy [cm] and heading change [deg], averaged over robots and
+    boxes, for robots alive at the end.
+    """
+    sigma = env.cfg.boxstep.swing_fraction
+    edges = [0.0, sigma, 2.0 * sigma, 1.0]
+    alive = log["alive"][-1]
+    print("beat motion, mean dx/dy cm and dyaw deg: [lead swing | follow swing | rest]")
+    for beat, name in list(BEAT_NAMES.items()) + [(2, "hold"), (5, "hold2")]:
+        cells = []
+        for low, high in zip(edges[:-1], edges[1:]):
+            dx, dy, dyaw = [], [], []
+            for robot in torch.nonzero(alive).flatten().tolist():
+                in_window = (
+                    (log["k"][:, robot] == beat)
+                    & (log["s"][:, robot] >= low)
+                    & (log["s"][:, robot] < high)
+                )
+                steps = torch.nonzero(in_window).flatten()
+                if len(steps) < 2:
+                    continue
+                breaks = torch.nonzero(steps[1:] - steps[:-1] > 1).flatten()
+                for run in torch.tensor_split(steps, (breaks + 1).tolist()):
+                    start, end = int(run[0]) - 1, int(run[-1])
+                    if start < 0:
+                        continue
+                    moved = log["pos"][end, robot] - log["pos"][start, robot]
+                    turned = log["heading"][end, robot] - log["heading"][start, robot]
+                    turned = math.atan2(math.sin(turned), math.cos(turned))
+                    dx.append(float(moved[0]))
+                    dy.append(float(moved[1]))
+                    dyaw.append(turned)
+            if dx:
+                cells.append(
+                    f"{100 * sum(dx) / len(dx):+5.1f} {100 * sum(dy) / len(dy):+5.1f}"
+                    f" {math.degrees(sum(dyaw) / len(dyaw)):+5.1f}"
+                )
+        print(f"  {name:5s} " + " | ".join(cells))
 
 
 def main():
