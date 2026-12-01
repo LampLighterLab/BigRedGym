@@ -12,7 +12,7 @@ else:
     from play import get_play_parser, setup, setup_viewer
 
 
-FOOT_NAMES = ("FR_foot", "FL_foot", "RR_foot", "RL_foot")  # RF, LF, RH, LH
+FOOT_NAMES = ("FL_foot", "FR_foot", "RL_foot", "RR_foot")
 
 
 def get_args(argv=None):

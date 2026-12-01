@@ -21,22 +21,19 @@ class Go2OscCfg(Go2Cfg):
         desired_sim_frequency = 500
 
     class osc:
-        # Eq. (5): moving omega is 2 + (|vx| - 0.5), capped at 4 Hz.
+        # Eq. (5): low-speed 
         stop_threshold = 0.5
         omega_stop = 1.0
-        omega_step = 2.0
-        omega_slope = 1.0
-        omega_max = 4.0
-        coupling_stop = 4.0
-        coupling_step = 1.0
-        coupling_slope = 0.0
-        coupling_max = 1.0
-        offset = 1.0
+        coupling_stop = 4.0  # sigma
+        offset = 1.0       # xi
 
-        # Reference standard deviations; set all three to zero for diagnostics.
-        omega_var = 0.25
-        coupling_var = 0.25
-        process_noise_std = 0.25
+        # Eq. (5): moving 
+        omega_base = 1.5
+        omega_max = 4.0
+        coupling_move = 1.0  # sigma; xi is zero
+
+        # Follow the deterministic dynamics printed in Eq. (4).
+        process_noise_std = 0.0
 
     class commands(Go2Cfg.commands):
         resampling_time = 3.0

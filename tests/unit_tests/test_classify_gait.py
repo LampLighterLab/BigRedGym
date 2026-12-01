@@ -105,7 +105,7 @@ def test_sampling_uses_named_feet_and_force_magnitudes(classifier):
     assert runner.action_calls == 3
     assert [row[0] for row in classifier.updates] == pytest.approx([0, 0.1, 0.2, 0.3])
     for _, forces, _ in classifier.updates:
-        np.testing.assert_allclose(forces, [5.0, 12.0, 13.0, 14.0])
+        np.testing.assert_allclose(forces, [12.0, 5.0, 14.0, 13.0])
 
 
 def test_counter_rewind_clears_manual_reset_history(classifier):
