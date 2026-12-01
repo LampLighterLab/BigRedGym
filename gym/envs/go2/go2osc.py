@@ -17,6 +17,16 @@ class Go2Osc(Go2):
         )
         self._rear_foot_indices = self.feet_indices[self._rear_phase_indices]
 
+        calf_names = [
+            f"{leg}_{part}"
+            for leg in ("FL", "FR", "RL", "RR")
+            for part in ("calf", "calflower", "calflower1")
+        ]
+        self._calf_contact_indices = torch.tensor(
+            [self.robot_layout.body_names.index(name) for name in calf_names],
+            dtype=torch.long, device=self.device,
+        )
+
         self.phase = torch.zeros(self.num_envs, 4, device=self.device)
         self.phase_obs = torch.zeros(self.num_envs, 8, device=self.device)
 
@@ -83,6 +93,11 @@ class Go2Osc(Go2):
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
 
         self._update_oscillator_observations()
+
+    def _reward_calf_contact(self):
+        forces = self.contact_forces[:, self._calf_contact_indices]
+        contact = forces.norm(dim=-1) > 0.1
+        return -contact.reshape(self.num_envs, 4, 3).any(dim=-1).sum(dim=-1).float()
 
     def _reward_rear_swing_clearance(self):
         mid_swing = self.phase[:, self._rear_phase_indices].sin() > 0.5
