@@ -54,7 +54,9 @@ class Go2BoxStepCfg(Go2Cfg):
         # follow pair lands where the lagging body puts it (about 4 cm behind
         # the reference at touchdown in Dec01_21-37-53_), and the body ends
         # centred over the feet. 1.3 aims the swing foot about 3 cm further.
-        command_step_gain = 1.3
+        # 1.3 (Dec01_22-18-19_) hopped: all feet off 7.4 %, back steps 50 %.
+        # Off again (1.0); the policy places the feet instead (correction_size).
+        command_step_gain = 1.0
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).
@@ -246,7 +248,10 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # over 1 rad per joint and crouched with one leg tucked up.
                 # Run 4 tried 0.5: the policy stood still instead of stepping.
                 # Back to 2.0 with the gain-compensated reference (run 5).
-                correction_size = 2.0
+                # 1.0 (2026-12-01): steps stop 15-20 % short because the feet
+                # land where the lagging body puts them; a fixed command gain
+                # hopped (Dec01_22-18-19_), so let the policy reach further.
+                correction_size = 1.0
 
     class algorithm(Go2RunnerCfg.algorithm):
         # Same PPO settings as Go2TrotRunnerCfg.
