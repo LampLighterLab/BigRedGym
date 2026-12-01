@@ -50,7 +50,11 @@ class Go2BoxStepCfg(Go2Cfg):
         # all four feet were down. 1.5 (run Dec01_07-59-30_) made it worse:
         # with pace pairs the extra stance push yawed the body 5 deg and moved
         # it 5 cm sideways, 0 cm forward, in the lead swing. Off (1.0).
-        command_step_gain = 1.0
+        # 1.3 with trot pairs (2026-12-01): the steps stop short because the
+        # follow pair lands where the lagging body puts it (about 4 cm behind
+        # the reference at touchdown in Dec01_21-37-53_), and the body ends
+        # centred over the feet. 1.3 aims the swing foot about 3 cm further.
+        command_step_gain = 1.3
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).

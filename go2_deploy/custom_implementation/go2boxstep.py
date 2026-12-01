@@ -55,7 +55,7 @@ COMMAND_LIFT_GAIN = 2.0
 STANCE_PUSH_M = 0.06
 # Horizontal offsets from neutral x COMMAND_STEP_GAIN (stance feet further
 # behind, swing foot further ahead), so kp 30 pushes the body along.
-COMMAND_STEP_GAIN = 1.0  # 1.5 tried in run 12; off
+COMMAND_STEP_GAIN = 1.3
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
@@ -77,7 +77,7 @@ BEAT_IS_FORWARD_BACK = [True, False, False, True, False, False]
 # Forward and back beats pair the legs diagonally (trot); sideways by side.
 BEAT_IS_TROT = [True, False, False, True, False, False]
 # The body moves its step over this fraction of the beat (at least 2 sigma).
-BODY_WINDOW_FRACTION = 1.0
+BODY_WINDOW_FRACTION = 0.8
 
 HIP_OFFSET_M = 0.0955
 LINK_LENGTH_M = 0.213

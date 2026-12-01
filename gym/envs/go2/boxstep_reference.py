@@ -52,8 +52,9 @@ BEAT_IS_TROT = BEAT_IS_FORWARD_BACK.clone()
 # 0.17 s to settle before the next beat (user's go-ahead 2026-12-01). 0.8
 # reached 76-87 % of forward/back over two seeds (Dec01_20-01-31_,
 # Dec01_20-54-28_), short mostly in the follow swing where the body is
-# fastest; 1.0 lowers the peak to 0.37 m/s (body at rest only on the beat).
-BODY_WINDOW_FRACTION = 1.0
+# fastest; 1.0 (Dec01_21-37-53_) reached the same 75-76 % with more feet
+# off the ground, so back to 0.8.
+BODY_WINDOW_FRACTION = 0.8
 
 # Leg geometry from go2.urdf, MATH 3.1.
 HIP_OFFSET_M = 0.0955
