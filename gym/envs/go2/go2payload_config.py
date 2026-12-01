@@ -78,11 +78,14 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
         class noise(Go2TrotRunnerCfg.actor.noise):
             # Std in physical units, keyed by actor obs name; the runner always
             # applies it (add_noise is unused) and divides by obs scaling.
-            # Std of Unitree rl_gym's uniform Go2 noise (its scale / sqrt(3)).
-            base_ang_vel = 0.115  # rad/s
+            # Std of Unitree rl_gym's uniform Go2 noise (its scale / sqrt(3)),
+            # except gyro and joint velocity: the 11/30 hardware log had
+            # 0.22-0.36 rad/s gyro roll/pitch and 0.9-2.0 rad/s joint velocity
+            # above 10 Hz while standing, 2-4x what those levels put there.
+            base_ang_vel = 0.3  # rad/s
             projected_gravity = 0.029
             dof_pos_obs = 0.006  # rad
-            dof_vel = 0.87  # rad/s
+            dof_vel = 1.5  # rad/s
 
     class critic(Go2TrotRunnerCfg.critic):
         obs = [

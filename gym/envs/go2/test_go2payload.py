@@ -240,3 +240,14 @@ def test_every_sensed_actor_observation_is_noisy():
     }
     for name in sensed:
         assert getattr(actor.noise, name, 0.0) > 0.0, name
+
+
+def test_gyro_and_joint_velocity_noise_cover_hardware():
+    from gym.envs.go2.go2payload_config import Go2PayloadRunnerCfg
+
+    noise = Go2PayloadRunnerCfg.actor.noise
+    # White noise puts sqrt(0.6) of its std above 10 Hz at 50 Hz sampling;
+    # the 11/30 hardware log had ~0.2 rad/s gyro and ~1.1 rad/s joint
+    # velocity there beyond what the robot's motion explains.
+    assert noise.base_ang_vel * 0.6**0.5 >= 0.2
+    assert noise.dof_vel * 0.6**0.5 >= 1.1
