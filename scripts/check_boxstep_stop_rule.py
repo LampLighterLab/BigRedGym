@@ -98,6 +98,8 @@ def roll_out(run, num_envs, num_boxes):
         log["heading"].append(
             torch.atan2(-world_x_in_body[:, 1], world_x_in_body[:, 0])
         )
+        joint_angles = env.dof_pos.index_select(1, env.actuated_dof_indices)
+        log["foot_hip"].append(reference.compute_foot_positions(joint_angles))
     return env, {key: torch.stack(value).cpu() for key, value in log.items()}
 
 
@@ -201,6 +203,7 @@ def score(env, log):
             f" roll/pitch rate mean {float(rate.mean()):.2f} rad/s"
             f" (<0.2 {100 * float(still):.0f}%)"
         )
+    print_hold_pose(env, log)
     print_beat_motion(env, log)
     print("signed swing-lift error (peak - target) [cm]:")
     for beat, name in BEAT_NAMES.items():
@@ -210,6 +213,37 @@ def score(env, log):
             if values:
                 cells.append(f"{foot_name} {100 * sum(values) / len(values):+.1f}")
         print(f"  {name:5s} " + "  ".join(cells))
+
+
+# AI-assisted: hold-pose check (user, 2026-12-01: settle to the same pose at
+# every hold, feet not planted wider).
+def print_hold_pose(env, log):
+    """Feet relative to their neutral spot under the hip, end of each hold.
+
+    Stance width is the mean left-right foot spacing (front and rear pairs)
+    minus the neutral spacing, in cm; spread is the std of each foot's
+    position over holds, i.e. how much the settled pose changes box to box.
+    """
+    neutral = reference.compute_neutral_foot_positions(
+        env.cfg.boxstep.standing_height_m
+    )
+    hold = ~reference.BEAT_IS_MOVING[log["k"]] & log["alive"]
+    end_of_hold = hold & (log["s"] > 0.9)
+    feet = log["foot_hip"][end_of_hold]  # (samples, 4, 3)
+    if feet.shape[0] == 0:
+        return
+    error = feet[..., :2] - neutral[:, :2]
+    distance = error.norm(dim=-1)
+    width = (feet[:, [0, 2], 1] - feet[:, [1, 3], 1]).mean(dim=1)
+    neutral_width = float((neutral[[0, 2], 1] - neutral[[1, 3], 1]).mean())
+    spread = error.std(dim=0).norm(dim=-1)
+    print(
+        "hold pose: foot from neutral cm FL FR RL RR "
+        + " ".join(f"{100 * float(d):.1f}" for d in distance.mean(dim=0))
+        + f" | stance width {100 * (float(width.mean()) - neutral_width):+.1f} cm"
+        + " | spread box-to-box cm "
+        + " ".join(f"{100 * float(s):.1f}" for s in spread)
+    )
 
 
 def print_beat_motion(env, log):

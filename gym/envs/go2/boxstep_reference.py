@@ -53,7 +53,10 @@ BEAT_IS_TROT = BEAT_IS_FORWARD_BACK.clone()
 # reached 76-87 % of forward/back over two seeds (Dec01_20-01-31_,
 # Dec01_20-54-28_), short mostly in the follow swing where the body is
 # fastest; 1.0 (Dec01_21-37-53_) reached the same 75-76 % with more feet
-# off the ground, so back to 0.8.
+# off the ground, so back to 0.8. Forward and back (trot) beats only: on
+# sideways beats it slid the body about 6 cm sideways with all four feet
+# down after the swings (Dec01_20-54-28_), which looked worse than the
+# 2-sigma sidestep (user, 2026-12-01), so sideways beats keep 2 sigma.
 BODY_WINDOW_FRACTION = 0.8
 
 # Leg geometry from go2.urdf, MATH 3.1.
@@ -114,16 +117,22 @@ def compute_swing_progress(beat_index, beat_fraction, swing_fraction):
     return swing_progress * is_moving.unsqueeze(1)
 
 
-def compute_body_window(swing_fraction):
-    """Return the beat fraction over which the body moves: max(2 sigma, W)."""
-    if torch.is_tensor(swing_fraction):
-        return torch.clamp(2.0 * swing_fraction, min=BODY_WINDOW_FRACTION)
-    return max(2.0 * swing_fraction, BODY_WINDOW_FRACTION)
+def compute_body_window(beat_index, beat_fraction, swing_fraction):
+    """Return (N,) beat fraction over which the body moves this beat.
+
+    max(2 sigma, W) on forward and back (trot) beats, 2 sigma on the others.
+    """
+    two_sigma = torch.as_tensor(
+        2.0 * swing_fraction, dtype=beat_fraction.dtype, device=beat_fraction.device
+    ).expand_as(beat_fraction)
+    is_trot = BEAT_IS_TROT.to(beat_index.device)[beat_index]
+    slow = torch.clamp(two_sigma, min=BODY_WINDOW_FRACTION)
+    return torch.where(is_trot, slow, two_sigma)
 
 
-def compute_body_progress(beat_fraction, swing_fraction):
+def compute_body_progress(beat_index, beat_fraction, swing_fraction):
     """Return p (N,) in [0, 1]: rest-to-rest over the body window."""
-    window = compute_body_window(swing_fraction)
+    window = compute_body_window(beat_index, beat_fraction, swing_fraction)
     window_progress = torch.clamp(beat_fraction / window, max=1.0)
     return 0.5 * (1.0 - torch.cos(math.pi * window_progress))
 
@@ -143,7 +152,7 @@ def compute_foot_offsets(
     pair_progress = compute_swing_progress(beat_index, beat_fraction, swing_fraction)
     foot_progress = pair_progress.gather(1, compute_leg_pair_index(beat_index))
     foot_ground_progress = 0.5 * (1.0 - torch.cos(math.pi * foot_progress))
-    body_progress = compute_body_progress(beat_fraction, swing_fraction)
+    body_progress = compute_body_progress(beat_index, beat_fraction, swing_fraction)
     direction = BEAT_DIRECTIONS.to(beat_fraction.device)[beat_index]
 
     relative_progress = foot_ground_progress - body_progress.unsqueeze(1)
@@ -180,7 +189,7 @@ def compute_body_velocity(
     beat_index, beat_fraction, swing_fraction, step_size_m, beat_period_s
 ):
     """Return the reference body velocity d * dp/dt * e_k (N, 2) in m/s."""
-    window = compute_body_window(swing_fraction)
+    window = compute_body_window(beat_index, beat_fraction, swing_fraction)
     in_window = beat_fraction < window
     progress_rate_per_beat = (
         (math.pi / (2.0 * window)) * torch.sin(math.pi * beat_fraction / window)

@@ -49,7 +49,9 @@ def compute_reference_trace(tempo_bpm, step_size_m, settings):
         "beat_clock": reference.compute_beat_clock(beat_fraction),
         "beat_index": beat_index,
         "foot_progress": 0.5 * (1.0 - torch.cos(math.pi * swing_progress)),
-        "body_progress": reference.compute_body_progress(beat_fraction, swing_fraction)
+        "body_progress": reference.compute_body_progress(
+            beat_index, beat_fraction, swing_fraction
+        )
         * reference.BEAT_IS_MOVING[beat_index],
         "foot_offsets": reference.compute_foot_offsets(
             beat_index,

@@ -407,7 +407,7 @@ class Go2BoxStep(Go2):
         """Return (N,) squared distance from this beat's displacement target [m^2]."""
         beat_index, beat_fraction = self._compute_beat_state()
         body_progress = reference.compute_body_progress(
-            beat_fraction, self.cfg.boxstep.swing_fraction
+            beat_index, beat_fraction, self.cfg.boxstep.swing_fraction
         )
         direction = reference.BEAT_DIRECTIONS.to(self.device)[beat_index]
         target = (self.step_size.squeeze(1) * body_progress).unsqueeze(1) * direction
@@ -489,6 +489,25 @@ class Go2BoxStep(Go2):
         score = torch.exp(-torch.sum(torch.square(error), dim=2) / width**2)
         stance = self.scheduled_stance.float()
         return torch.sum(score * stance, dim=1) / stance.sum(dim=1).clamp(min=1.0)
+
+    # AI-assisted: hold pose (user, 2026-12-01).
+    def _reward_hold_pose(self):
+        """Feet back on their neutral spots under the hips during the holds.
+
+        exp(-|foot_xy - neutral_xy|^2 / width^2) averaged over the four feet,
+        hold beats only, width hold_pose_width (4 cm). Run Dec01_20-54-28_
+        settled with its feet planted wider than the standing pose; the
+        stance_foot_placement width (10 cm) pays 0.9 for 3 cm of error.
+        """
+        joint_angles = self.dof_pos.index_select(1, self.actuated_dof_indices)
+        feet = reference.compute_foot_positions(joint_angles)
+        neutral = reference.compute_neutral_foot_positions(
+            self.cfg.boxstep.standing_height_m, self.device
+        )
+        error = feet[..., :2] - neutral[:, :2]
+        width = self.cfg.boxstep.hold_pose_width
+        score = torch.exp(-torch.sum(torch.square(error), dim=2) / width**2)
+        return score.mean(dim=1) * self._is_hold_beat()
 
     def _reward_tracking_ang_vel(self):
         """Yaw rate held at zero: exp(-(omega_z / width)^2).

@@ -95,6 +95,9 @@ class Go2BoxStepCfg(Go2Cfg):
         # reward [m]. Run Nov13_15-31-54_ had a 16 cm median error (scores 0.26
         # mean); the reference alone has 9 cm from joint lag (scores 0.42).
         foot_placement_width = 0.10
+        # Width of the hold-pose reward [m]: feet back on their neutral spots
+        # during the holds (user, 2026-12-01). 4 cm error pays 0.37.
+        hold_pose_width = 0.04
 
     class control(Go2Cfg.control):
         # Matched to the deploy stack the TAs run (2026-11-30): kp 30, kd 2.
@@ -236,6 +239,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
+                # Same standing pose at every hold (user, 2026-12-01).
+                hold_pose = 3.0
                 # Swing feet follow the reference lift (10 cm forward/back, 6 cm
                 # sideways). Added after the real robot caught its front feet.
                 # Raised from 2.0 with the wider kernel (run 3).
