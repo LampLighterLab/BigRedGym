@@ -54,26 +54,27 @@ velocity estimate available and feeds the previous force estimate into the
 next oscillator update. Existing checkpoints must be retrained for the new
 393-input architecture; the older Phase 2 checkpoint is incompatible too.
 
-At reset, the training controller samples a common phase and a gait offset
-with jitter, or samples all four leg phases independently in its free mode.
+At reset, all four leg phases are sampled independently and uniformly over a
+cycle. The training controller uses their relative offsets as its initial
+targets, then resamples each non-reference leg's target offset independently.
 The latest *estimated* foot force is held for the next control interval.
 Without gait control, the natural rate is
 `2 − clamp(estimated_grf, 0, 1) × cos(phase)` Hz. During the new training run,
 the controller adds a sampled common frequency shift, bounded per-leg rate
-offsets, and a bounded phase correction toward the selected gait. Final rates
+offsets, and a bounded phase correction toward the sampled offsets. Final rates
 are clipped to **1–3 Hz**. True simulator GRF is used only for the reward,
 critic input, and estimator supervision.
 The desired force is `(π/4) × max(0, −sin(phase))` body weights per foot.
 
-The training mix at reset is **20% free independent phases, 45% trot, 20%
-walk, 10% pace, and 5% bound**. Coordinated phases have independent per-leg
-jitter of up to **±45°** (the FL reference is fixed). Each environment samples
-a common frequency in **1.5–2.5 Hz** and per-leg offsets in **±0.15 Hz**.
-Rate and frequency targets change every **1–2.5 s**; gait targets change every
-**3–6 s**. Transitions change desired rates without jumping the current
-phases. The phase correction is capped at **±0.5 Hz**. Pronk is not in the
-training mix. The actor observes the resulting phases and instantaneous rates,
-not a separate gait-name command.
+There is no fixed gait mix in training. FL is the phase reference; FR, RL, and
+RR each get a new relative phase target sampled uniformly over **0–360°** every
+**3–6 s**. Each environment samples a common frequency in **1.5–2.5 Hz** and
+per-leg rate biases in **±0.15 Hz**, resampled every **1–2.5 s**. Transitions
+change desired rates without jumping the current phases. The phase correction
+is capped at **±0.5 Hz**. The actor observes the resulting phases and
+instantaneous rates, not a gait-name command. Forward velocity commands are
+uniform over **0–1 m/s**, lateral commands over **±0.3 m/s**, and yaw commands
+over **±0.6 rad/s**; all three are resampled every **3 s** without a deadband.
 
 During training, the eight-frame history gets independent Gaussian noise of
 0.02 rad/s (gyro), 0.01 (gravity components), 0.005 rad (joint angles), and
@@ -83,8 +84,8 @@ Gaussian noise at those scales. Training randomizes friction over 0.4–1.2,
 link mass and inertia over 0.85–1.15 times nominal, and PD gains over
 0.9–1.1 times nominal. A small push is applied every 3 seconds. Training
 continues to use estimated force for oscillator feedback. The simulator still
-uses a plane; contact variation comes from friction, pushes, and the phase and
-gait schedule above.
+uses a plane; contact variation comes from friction, pushes, and the phase
+schedule above.
 
 ## Rewards
 
@@ -97,8 +98,8 @@ Zero-weight inherited terms are removed before training.
 | `force_tracking` | 4.0 | Negative mean squared error of true measured versus desired vertical force, across four feet, in body-weight fractions. The desired force is zero during swing. |
 | `rear_swing_clearance` | 0.5 | Negative squared shortfall of rear-foot clearance below 0.020 m during mid-swing (`sin(phase) > 0.5`), averaged over RL and RR. Approximate foot radius is 0.022 m. |
 | `collision` | 2.0 | Negative count of thigh/calf contacts above 0.1 N; foot contacts are excluded. |
-| `tracking_lin_vel` | 3.0 | Exponential reward for matching body-frame forward command 0.3–0.7 m/s and zero lateral velocity. Error is normalized by `1 + abs(command)`; tracking sigma is 0.25. |
-| `tracking_ang_vel` | 2.0 | Exponential reward for matching zero yaw rate; yaw error is divided by 2.5 before squaring. |
+| `tracking_lin_vel` | 3.0 | Exponential reward for matching body-frame forward command 0–1 m/s and lateral command ±0.3 m/s. Error is normalized by `1 + abs(command)`; tracking sigma is 0.25. |
+| `tracking_ang_vel` | 2.0 | Exponential reward for matching commanded yaw rate ±0.6 rad/s; yaw error is divided by 2.5 before squaring. |
 | `min_base_height` | 1.5 | Exponential reward for reaching **0.35 m** base height, saturating at or above that height. Below target, shortfall is divided by 0.30 m. |
 | `orientation` | 3.0 | `2 × exp(−error/0.25)` with `error = 0.5 × sum((projected_gravity − upright_gravity)²)`. Maximum weighted rate is 6 when upright. |
 | `ang_vel_xy` | 0.01 | Small positive squared-exponential reward for low body-frame roll/pitch rates, each scaled by 0.3. |
@@ -145,11 +146,63 @@ The policy still chooses all 12 joint actions. In the MuJoCo viewer, keys
 `1`–`5` select the gaits above and `[`/`]` lower/raise target frequency by
 0.1 Hz. Gait changes entrain gradually; phases are never overwritten.
 This fixed-gait wrapper does not use a velocity objective. The new training
-controller uses the same bounded phase-rate idea, with random gait and rate
-changes. The wrapper is not part of the robot deployment controller; hardware
+controller uses the same bounded phase-rate idea, with independent random
+phase targets and rate changes. The wrapper is not part of the robot deployment controller; hardware
 gait commands would need a matching deployment implementation. Checkpoints
 from before this training update, including `Dec02_03-59-30_`, were trained
 without the gait schedule and should not be expected to follow its targets.
+
+## Phase-rate MPC simulation prototype
+
+`scripts/play_go2osc_mpc.py --load_run RUN_NAME --checkpoint ITERATION
+--target-speed 0.5` uses the actor's own planar velocity estimator and the IMU
+yaw rate. It keeps the policy velocity command fixed (default 0.5 m/s). By
+default, `--gait free` starts from independent leg phases and chooses each
+leg's phase rate every 0.2 s; no desired gait offsets are imposed. The
+planner scores predicted forward/lateral speed, yaw rate, and total
+phase-dependent foot support. Optional `--gait trot`
+(or walk, pace, bound) instead uses a shared frequency and fixed gait offsets
+as a comparison. Both modes limit requested frequency to 1.5–2.5 Hz. The
+underlying oscillator still uses estimated-force feedback; the MPC does not
+change joint actions, force targets, or velocity commands. Use `--no-mpc` with
+the same seed for a fixed-rate comparison. The speed response model was
+estimated from a small set of trot simulations for the `Dec02_06-13-25_`
+checkpoint, and free-phase speed tracking remains mixed across seeds; it needs
+more validation before relying on it for other checkpoints or on hardware.
+After a 1 s warmup, the free-phase planner compares 11 rate candidates every
+0.2 s: hold, all legs ±0.1 Hz, or one leg ±0.1 Hz. It predicts eight 0.05 s
+steps (0.4 s total) and minimizes weighted squared forward (1), lateral (3),
+and yaw (0.5) velocity errors, plus support error (0.08) and rate change
+(0.002). The fixed-gait comparison only optimizes forward speed.
+Forward response uses a locally measured 0.48 m/s per Hz gain. Lateral
+response is a frozen leg-force geometry approximation, and yaw response is a
+rough left/right support proxy. Older checkpoints were trained with zero lateral
+and yaw commands; new checkpoints trained under the current config see sampled
+lateral and yaw targets. Whether phase-rate control alone can meet these targets
+still needs validation. The planner never sees true simulator velocity.
+
+The playback viewer accepts `I/K` to change forward target by ±0.05 m/s,
+`J/L` for lateral target by ±0.05 m/s, `N/M` for yaw target by ±0.1 rad/s,
+and `0` to reset targets to `(0.5, 0, 0)`. Initial values can be set with
+`--target-speed`, `--target-lateral`, and `--target-yaw`. After playback or
+Ctrl-C the script saves a PNG under `logs/go2osc/mpc_plots/` with the
+integrated target path, actual path, estimated odometry, target/actual/estimated
+velocities, and requested leg rates. The target path visualizes the requested
+velocity sequence; position itself is not an MPC objective. All PNGs are saved
+without opening plot windows by default, so a graphical display is not needed
+for plotting. Use `--plot-dir` to choose another output directory or
+`--show-plot` to open plot windows after saving when a display is available.
+For every gait, playback also saves `*_gait.png` and `*_gait_contact.png`.
+The former plots each leg's desired vertical foot-force profile against measured
+simulator foot force, with RMSE in body weights. For selected fixed gaits it
+also plots target versus actual oscillator phase and phase RMSE. Free gait has
+no prescribed phase reference, so its force target comes from each leg's actual
+oscillator phase and no phase-error plot is shown. The contact-timing chart
+shows phase-implied desired and measured contact bars for each foot, with the
+percentage of time their contact states agreed. These are simulator diagnostics;
+the actor still receives estimated rather than measured foot forces.
+Wide light-blue bars show desired contact; narrow orange bars show measured
+contact. Contact means vertical force exceeded 0.05 body weights.
 
 For plots, pass `--conditions nominal low_friction pushes high_noise randomized
 --feedback estimated --plot_dir OUTPUT_DIR`. The script saves per-condition

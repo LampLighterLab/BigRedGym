@@ -337,10 +337,36 @@ def _(Path, RUNS_TO_ZIP, WORK, iteration, mo, runs, zipfile):
             )
     print(f"\n{_zip.name} -- {_zip.stat().st_size / 1e6:.1f} MB")
 
-    # Lazy read: the archive is only slurped into memory when you click.
-    mo.download(
+    # Keep the native button as a fallback if the browser blocks automatic
+    # downloads. Its lazy callback avoids embedding a large ZIP in cell output.
+    _download = mo.download(
         data=lambda p=_zip: p.read_bytes(), filename=_zip.name, label="Download"
     )
+    mo.output.append(_download)
+
+    # mo.download has no auto-start option. Run a tiny browser-side script after
+    # the button is mounted, so rerunning this cell downloads the fresh ZIP.
+    import json
+
+    _name_js = json.dumps(_zip.name).replace("<", "\\u003c")
+    mo.output.append(mo.iframe(f"""
+        <script>
+          const filename = {_name_js};
+          let attempts = 0;
+          const timer = setInterval(() => {{
+            try {{
+              const widget = [...parent.document.querySelectorAll('marimo-download')]
+                .find(el => {{
+                  try {{ return JSON.parse(el.getAttribute('data-filename')) === filename; }}
+                  catch {{ return false; }}
+                }});
+              const link = widget?.querySelector('a') ?? widget?.shadowRoot?.querySelector('a');
+              if (link) {{ clearInterval(timer); link.click(); }}
+              else if (++attempts >= 100) clearInterval(timer);
+            }} catch {{ clearInterval(timer); }}
+          }}, 100);
+        </script>
+    """, height="0px"))
     return
 
 

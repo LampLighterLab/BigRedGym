@@ -1,9 +1,35 @@
+import math
+from types import SimpleNamespace
+
 import torch
 
 from gym.envs.go2.go2osc import Go2Osc
 from gym.envs.go2.go2osc_config import Go2OscCfg
 from gym.envs.go2.go2_config import Go2RunnerCfg
+from gym.envs.go2.gait_phase_controller import RandomizedGaitPhaseController
 from gym.utils.task_registry import task_registry, select_backend
+
+
+def test_random_phase_targets_change_without_phase_jumps():
+    torch.manual_seed(1)
+    phase = 2 * math.pi * torch.rand(32, 4)
+    env = SimpleNamespace(
+        cfg=Go2OscCfg(), num_envs=32, device="cpu", dt=0.02, phase=phase
+    )
+    controller = RandomizedGaitPhaseController(env)
+    controller.reset(torch.ones(env.num_envs, dtype=torch.bool))
+    initial_phase = phase.clone()
+    initial_offsets = controller.offsets.clone()
+
+    for _ in range(300):
+        controller.after_control_step()
+
+    assert torch.equal(phase, initial_phase)
+    assert torch.all(controller.offsets[:, 0] == 0)
+    assert torch.all(
+        (controller.offsets[:, 1:] >= 0) & (controller.offsets[:, 1:] < 2 * math.pi)
+    )
+    assert not torch.equal(controller.offsets[:, 1:], initial_offsets[:, 1:])
 
 
 def test_oscillator_integration():
@@ -43,13 +69,17 @@ def test_oscillator_integration():
 
         env.estimated_grf.fill_(0.5)
         env._update_oscillator_observations()
-        expected = env.gait_phase_controller.rate(env.phase, 2.0 - 0.5 * env.phase.cos())
+        expected = env.gait_phase_controller.rate(
+            env.phase, 2.0 - 0.5 * env.phase.cos()
+        )
         assert torch.allclose(env.phase_frequency, expected)
 
         env.cfg.estimator_sensors.force_feedback_source = "measured"
         env._vertical_grndforce = lambda: torch.full_like(env.measured_grf, 0.25)
         env._update_oscillator_observations()
-        expected = env.gait_phase_controller.rate(env.phase, 2.0 - 0.25 * env.phase.cos())
+        expected = env.gait_phase_controller.rate(
+            env.phase, 2.0 - 0.25 * env.phase.cos()
+        )
         assert torch.allclose(env.phase_frequency, expected)
 
         env.projected_gravity[0] = torch.tensor([1.0, 0.0, 0.0])

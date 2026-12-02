@@ -4,7 +4,6 @@ from gym.envs.go2.go2_config import Go2Cfg, Go2RunnerCfg
 
 
 class Go2OscCfg(Go2Cfg):
-
     class env(Go2Cfg.env):
         num_envs = 64
         episode_length_s = 16
@@ -12,10 +11,8 @@ class Go2OscCfg(Go2Cfg):
 
     class gait_training:
         enabled = True
-        # free, trot, walk, pace, bound. Pronk is omitted because it requires
-        # simultaneous flight and is not the target of this training run.
-        gait_probabilities = [0.20, 0.45, 0.20, 0.10, 0.05]
-        phase_jitter_deg = 45.0
+        # Each leg starts at an independent phase. Relative phase targets are
+        # resampled independently during the episode, with no fixed gait mix.
         frequency_range_hz = [1.5, 2.5]
         leg_rate_bias_hz = 0.15
         gait_change_interval_s = [3.0, 6.0]
@@ -60,10 +57,12 @@ class Go2OscCfg(Go2Cfg):
         amplitude = math.pi / 4
 
     class commands(Go2Cfg.commands):
+        small_command_threshold = 0.0
+
         class ranges(Go2Cfg.commands.ranges):
-            lin_vel_x = [0.3, 0.7]
-            lin_vel_y = 0.0
-            yaw_vel = 0.0
+            lin_vel_x = [0.0, 1.0]
+            lin_vel_y = 0.3
+            yaw_vel = 0.6
 
     class scaling(Go2Cfg.scaling):
         dof_pos_target = 4 * [0.2, 0.3, 0.3]
@@ -73,7 +72,6 @@ class Go2OscCfg(Go2Cfg):
 
 
 class Go2OscRunnerCfg(Go2RunnerCfg):
-
     class actor(Go2RunnerCfg.actor):
         estimate_state = True
         estimator_hidden_dims = [128, 64]
@@ -82,6 +80,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
             "phase_frequency",
             "proprio_history",
         ]
+
         class noise(Go2RunnerCfg.actor.noise):
             base_ang_vel = 0.02
             projected_gravity = 0.01

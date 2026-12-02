@@ -4,6 +4,178 @@ import math
 
 import torch
 
+from gym.envs.go2.gait_phase_controller import GAIT_OFFSETS
+
+
+class PhaseRateMPC:
+    """Short-horizon frequency MPC; all legs keep their gait phase offsets.
+
+    The nominal 0.48 m/s per Hz response comes from Go2Osc playback sweeps.
+    It is only a local model and should be recalibrated for a new policy.
+    """
+
+    def __init__(self, env, gait="trot", frequency_hz=2.0):
+        if gait is not None and gait not in GAIT_OFFSETS:
+            raise ValueError(f"Unknown gait {gait!r}")
+        if not math.isfinite(frequency_hz) or not 1.5 <= frequency_hz <= 2.5:
+            raise ValueError("frequency_hz must be in [1.5, 2.5]")
+        self.env = env
+        self.offsets = (
+            None
+            if gait is None
+            else torch.tensor(GAIT_OFFSETS[gait], device=env.device)
+        )
+        self.frequency_hz = frequency_hz
+        self.current_rate = torch.full((1, 4), frequency_hz, device=env.device)
+        self.reference_phase = torch.zeros(1, device=env.device)
+        self.filtered_speed = None
+        self.control_steps = 0
+        self.update_interval = max(1, round(0.20 / env.dt))
+        self.warmup_steps = max(0, round(1.0 / env.dt))
+        self.prediction_times = torch.arange(1, 9, device=env.device) * 0.05
+
+    def reset(self, mask):
+        self.current_rate[mask] = self.frequency_hz
+        self.reference_phase[mask] = self.env.phase[mask, 0]
+        self.filtered_speed = None
+        self.control_steps = 0
+
+    def rate(self, phase, natural_rate_hz):
+        desired = self.reference_phase[:, None] + self.offsets
+        error = desired - phase
+        correction = (0.5 * torch.atan2(error.sin(), error.cos())).clamp(-0.5, 0.5)
+        return (natural_rate_hz + self.current_rate - 2.0 + correction).clamp(1.0, 3.0)
+
+    def advance(self, dt):
+        self.reference_phase = (
+            self.reference_phase + 2 * math.pi * self.current_rate[:, 0] * dt
+        ).remainder(2 * math.pi)
+
+    def plan(self, estimated_velocity, target_speed):
+        """Choose a shared phase-rate command using estimated forward speed."""
+        speed = estimated_velocity[0]
+        if self.filtered_speed is None:
+            self.filtered_speed = speed.clone()
+        else:
+            alpha = self.env.dt / (0.30 + self.env.dt)
+            self.filtered_speed += alpha * (speed - self.filtered_speed)
+        self.control_steps += 1
+        if (
+            self.control_steps <= self.warmup_steps
+            or self.control_steps % self.update_interval
+        ):
+            return self.current_rate[0].clone()
+
+        current = self.current_rate[0, 0]
+        candidates = (current + current.new_tensor((-0.10, 0.0, 0.10))).clamp(1.5, 2.5)
+        steady_speed = self.filtered_speed + 0.48 * (candidates - current)
+        response = 1 - torch.exp(-self.prediction_times / 0.40)
+        predicted = (
+            self.filtered_speed
+            + (steady_speed - self.filtered_speed)[:, None] * response
+        )
+        cost = (predicted - target_speed).square().mean(dim=1)
+        cost += 0.002 * (candidates - current).square()
+        chosen = candidates[cost.argmin()]
+        return chosen.expand(4).clone()
+
+    def set_rate(self, rate):
+        self.current_rate[0] = rate
+
+
+class FreePhaseRateMPC(PhaseRateMPC):
+    """Search independent leg rates without prescribing relative phases.
+
+    Forward response is calibrated locally. Lateral/yaw response uses a
+    phase-dependent force proxy and has not been identified for this policy.
+    """
+
+    def __init__(self, env, frequency_hz=2.0):
+        super().__init__(env, gait=None, frequency_hz=frequency_hz)
+        identity = torch.eye(4, device=env.device)
+        self.candidate_offsets = torch.cat(
+            (
+                torch.zeros(1, 4, device=env.device),
+                0.10 * torch.ones(1, 4, device=env.device),
+                -0.10 * torch.ones(1, 4, device=env.device),
+                0.10 * identity,
+                -0.10 * identity,
+            )
+        )
+
+    def reset(self, mask):
+        self.current_rate[mask] = self.frequency_hz
+        self.filtered_speed = None
+        self.control_steps = 0
+
+    def rate(self, phase, natural_rate_hz):
+        return (natural_rate_hz + self.current_rate - 2.0).clamp(1.0, 3.0)
+
+    def advance(self, dt):
+        pass
+
+    def plan(
+        self,
+        phase,
+        feet_relative,
+        estimated_velocity,
+        measured_yaw_rate,
+        targets,
+        observed_rate_hz,
+    ):
+        state = torch.cat((estimated_velocity, measured_yaw_rate.reshape(1)))
+        if self.filtered_speed is None:
+            self.filtered_speed = state.clone()
+        else:
+            alpha = self.env.dt / (0.30 + self.env.dt)
+            self.filtered_speed += alpha * (state - self.filtered_speed)
+        self.control_steps += 1
+        if (
+            self.control_steps <= self.warmup_steps
+            or self.control_steps % self.update_interval
+        ):
+            return self.current_rate[0].clone()
+
+        current = self.current_rate[0]
+        candidates = (current + self.candidate_offsets).clamp(1.5, 2.5)
+        effective_rates = (candidates + observed_rate_hz - current).clamp(1.0, 3.0)
+        future_phase = phase[None, None, :] + (
+            2
+            * math.pi
+            * self.prediction_times[None, :, None]
+            * effective_rates[:, None, :]
+        )
+        forces = (math.pi / 4) * (-future_phase.sin()).clamp_min(0.0)
+        baseline_phase = phase[None, :] + (
+            2 * math.pi * self.prediction_times[:, None] * observed_rate_hz[None, :]
+        )
+        baseline_forces = (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
+        leg_height = (-feet_relative[:, 2]).clamp_min(0.10)
+        horizontal_slope = (-feet_relative[:, :2] / leg_height[:, None]).clamp(
+            -0.6, 0.6
+        )
+        force_delta = forces - baseline_forces[None]
+        force_acceleration = 0.25 * 9.81 * (force_delta @ horizontal_slope)
+        force_speed_change = (0.05 * force_acceleration).cumsum(dim=1)
+        response = 1 - torch.exp(-self.prediction_times / 0.40)
+        shared_speed_change = (0.48 * (candidates.mean(dim=1) - current.mean()))[
+            :, None
+        ] * response
+        predicted_xy = self.filtered_speed[:2] + force_speed_change
+        predicted_xy[:, :, 0] += shared_speed_change
+        # Vertical support imbalance across the left/right feet is only a
+        # rough yaw proxy: actual yaw depends on unmodeled tangential forces.
+        yaw_acceleration = 12.0 * (force_delta @ feet_relative[:, 1])
+        predicted_yaw = self.filtered_speed[2] + (0.05 * yaw_acceleration).cumsum(dim=1)
+        error = predicted_xy - targets[:2]
+        speed_cost = error[:, :, 0].square().mean(dim=1)
+        speed_cost += 3.0 * error[:, :, 1].square().mean(dim=1)
+        speed_cost += 0.5 * (predicted_yaw - targets[2]).square().mean(dim=1)
+        support_cost = (forces.sum(dim=-1) - 1.0).square().mean(dim=1)
+        rate_cost = (candidates - current).square().mean(dim=1)
+        cost = speed_cost + 0.08 * support_cost + 0.002 * rate_cost
+        return candidates[cost.argmin()]
+
 
 class OscillatorMPC:
     """Select a rate and force profile by short-horizon shooting.
