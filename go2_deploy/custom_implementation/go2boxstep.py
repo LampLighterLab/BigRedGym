@@ -58,7 +58,7 @@ STANCE_PUSH_M = 0.06
 COMMAND_STEP_GAIN = 1.0  # 1.3 hopped (Dec01_22-18-19_)
 # A swinging foot's horizontal command reaches its landing spot at this
 # fraction of the swing (phase lead for the kp 30 lag), then holds it.
-SWING_REACH_FRACTION = 0.6
+SWING_REACH_FRACTION = 0.45
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)

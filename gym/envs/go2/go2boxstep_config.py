@@ -60,8 +60,10 @@ class Go2BoxStepCfg(Go2Cfg):
         # AI-assisted: swing feet are commanded to reach their landing spot at
         # this fraction of the swing (phase lead), not at touchdown. At kp 30
         # Dec02_02-19-51_ landed them at about half the reference distance or
-        # less on every beat (2026-12-01). 1.0 is off.
-        swing_reach_fraction = 0.6
+        # less on every beat (2026-12-01). 1.0 is off. 0.6 (Dec02_04-20-08_)
+        # raised the forward/back lead-pair reach from 6.5/0 to 8.9/11.9 of
+        # 16.2 cm (steps 68/81/79/83 %); 0.45 next.
+        swing_reach_fraction = 0.45
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).
