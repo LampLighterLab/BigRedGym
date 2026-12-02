@@ -1367,3 +1367,9 @@ interrupt landing, with no qualified recovery. Results in Exec V28 of the
 Actor-only time−1 after first touchdown enables one.55m recovery; .65m settles
 but misses launch qualification. No training; audit and tests in Exec V29 of the
 [jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-02] Edit — main deployment integration
+
+Merged local main deployment updates without conflicts; jump/deployment
+regressions passed, incoming deployment code unchanged. Verification and known
+export limitation: [main integration plan](plans/jump_main_integration_plan.md).
