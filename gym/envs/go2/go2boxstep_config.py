@@ -238,8 +238,10 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # runs with it (Dec01_21-37-53_, Dec01_23-33-52_) did not beat
                 # Dec01_20-54-28_, trained without it. Both were confounded
                 # with other changes; 2.0 alone on the flight-penalty config
-                # (2026-12-02): planted feet off is 6-8 % there.
-                rest_support = 2.0
+                # (2026-12-02): planted feet off is 6-8 % there. Alone
+                # (Dec02_09-47-24_) it shortened every step (66/71/55/71 %) and
+                # left planted feet off at 6.1 %. Off.
+                rest_support = 0.0
                 # Calf (shin/knee) ground contact, one point per calf body
                 # touching (asset.penalize_contacts_on). Was unset, so 0.
                 collision = 1.0
