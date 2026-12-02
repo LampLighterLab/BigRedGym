@@ -237,6 +237,19 @@ class Go2Osc(Go2):
 
     ## ______________________ REWARDS ________________________ ## 
 
+    """
+    Inherited rewards from Go2: 
+        - linear command tracking
+        - angular command tracking 
+        - orientation 
+        - min base height 
+
+    Inherited rewards from LeggedRobot: 
+        - squared torques
+        - body-contact termination penalty
+    
+    """
+
     def _reward_swing_grf(self):
         """Penalize loading during positive-sine swing."""
         swing = torch.sin(self.oscillators).clamp_min(0.0)

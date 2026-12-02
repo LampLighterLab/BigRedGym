@@ -40,7 +40,8 @@ class Go2OscCfg(Go2Cfg):
         var = 0.0
 
         class ranges(Go2Cfg.commands.ranges):
-            lin_vel_x = [1.0]
+            lin_vel_x = [0.0, 0.25, 0.45, 0.5,
+            0.55, 0.75, 1.0, 1.25]
             lin_vel_y = 0.0
             yaw_vel = 0.0
 
