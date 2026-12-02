@@ -271,7 +271,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # No flight phase on moving beats (2026-12-02).
                 flight = 3.0
                 # Same standing pose at every hold (user, 2026-12-01).
-                hold_pose = 3.0
+                # 5.0 from 3.0 (2026-12-02): rear feet still settled 4-7 cm off.
+                hold_pose = 5.0
                 # Swing feet follow the reference lift (10 cm forward/back, 6 cm
                 # sideways). Added after the real robot caught its front feet.
                 # Raised from 2.0 with the wider kernel (run 3).

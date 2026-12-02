@@ -520,9 +520,19 @@ class Go2BoxStep(Go2):
         # both pairs have landed. On forward and back beats the body still
         # moves after landing, so the target moves with it, and paying for it
         # rewarded short steps (forward 57 % in Dec02_01-39-36_).
-        sideways = moving & ~reference.BEAT_IS_TROT.to(self.device)[beat_index]
+        trot = reference.BEAT_IS_TROT.to(self.device)[beat_index]
+        sideways = moving & ~trot
         landed = sideways & (beat_fraction >= 2.0 * self.cfg.boxstep.swing_fraction)
-        return score.mean(dim=1) * (self._is_hold_beat() | landed)
+        # AI-assisted: forward and back beats once the body has stopped
+        # (s >= body window), where the reference is the neutral pose again.
+        # Dec02_16-37-17_ held its rear feet 4-7 cm ahead of/behind their hips
+        # (diagonal pairs landing apart on forward/back steps, user: legs
+        # spread when standing), and sideways steps do not fix x (2026-12-02).
+        window = reference.compute_body_window(
+            beat_index, beat_fraction, self.cfg.boxstep.swing_fraction
+        )
+        settled = moving & trot & (beat_fraction >= window)
+        return score.mean(dim=1) * (self._is_hold_beat() | landed | settled)
 
     # AI-assisted: swing-foot placement (2026-12-01).
     def _reward_swing_foot_placement(self):
