@@ -241,6 +241,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
+                # Swing feet follow the reference path horizontally (2026-12-01).
+                swing_foot_placement = 2.0
                 # Same standing pose at every hold (user, 2026-12-01).
                 hold_pose = 3.0
                 # Swing feet follow the reference lift (10 cm forward/back, 6 cm

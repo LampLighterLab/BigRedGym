@@ -519,6 +519,25 @@ class Go2BoxStep(Go2):
         landed = sideways & (beat_fraction >= 2.0 * self.cfg.boxstep.swing_fraction)
         return score.mean(dim=1) * (self._is_hold_beat() | landed)
 
+    # AI-assisted: swing-foot placement (2026-12-01).
+    def _reward_swing_foot_placement(self):
+        """Swinging feet follow the reference path in the horizontal plane.
+
+        exp(-|foot_xy - reference_xy|^2 / width^2) in hip frames, averaged
+        over the feet scheduled as swing (zero when none swing), width
+        foot_placement_width (10 cm). Nothing scored where a swing foot went
+        horizontally: in Dec02_02-19-51_ the lead feet of the forward and back
+        beats landed 7 and 0 cm from the hip along the step instead of 16, and
+        the forward step stalled (body moved 0.5 of 3.9 cm in the lead swing).
+        """
+        joint_angles = self.dof_pos.index_select(1, self.actuated_dof_indices)
+        feet = reference.compute_foot_positions(joint_angles)
+        error = feet[..., :2] - self.reference_foot_positions[..., :2]
+        width = self.cfg.boxstep.foot_placement_width
+        score = torch.exp(-torch.sum(torch.square(error), dim=2) / width**2)
+        swing = (~self.scheduled_stance).float()
+        return torch.sum(score * swing, dim=1) / swing.sum(dim=1).clamp(min=1.0)
+
     def _reward_tracking_ang_vel(self):
         """Yaw rate held at zero: exp(-(omega_z / width)^2).
 
