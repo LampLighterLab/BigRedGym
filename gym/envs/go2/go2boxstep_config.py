@@ -138,6 +138,11 @@ class Go2BoxStepCfg(Go2Cfg):
     class domain_randomization(Go2Cfg.domain_randomization):
         class startup(Go2Cfg.domain_randomization.startup):
             link_mass_scale_range = [0.9, 1.2]
+            # AI-assisted: widened from Go2's [0.5, 1.0] (2026-12-02). The demo
+            # floor is low-pile school carpet (rubber feet: about 0.8-1.2).
+            # Dec02_10-28-06_ held its scores from 0.7 to 1.25 and lost the
+            # sideways steps below 0.5, so keep 0.5 and cover carpet's top end.
+            contact_friction_range = [0.5, 1.5]
 
         class episode(Go2Cfg.domain_randomization.episode):
             # Around the deploy gains (kp 30, kd 2).
