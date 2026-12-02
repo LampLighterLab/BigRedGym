@@ -60,11 +60,10 @@ class CustomDeployConfig:
     # This denominator matches simulated robot weight, not per-leg weight.
     training_weight_newtons = 16.087 * 9.81
 
-    # Saved training configuration: parameter noise per control tick and
-    # independent process noise per leg at each 500 Hz integration substep.
-    omega_var = 0.25
-    coupling_var = 0.25
-    process_noise_std = 0.25
+    # Match the deterministic oscillator dynamics used during training.
+    omega_var = 0.0
+    coupling_var = 0.0
+    process_noise_std = 0.0
 
 
 def _force_calibration():

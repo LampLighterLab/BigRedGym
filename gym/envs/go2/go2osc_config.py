@@ -21,13 +21,13 @@ class Go2OscCfg(Go2Cfg):
         desired_sim_frequency = 500
 
     class osc:
-        # Eq. (5): low-speed 
+        # Eq. (5): low-speed
         stop_threshold = 0.5
         omega_stop = 1.0
         coupling_stop = 4.0  # sigma
         offset = 1.0       # xi
 
-        # Eq. (5): moving 
+        # Eq. (5): moving
         omega_base = 1.5
         omega_max = 4.0
         coupling_move = 1.0  # sigma; xi is zero

@@ -1,3 +1,5 @@
+import math
+
 import torch
 
 from gym.envs.mini_cheetah.mini_cheetah import MiniCheetah
@@ -125,6 +127,17 @@ class MiniCheetahOsc(MiniCheetah):
         super()._post_physics_step()
         self._step_oscillators(self.dt / self.cfg.control.decimation)
         return None
+
+    def _compute_phase_velocity(self):
+        feedback = (
+            self.osc_coupling * self.grf * (self.oscillators.cos() + self.osc_offset)
+        )
+        return 2 * math.pi * (self.osc_omega - feedback)
+
+    def _update_oscillator_observations(self):
+        self.oscillator_obs.copy_(
+            torch.cat((self.oscillators.cos(), self.oscillators.sin()), dim=1)
+        )
 
     def _step_oscillators(self, dt=None):
         """Advance oscillator phases by one physics timestep."""

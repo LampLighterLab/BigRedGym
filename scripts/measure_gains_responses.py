@@ -3,7 +3,6 @@
 
 import argparse
 import random
-import sys
 
 import torch
 import matplotlib.pyplot as plt
@@ -13,7 +12,9 @@ from gym.utils.task_registry import task_registry
 
 
 def get_measure_args(argv=None):
-    parser = argparse.ArgumentParser(description="Measure a Go2 policy's response to changing stiffness and damping")
+    parser = argparse.ArgumentParser(
+        description="Measure a Go2 policy's response to changing stiffness and damping"
+    )
     parser.add_argument("--task", type=str, required=True)
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--num_envs", type=int, default=32)
@@ -147,8 +148,12 @@ def play(env, runner):
             break
     # Record the distance traveled and whether the robot is upright
     # Need to offset for initial position (not always 0,0,0)
-    displacement = torch.sum(env.commands[:,:2] * (env.root_states[:,:2] - start_root_states), axis=1)  # num envs x 2 --> root planar position 2-vectors
-    upright = torch.sum(env.gravity_vec * env.projected_gravity, axis=1)  # 1 if upright, 0 if sideways, -1 if flipped
+    displacement = torch.sum(
+        env.commands[:,:2] * (env.root_states[:,:2] - start_root_states), axis=1
+    )  # num envs x 2 --> root planar position 2-vectors
+    upright = torch.sum(
+        env.gravity_vec * env.projected_gravity, axis=1
+    )  # 1 if upright, 0 if sideways, -1 if flipped
     return displacement, upright
 
 
@@ -156,7 +161,9 @@ if __name__ == "__main__":
     print("Setup...")
     script_args = get_measure_args()
 
-    stiffness = torch.linspace(script_args.min_kp, script_args.max_kp, script_args.num_kp)
+    stiffness = torch.linspace(
+        script_args.min_kp, script_args.max_kp, script_args.num_kp
+    )
     damping = torch.linspace(script_args.min_kd, script_args.max_kd, script_args.num_kd)
 
     class args:
@@ -174,7 +181,9 @@ if __name__ == "__main__":
         keyboard = False
 
     print("Beginning sweep...")
-    # Namespace(task='go2trot', device='cpu', num_envs=1, seed=None, experiment_name=None, load_run=None, checkpoint=-1, original_cfg=False, headless=False, backend='mujoco', viewer_ui=False, keyboard=True)
+    # Namespace(task='go2trot', device='cpu', num_envs=1, seed=None,
+    # experiment_name=None, load_run=None, checkpoint=-1, original_cfg=False,
+    # headless=False, backend='mujoco', viewer_ui=False, keyboard=True)
     displacements = torch.zeros((stiffness.size()[0], damping.size()[0]))
     uprights = torch.zeros((stiffness.size()[0], damping.size()[0]))
     with torch.no_grad():
@@ -185,49 +194,93 @@ if __name__ == "__main__":
         orig_damping = env.cfg.control.damping["hip"]
         for p_idx in range(stiffness.size()[0]):
             for d_idx in range(damping.size()[0]):
-                print(f"Percent: {100 * (p_idx * damping.size()[0] + d_idx) / (stiffness.size()[0] * damping.size()[0]) :.1f}% (Testing k={stiffness[p_idx]}, b={damping[d_idx]})")
+                progress = (
+                    100 * (p_idx * damping.size()[0] + d_idx)
+                    / (stiffness.size()[0] * damping.size()[0])
+                )
+                print(
+                    f"Percent: {progress:.1f}% "
+                    f"(Testing k={stiffness[p_idx]}, b={damping[d_idx]})"
+                )
                 env.reset()
                 # Start with forward command
                 env.commands[:] = 0.0
                 env.commands[:, 0] = 1.0
                 # Reset the stiffness and damping
-                env.cfg.control.stiffness = {"hip": stiffness[p_idx], "thigh": stiffness[p_idx], "calf": stiffness[p_idx]}
-                env.cfg.control.damping = {"hip": damping[d_idx], "thigh": damping[d_idx], "calf": damping[d_idx]}
+                env.cfg.control.stiffness = {
+                    "hip": stiffness[p_idx], "thigh": stiffness[p_idx],
+                    "calf": stiffness[p_idx],
+                }
+                env.cfg.control.damping = {
+                    "hip": damping[d_idx], "thigh": damping[d_idx],
+                    "calf": damping[d_idx],
+                }
                 reset_gains(env)
                 displacement, upright = play(env, runner)
                 displacements[p_idx, d_idx] = torch.mean(displacement)
                 uprights[p_idx, d_idx] = torch.mean(upright)
 
     # Display the arrays as an image
-    plt.imshow(torch.flip(displacements, [0]), cmap='viridis', interpolation='nearest', aspect='auto', extent =[torch.min(damping).item(), torch.max(damping).item(), torch.min(stiffness).item(), torch.max(stiffness).item()])
+    plt.imshow(
+        torch.flip(displacements, [0]), cmap='viridis', interpolation='nearest',
+        aspect='auto', extent=[
+            torch.min(damping).item(), torch.max(damping).item(),
+            torch.min(stiffness).item(), torch.max(stiffness).item(),
+        ],
+    )
     cbar = plt.colorbar()
-    cbar.set_label("Bigger positive = follows commands better", rotation=270, labelpad=15)
-    plt.plot(orig_damping, orig_stiffness, 'o', markerfacecolor='none', markeredgecolor='red', label="Trained")
+    cbar.set_label(
+        "Bigger positive = follows commands better", rotation=270, labelpad=15
+    )
+    plt.plot(
+        orig_damping, orig_stiffness, 'o', markerfacecolor='none',
+        markeredgecolor='red', label="Trained",
+    )
     plt.xlabel("Damping (derivative gain)")
     plt.ylabel("Stiffness (proportional gain)")
-    plt.title(f"Displacement products\nEnvs: {script_args.num_envs}; Sim / Control Freq Ratio: {env.cfg.control.desired_sim_frequency / env.cfg.control.ctrl_frequency}")
+    plt.title(
+        f"Displacement products\nEnvs: {script_args.num_envs}; "
+        "Sim / Control Freq Ratio: "
+        f"{env.cfg.control.desired_sim_frequency / env.cfg.control.ctrl_frequency}"
+    )
     plt.legend()
     # plt.show()
-    plt.savefig(f"displacement.png")
+    plt.savefig("displacement.png")
 
     plt.clf()
-    plt.imshow(torch.flip(uprights, [0]), cmap='magma', interpolation='nearest', aspect='auto', extent =[torch.min(damping).item(), torch.max(damping).item(), torch.min(stiffness).item(), torch.max(stiffness).item()])
+    plt.imshow(
+        torch.flip(uprights, [0]), cmap='magma', interpolation='nearest',
+        aspect='auto', extent=[
+            torch.min(damping).item(), torch.max(damping).item(),
+            torch.min(stiffness).item(), torch.max(stiffness).item(),
+        ],
+    )
     cbar = plt.colorbar()
-    cbar.set_label("1 = upright, 0 = sideways, -1 = upside-down", rotation=270, labelpad=15)
-    plt.plot(orig_damping, orig_stiffness, 'o', markerfacecolor='none', markeredgecolor='red', label="Trained")
+    cbar.set_label(
+        "1 = upright, 0 = sideways, -1 = upside-down", rotation=270, labelpad=15
+    )
+    plt.plot(
+        orig_damping, orig_stiffness, 'o', markerfacecolor='none',
+        markeredgecolor='red', label="Trained",
+    )
     plt.xlabel("Damping (derivative gain)")
     plt.ylabel("Stiffness (proportional gain)")
-    plt.title(f"Upright products\nEnvs: {script_args.num_envs}; Sim / Control Freq Ratio: {env.cfg.control.desired_sim_frequency / env.cfg.control.ctrl_frequency}")
+    plt.title(
+        f"Upright products\nEnvs: {script_args.num_envs}; "
+        "Sim / Control Freq Ratio: "
+        f"{env.cfg.control.desired_sim_frequency / env.cfg.control.ctrl_frequency}"
+    )
     plt.legend()
     # plt.show()
-    plt.savefig(f"upright.png")
+    plt.savefig("upright.png")
 
     # On cpu with stiffness 0:5:50, damping 0:0.1:1, desired frequency 150:
     # 5 second episodes, 1 env: 16.3 seconds per 1%
     # 5 second episodes, 2 envs: 23.5 seconds per 1%
     # 5 second episodes, 4 envs: 30 seconds per 1%
     # 5 second episodes, 8 envs: 54 seconds per 1%
-    # --> Time is roughly linear with the number of envs, seconds per % = 5.254 envs + 11.24783
+    # Time is roughly linear with the number of envs:
+    # seconds per % = 5.254 envs + 11.24783
     # 1 second episodes, 4 env: 6.4 seconds per 1%
     # 1 second episodes, 8 env: 11 seconds per 1%
 

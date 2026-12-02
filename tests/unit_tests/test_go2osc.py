@@ -7,6 +7,7 @@ import torch
 
 from gym.envs.go2.go2_config import Go2Cfg, Go2RunnerCfg
 from gym.envs.go2.go2osc import Go2Osc
+from gym.envs.go2.go2osc_config import Go2OscCfg
 from gym.utils.task_registry import select_backend, task_registry
 
 
@@ -38,22 +39,8 @@ class OscillatorTestCfg(Go2Cfg):
         class episode(Go2Cfg.domain_randomization.episode):
             scale_ranges = {}
 
-    class osc:
-        omega = 3.0
-        coupling = 1.0
-        offset = 1.0
-        stop_threshold = 0.5
+    class osc(Go2OscCfg.osc):
         omega_stop = 1
-        omega_step = 2.0
-        omega_slope = 1.0
-        omega_max = 4.0
-        omega_var = 0.0
-        coupling_stop = 4.0
-        coupling_step = 1.0
-        coupling_slope = 0.0
-        coupling_max = 1.0
-        coupling_var = 0.0
-        process_noise_std = 0.0
 
 
 @pytest.fixture
@@ -126,26 +113,19 @@ def test_integer_nominal_frequency_preserves_fractional_command_parameters(env):
     torch.testing.assert_close(env.osc_omega, torch.full((env.num_envs, 1), 2.75))
 
 
-def test_parameter_noise_uses_reference_scale_and_nonnegative_clamps(env, monkeypatch):
-    env.cfg.osc.omega_var = 0.25
-    env.cfg.osc.coupling_var = 0.25
+def test_command_parameters_are_deterministic(env):
     env.commands[:, 0] = torch.tensor([0.0, 1.0, 3.0, 0.0])
-    draws = iter(
-        (
-            torch.tensor([[-10.0], [1.0], [4.0], [-1.0]]),
-            torch.tensor([[-20.0], [-8.0], [1.0], [4.0]]),
-        )
-    )
-    monkeypatch.setattr(torch, "randn_like", lambda value: next(draws).to(value))
+    random_state = torch.get_rng_state().clone()
 
     env._update_oscillator_parameters()
 
     torch.testing.assert_close(
-        env.osc_omega[:, 0], torch.tensor([0.1, 2.75, 5.0, 0.75])
+        env.osc_omega[:, 0], torch.tensor([1.0, 2.5, 4.0, 1.0])
     )
     torch.testing.assert_close(
-        env.osc_coupling[:, 0], torch.tensor([0.0, 0.0, 1.25, 5.0])
+        env.osc_coupling[:, 0], torch.tensor([4.0, 1.0, 1.0, 4.0])
     )
+    assert torch.equal(torch.get_rng_state(), random_state)
 
 
 def test_grf_uses_vector_norm_clipping_and_live_per_environment_mass(env):
@@ -243,20 +223,19 @@ def test_local_force_feedback_changes_each_phase_velocity_and_can_reverse(env):
     )
 
 
-def test_process_noise_converts_cycles_per_second_to_radians(env, monkeypatch):
-    env.cfg.osc.process_noise_std = 0.25
+def test_phase_integration_is_deterministic(env):
     env.oscillators.zero_()
     env.osc_omega.fill_(1.0)
     env.osc_coupling.zero_()
     _set_foot_load(env, 0.0)
-    draws = torch.tensor([[1.0, -2.0, 0.0, 4.0]]).expand_as(env.oscillators)
-    monkeypatch.setattr(torch, "randn_like", lambda value: draws.to(value))
+    random_state = torch.get_rng_state().clone()
 
     env._step_oscillators(0.002)
 
-    velocity = torch.tensor([[1.25, 0.5, 1.0, 2.0]]) * (2 * math.pi)
-    torch.testing.assert_close(env.oscillators_vel, velocity.expand_as(draws))
-    torch.testing.assert_close(env.oscillators, (velocity * 0.002).expand_as(draws))
+    velocity = torch.full_like(env.oscillators, 2 * math.pi)
+    torch.testing.assert_close(env.oscillators_vel, velocity)
+    torch.testing.assert_close(env.oscillators, velocity * 0.002)
+    assert torch.equal(torch.get_rng_state(), random_state)
 
 
 def test_physics_hook_advances_five_times_per_control_step(env, monkeypatch):
