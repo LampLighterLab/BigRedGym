@@ -10,8 +10,13 @@ Team: James Thomforde (jht224), Max Kinder (dmk299), Abha Bhole (ab2792).
 
 Notes for course staff
 ----------------------
-- Task: go2boxstep. Please use the log folder we send with this branch
-  (model checkpoint and its files/gym/envs snapshot) rather than retraining.
+- Task: go2boxstep. Please use the policy bundle we send with this branch
+  (logs/policies/boxstep_Dec02_20-20-19, exported from run Dec02_20-20-19_ at
+  commit 83bf6fe) or that run's log folder, rather than retraining.
+- **Gait.** Forward and back beats step diagonal pairs (FL+RR, then FR+RL,
+  trot); sideways beats step side pairs (both left legs, then both right,
+  pace). On forward/back beats the body moves its 20 cm over 0.8 of the beat;
+  sideways over the two swings.
 - Beat clock: starts when the controller enters CUSTOM_CTRL (press "c" / A on
   beat 1 of the music) and runs at TEMPO_BPM. Before that it holds beat 1, so
   the reference is the standing pose.
@@ -25,6 +30,10 @@ Notes for course staff
 - **Gain-compensated targets.** At kp 30 the stance legs sag and the swing
   foot barely lifts, so the commanded targets double the swing lift and extend
   the stance legs up to 6 cm while the other pair swings (as in training).
+  The swing foot's horizontal target also reaches its landing spot at 45 % of
+  the swing instead of at touchdown (phase lead for the same lag). The leg IK
+  clamps the knee straight where a commanded target is out of reach (about
+  6 % of a box, mostly stance legs during the push).
 - **PD gains and command path match the DeployConfig defaults.** This branch
   trains at kp = 30, kd = 2 (randomized x0.85-1.15 and x0.75-1.25) with a
   500 Hz physics step, reproduces the 0.095 s EMA on the corrections exactly,
