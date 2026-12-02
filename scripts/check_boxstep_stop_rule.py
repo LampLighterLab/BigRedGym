@@ -204,6 +204,7 @@ def score(env, log):
             f" (<0.2 {100 * float(still):.0f}%)"
         )
     print_hold_pose(env, log)
+    print_swing_reach(env, log)
     print_beat_motion(env, log)
     print("signed swing-lift error (peak - target) [cm]:")
     for beat, name in BEAT_NAMES.items():
@@ -244,6 +245,59 @@ def print_hold_pose(env, log):
         + " | spread box-to-box cm "
         + " ".join(f"{100 * float(s):.1f}" for s in spread)
     )
+
+
+# AI-assisted: swing reach check (2026-12-01: forward steps stalled because the
+# swing feet landed 10-16 cm short of the reference).
+def print_swing_reach(env, log):
+    """Where the swing feet are, along the step, at the end of each swing.
+
+    Hip-frame foot offset from neutral, projected on the beat's direction,
+    for the lead pair at s = sigma and the follow pair at s = 2 sigma, next to
+    the reference offset d * (1 - p(s)) there. Mean over robots and boxes [cm].
+    """
+    sigma = env.cfg.boxstep.swing_fraction
+    neutral = reference.compute_neutral_foot_positions(
+        env.cfg.boxstep.standing_height_m
+    )
+    step_size = env.step_size.cpu().squeeze(1)
+    print("swing reach along the step at touchdown, cm [lead | follow] (reference):")
+    for beat, name in BEAT_NAMES.items():
+        pair_index = reference.compute_leg_pair_index(torch.tensor([beat]))[0]
+        lead_pair = 0 if bool(reference.BEAT_LEADS_WITH_LEFT[beat]) else 1
+        direction = reference.BEAT_DIRECTIONS[beat]
+        cells = []
+        for end_fraction, pair in ((sigma, lead_pair), (2.0 * sigma, 1 - lead_pair)):
+            feet = [f for f in range(4) if int(pair_index[f]) == pair]
+            reach, target = [], []
+            for robot in range(env.num_envs):
+                at_end = (
+                    (log["k"][:, robot] == beat)
+                    & log["alive"][:, robot]
+                    & (log["s"][:, robot] < end_fraction)
+                )
+                steps = torch.nonzero(at_end).flatten()
+                if len(steps) == 0:
+                    continue
+                last = steps[
+                    torch.cat([steps[1:] - steps[:-1] > 1, torch.tensor([True])])
+                ]
+                progress = reference.compute_body_progress(
+                    torch.tensor([beat]),
+                    torch.tensor([end_fraction], dtype=torch.float64),
+                    sigma,
+                )
+                for t in last.tolist():
+                    for f in feet:
+                        offset = log["foot_hip"][t, robot, f, :2] - neutral[f, :2]
+                        reach.append(float(offset @ direction))
+                        target.append(float(step_size[robot]) * (1 - float(progress)))
+            if reach:
+                cells.append(
+                    f"{100 * sum(reach) / len(reach):+5.1f}"
+                    f" ({100 * sum(target) / len(target):+5.1f})"
+                )
+        print(f"  {name:5s} " + " | ".join(cells))
 
 
 def print_beat_motion(env, log):

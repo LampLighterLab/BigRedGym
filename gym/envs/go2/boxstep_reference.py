@@ -294,6 +294,8 @@ def compute_command_foot_positions(
     command_lift_gain=1.0,
     stance_push_m=0.0,
     command_step_gain=1.0,
+    step_size_m=None,
+    swing_reach_fraction=1.0,
 ):
     """Return the foot targets sent to the PD loop (N, 4, 3), hip frames.
 
@@ -308,6 +310,12 @@ def compute_command_foot_positions(
     the stance feet are commanded further behind the body and the swing foot
     further ahead (run 12: at kp 30 the body covered 2 cm of the 10 cm the
     reference moves it during the lead swing).
+
+    swing_reach_fraction < 1 (needs step_size_m, (N,)) moves a swinging
+    foot's horizontal command ahead in phase: it reaches its landing spot at
+    u = swing_reach_fraction instead of u = 1 and holds it, so the leg that
+    lags at kp 30 lands closer to the spot. Planted feet and the landing spot
+    itself are unchanged, so nothing jumps at touchdown.
     """
     pair_progress = compute_swing_progress(beat_index, beat_fraction, swing_fraction)
     pair_index = compute_leg_pair_index(beat_index)
@@ -324,6 +332,17 @@ def compute_command_foot_positions(
     ).to(reference_foot_positions.dtype)
     horizontal_offset = reference_foot_positions[..., :2] - neutral[:, :2]
     command[..., :2] += (command_step_gain - 1.0) * horizontal_offset
+    # AI-assisted: swing phase lead (2026-12-01). Dec02_02-19-51_ landed its
+    # swing feet at about half the reference distance or less on every beat.
+    if swing_reach_fraction < 1.0:
+        ground = 0.5 * (1.0 - torch.cos(math.pi * foot_progress))
+        lead_progress = torch.clamp(foot_progress / swing_reach_fraction, max=1.0)
+        lead_ground = 0.5 * (1.0 - torch.cos(math.pi * lead_progress))
+        direction = BEAT_DIRECTIONS.to(beat_index.device)[beat_index]
+        extra = step_size_m.reshape(-1, 1) * (lead_ground - ground)
+        command[..., :2] += extra.unsqueeze(2) * direction.unsqueeze(1).to(
+            command.dtype
+        )
     return command
 
 
@@ -338,12 +357,14 @@ def compute_reference_joint_angles(
     command_lift_gain=1.0,
     stance_push_m=0.0,
     command_step_gain=1.0,
+    swing_reach_fraction=1.0,
 ):
     """Return the absolute commanded joint angles (N, 12) for the whole robot.
 
     time_s, beat_period_s and step_size_m are (N,) tensors; swing_fraction,
     standing_height_m and swing_clearance_m are floats. command_lift_gain,
-    stance_push_m and command_step_gain: see compute_command_foot_positions.
+    stance_push_m, command_step_gain and swing_reach_fraction: see
+    compute_command_foot_positions.
     """
     foot_targets = compute_reference_foot_positions(
         time_s,
@@ -364,5 +385,7 @@ def compute_reference_joint_angles(
         command_lift_gain,
         stance_push_m,
         command_step_gain,
+        step_size_m,
+        swing_reach_fraction,
     )
     return solve_leg_joint_angles(command)

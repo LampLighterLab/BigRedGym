@@ -56,6 +56,9 @@ STANCE_PUSH_M = 0.06
 # Horizontal offsets from neutral x COMMAND_STEP_GAIN (stance feet further
 # behind, swing foot further ahead), so kp 30 pushes the body along.
 COMMAND_STEP_GAIN = 1.0  # 1.3 hopped (Dec01_22-18-19_)
+# A swinging foot's horizontal command reaches its landing spot at this
+# fraction of the swing (phase lead for the kp 30 lag), then holds it.
+SWING_REACH_FRACTION = 0.6
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
@@ -141,10 +144,11 @@ def compute_foot_offsets(beat_index, beat_fraction):
         leads = leg_in_pair_0 == BEAT_LEADS_WITH_LEFT[beat_index]
         swing_progress = lead_progress if leads else follow_progress
         other_progress = follow_progress if leads else lead_progress
+        reach_progress = min(swing_progress / SWING_REACH_FRACTION, 1.0)
         relative = (
             COMMAND_STEP_GAIN
             * STEP_SIZE_M
-            * (smooth_step(swing_progress) - body_progress)
+            * (smooth_step(reach_progress) - body_progress)
         )
         lift = clearance * math.sin(math.pi * swing_progress)
         # Commanded (gain-compensated) height, as in

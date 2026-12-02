@@ -42,6 +42,7 @@ def test_settings_match_training_config(deploy):
     assert deploy.COMMAND_LIFT_GAIN == pytest.approx(settings.command_lift_gain)
     assert deploy.STANCE_PUSH_M == pytest.approx(settings.stance_push_m)
     assert deploy.COMMAND_STEP_GAIN == pytest.approx(settings.command_step_gain)
+    assert deploy.SWING_REACH_FRACTION == pytest.approx(settings.swing_reach_fraction)
     assert deploy.BEAT_IS_FORWARD_BACK == reference.BEAT_IS_FORWARD_BACK.tolist()
     assert deploy.BEAT_IS_TROT == reference.BEAT_IS_TROT.tolist()
     assert deploy.BODY_WINDOW_FRACTION == pytest.approx(reference.BODY_WINDOW_FRACTION)
@@ -76,6 +77,7 @@ def test_reference_angles_match_training_reference(deploy):
         deploy.COMMAND_LIFT_GAIN,
         deploy.STANCE_PUSH_M,
         deploy.COMMAND_STEP_GAIN,
+        deploy.SWING_REACH_FRACTION,
     )
     deployed = torch.stack(
         [deploy.compute_reference_angles(t) for t in times.tolist()]

@@ -57,6 +57,11 @@ class Go2BoxStepCfg(Go2Cfg):
         # 1.3 (Dec01_22-18-19_) hopped: all feet off 7.4 %, back steps 50 %.
         # Off again (1.0); the policy places the feet instead (correction_size).
         command_step_gain = 1.0
+        # AI-assisted: swing feet are commanded to reach their landing spot at
+        # this fraction of the swing (phase lead), not at touchdown. At kp 30
+        # Dec02_02-19-51_ landed them at about half the reference distance or
+        # less on every beat (2026-12-01). 1.0 is off.
+        swing_reach_fraction = 0.6
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).
