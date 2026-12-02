@@ -67,7 +67,8 @@ class HandstandPendulum:
             inertia=reward.handstand_inertia,
             pivot_x=reward.handstand_pivot_x,
             base_position=tuple(init.pos),
-            base_pitch=0.5 * math.pi,
+            # The trunk pitch of the nominal posture (pi/2 is vertical).
+            base_pitch=getattr(reward, "handstand_pitch", 0.5 * math.pi),
             lean_cap=cfg.termination.max_attitude_error,
         )
 

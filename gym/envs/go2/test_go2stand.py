@@ -186,12 +186,23 @@ def _gravity_at_lean(radians, axis=2):
     """projected_gravity for a trunk leaned ``radians`` from the handstand.
 
     axis 2 is a pitch about the contact line (over the toes), axis 1 a roll
-    along it. At zero this is the target (1, 0, 0), and the chord from the
-    target is 2 sin(radians / 2) either way.
+    along it. At zero this is the configured target -- (1, 0, 0) only for an
+    exactly vertical trunk -- and the chord from the target is
+    2 sin(radians / 2) either way.
     """
-    vector = [math.cos(radians), 0.0, 0.0]
-    vector[axis] = math.sin(radians)
-    return tuple(vector)
+    target = torch.tensor(
+        Go2StandCfg.reward_settings.target_projected_gravity, dtype=torch.float64
+    )
+    target = target / target.norm()
+    if axis == 2:  # pitch: rotate about body y, which is normal to the target
+        normal = torch.tensor([0.0, 1.0, 0.0], dtype=torch.float64)
+    else:  # roll: the direction normal to both the target and body y
+        normal = torch.linalg.cross(
+            target, torch.tensor([0.0, 1.0, 0.0], dtype=torch.float64)
+        )
+    perpendicular = torch.linalg.cross(normal, target)
+    vector = math.cos(radians) * target + math.sin(radians) * perpendicular
+    return tuple(vector.tolist())
 
 
 def _reward_task(
@@ -411,7 +422,8 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
         momentum=(100.0, 0.0, 100.0),
         drift=100.0,
         com_vel=(100.0, 0.0, 0.0),
-        gravity=(-1.0, 0.0, 0.0),  # fully inverted: the largest chord there is
+        # Fully inverted: the largest chord there is.
+        gravity=tuple(-g for g in Go2StandCfg.reward_settings.target_projected_gravity),
     )
     # TWO shaping functions, so two floors. Most terms take the linear tail
     # and bottom at its e = 3 clamp; the two that can PARK past that clamp
@@ -444,10 +456,12 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
     assert far._reward_balance_attitude().item() == pytest.approx(
         attitude_floor, abs=1e-6
     )
-    assert log_floor < attitude_floor < linear_floor, (
-        "attitude should bottom between the two tails: it reaches past the "
-        "clamp but the chord bound stops it short of the guard"
-    )
+    # The chord bound stops it short of the logarithmic guard, and short of
+    # the 0.635 that balance_alive is budgeted against. (At the old 5 degree
+    # tolerance it also bottomed below the linear floor; at 10 degrees it
+    # bottoms at -0.505, above it.)
+    assert log_floor < attitude_floor, "the chord bound must stop it short of the guard"
+    assert attitude_floor >= -0.635, "balance_alive is budgeted for at most -0.635"
 
     # The alive bonus must outweigh every floor at once, or the per-step
     # total goes negative and terminating becomes the cheaper option.
@@ -655,7 +669,7 @@ def test_attitude_is_blind_to_rotation_about_the_gravity_axis():
     """Spinning about the trunk's own long axis leaves projected gravity at
     the target, so this term must read exactly 1.0 -- yaw is balance_yaw's
     job and the two must not double-charge the same mode."""
-    spun = _reward_task(gravity=(1.0, 0.0, 0.0))
+    spun = _reward_task(gravity=_gravity_at_lean(0.0))
     assert spun._reward_balance_attitude().item() == pytest.approx(1.0)
 
 
@@ -690,8 +704,10 @@ def test_attitude_tolerance_bites_at_the_lean_the_policy_actually_held():
 
     The policy trained without this term held a median 15.1 degrees of lean
     and was within 5 degrees of vertical 0.8% of the time. The tolerance is
-    sized so that a tight hold is near ceiling, the measured lean is clearly
-    negative, and the band between them carries real gradient.
+    sized on the strict handstand gate, which allows 10 degrees: a hold within
+    a couple of degrees is near ceiling, the gate's edge is negative, the
+    measured lean is clearly bad, and the band between carries real gradient.
+    (At the previous 5 degree tolerance 2 degrees scored only 0.46.)
     """
     score = lambda d: (  # noqa: E731
         _reward_task(gravity=_gravity_at_lean(math.radians(d)))
@@ -699,9 +715,12 @@ def test_attitude_tolerance_bites_at_the_lean_the_policy_actually_held():
         .item()
     )
 
-    assert score(1.0) > 0.75, "a tight handstand must sit near ceiling"
-    assert 0.3 < score(2.0) < 0.6, "the near field must carry the precision"
-    assert score(15.1) < -0.2, "the measured lean must be clearly bad"
+    assert score(1.0) > 0.9, "a tight handstand must sit near ceiling"
+    assert 0.7 < score(2.0) < 0.9, "a 2 degree hold is good, not perfect"
+    assert 0.15 < score(5.0) < 0.4, "the near field must carry the precision"
+    assert score(10.0) < 0.0, "the strict gate's edge must already cost"
+    assert score(15.1) < -0.15, "the measured lean must be clearly bad"
+    assert score(1.0) - score(15.1) > 1.1, "upright must be worth climbing to"
     # Monotone all the way out to the attitude termination at 34.9 deg. This
     # is why attitude keeps the logarithmic tail: a clamp at e = 3 goes flat
     # at 15 deg, which is exactly where the leaning policy parked.

@@ -12,6 +12,7 @@ import torch
 from gym.envs.go2.go2stand import Go2Stand
 from gym.envs.go2.go2stand_config import Go2StandCfg
 from gym.envs.go2.go2stand_curriculum import GRAVITY, HandstandPendulum
+from gym.envs.go2.test_go2stand import _gravity_at_lean
 
 # The real schedule, not a stand-in, so every parametrized test below runs on
 # the stages training will actually see.
@@ -315,7 +316,7 @@ def test_root_state_is_a_rigid_rotation_about_the_contact_line(pendulum):
     torch.testing.assert_close(state[:, 3], torch.zeros_like(theta), atol=1e-7, rtol=0)
     torch.testing.assert_close(state[:, 5], torch.zeros_like(theta), atol=1e-7, rtol=0)
     pitch = 2.0 * torch.atan2(state[:, 4], state[:, 6])
-    torch.testing.assert_close(pitch, 0.5 * math.pi + theta, atol=1e-5, rtol=0)
+    torch.testing.assert_close(pitch, pendulum.base_pitch + theta, atol=1e-5, rtol=0)
 
 
 def test_positive_lean_carries_the_body_over_the_toes(pendulum):
@@ -697,7 +698,7 @@ def test_the_hold_accumulator_only_scores_the_tail():
         angle = lean if step < task._hold_start_step else 0.0
         task.episode_length_buf.fill_(step)
         task.projected_gravity[:] = torch.tensor(
-            [[math.cos(angle), 0.0, math.sin(angle)]]
+            [_gravity_at_lean(angle)], dtype=torch.float
         ).repeat(task.num_envs, 1)
         task._accumulate_hold_quality()
 
@@ -721,7 +722,7 @@ def test_the_hold_criterion_fails_a_late_drift():
         angle = 0.0 if step <= 3 * HORIZON // 4 else drift
         task.episode_length_buf.fill_(step)
         task.projected_gravity[:] = torch.tensor(
-            [[math.cos(angle), 0.0, math.sin(angle)]]
+            [_gravity_at_lean(angle)], dtype=torch.float
         ).repeat(task.num_envs, 1)
         task._accumulate_hold_quality()
 

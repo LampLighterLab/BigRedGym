@@ -1,20 +1,26 @@
+import math
+
 from gym.envs.go2.go2_config import Go2Cfg, Go2RunnerCfg
 
 # Nose-down handstand: the front feet support the robot and the trunk stands
-# vertical, so gravity expressed in the body frame points along +x.
+# (nearly) vertical, so gravity expressed in the body frame points along +x.
 #
-# The posture below is solved, not guessed: legs as straight as the joints
-# allow, with the whole-body centre of mass over the front-foot contact line.
-# Measured from the URDF, the result is a column 1.163 m tall -- front feet on
-# the ground, rear feet at 1.185 m, and all four feet within 2.3 mm of each
-# other in x. Residual CoM offset 0.13 mm (0.02 Nm), against 29.4 Nm for a
-# naive bent-leg posture.
+# The posture is the one the released 67/100 handstand controller actually
+# holds (capture_ppo_latest.pt on cm2233/handstand-deploy): its joint angles
+# averaged over 23 successful seeds from t = 4 s, mirrored left/right. Front
+# knees bent (calf -1.13 rad), front feet splayed outward (hips +/-0.11 rad,
+# feet 0.282 m apart), rear legs folded (thigh 0.83, calf -1.44). The trunk
+# pitch and base height are then SOLVED so that the front foot spheres touch
+# the floor and the true centre of mass is over the front-foot contact line:
+# 0.57 degrees past vertical, base 0.576 m. That solver, run on the previous
+# straight-leg posture, reproduces its measured constants to 1-2 mm.
 #
-# The knee can never straighten: the calf range is [-2.723, -0.838], so it
-# carries at least 48 degrees of bend no matter what, and -0.85 is the
-# straightest usable value, 0.012 rad off the limit. The thigh is also offset
-# 0.0955 m laterally from the hip, so a leg axis exactly parallel to the trunk
-# is impossible -- the rear pair sits 13.8 degrees off, its minimum.
+# Why not the straight-leg column used before: it put the calves 0.012 rad
+# from their joint stop, so they could only bend, never extend -- one-sided
+# authority on the joints that carry the robot -- and it put the centre of
+# mass as high as it can go. The bent posture is held at the strict
+# handstand gate by the released controller, and a real Go2 handstand looks
+# like it: knees bent, rear legs folded.
 #
 # The equilibrium is balance-on-a-line, not a stable basin: the support polygon
 # is the segment between the two front feet, so the pose is an inverted
@@ -22,22 +28,25 @@ from gym.envs.go2.go2_config import Go2Cfg, Go2RunnerCfg
 # posture produces zero torque and the robot falls in under a second, at any
 # stiffness (tested 30 to 250; above 60 the calf saturates its 45.4 Nm limit
 # and higher gains are worse).
-HANDSTAND_HEIGHT = 0.6035
-TARGET_PROJECTED_GRAVITY = [1.0, 0.0, 0.0]
+HANDSTAND_HEIGHT = 0.5760
+# Trunk pitch about y: pi/2 is a vertical trunk; the solved posture leans
+# 0.57 degrees past it, nose slightly behind the feet.
+HANDSTAND_PITCH = 1.58078
+# Gravity in the body frame at that pitch: (1, 0, 0) for a vertical trunk.
+TARGET_PROJECTED_GRAVITY = [math.sin(HANDSTAND_PITCH), 0.0, -math.cos(HANDSTAND_PITCH)]
 
 # Height of the whole-body centre of mass above the front-foot contact point:
 # the pendulum length the reduced-order reward is built on.
 #
-# MEASURED with scripts/check_stand_init.py -- 0.5806 m at the nominal pose,
-# 0.5793 +/- 0.001 over the reset distribution. Re-measure rather than re-derive
-# if the posture or the URDF changes; a hand computation from link inertials
-# lands 18 mm low, because the rotor and calf-shell bodies carry 1.07 kg that
-# sits high in the raised rear legs.
+# MEASURED at the solved posture (origin proxy over the front-foot origins);
+# re-check with scripts/check_stand_init.py. Re-measure rather than re-derive
+# if the posture or the URDF changes. The straight-leg posture read 0.5806.
 #
 # This is the *origin-proxy* centre of mass (see Go2Stand's docstring), which
-# reads 8.9 mm above the true one. It belongs with the rewards that use the
-# same proxy and must not be reused elsewhere.
-HANDSTAND_COM_HEIGHT = 0.5806
+# reads 12 mm above the true one here (true: 0.561 m above the contact
+# plane, proxy 0.573). It belongs with the rewards that use the same proxy and must not be
+# reused elsewhere.
+HANDSTAND_COM_HEIGHT = 0.5495
 
 # Reduced-order pendulum constants, for the curriculum (go2stand_curriculum.py).
 #
@@ -45,7 +54,7 @@ HANDSTAND_COM_HEIGHT = 0.5806
 # swapped. The reward measures the centre of mass above the foot body ORIGIN,
 # because that is where the support anchor sits. The pendulum pivots on the
 # contact PLANE, one foot radius lower, so it is 22 mm longer. Using 0.5806
-# here understates the goal energy by 3.5 J.
+# here understates the goal energy.
 #
 # HANDSTAND_INERTIA is measured kinematically, not fitted from a fall: impose a
 # unit rigid rotation about the contact line with the joints locked and read
@@ -56,13 +65,15 @@ HANDSTAND_COM_HEIGHT = 0.5806
 # radial. Curriculum states ARE rigid rotations, so this is the right number
 # for them.
 #
-# Note m*r^2 = 5.91 against I = 6.48: the point-mass form is 9% low, the rear
-# legs being 4.7 kg out at 0.93 m.
+# All four measured at the solved posture (straight-leg values in brackets):
+# folding the rear legs brings their mass in, so the inertia about the
+# contact line drops (6.48) and the pendulum shortens (0.6026).
 HANDSTAND_MASS = 16.2764
-HANDSTAND_PENDULUM_LENGTH = 0.60262
-HANDSTAND_INERTIA = 6.4796
-# Front-foot contact point, 2.3 mm behind the base origin in the solved pose.
-HANDSTAND_PIVOT_X = -0.00228
+HANDSTAND_PENDULUM_LENGTH = 0.57256
+HANDSTAND_INERTIA = 5.7767
+# Front-foot contact point, 17.8 mm behind the base origin in the solved pose
+# (2.3 mm before).
+HANDSTAND_PIVOT_X = -0.01780
 
 # Curriculum schedule, generated rather than listed -- see
 # HandstandPendulum.schedule. Starts where the policy already is: the old reset
@@ -77,16 +88,19 @@ CURRICULUM_START_ENERGY = 0.05
 CURRICULUM_RATIO = 1.5
 CURRICULUM_MAX_LEAN_STEP = 0.0436  # 2.5 degrees
 
-# Front legs reach "down" and rear legs "up" along the trunk axis. The calf is
-# at its straightest for both pairs; the thigh angles put the front feet under
-# the CoM and the rear legs as close to the trunk axis as they can get.
-FRONT_THIGH = -1.140
-FRONT_CALF = -0.85
-REAR_THIGH = 1.996
-REAR_CALF = -0.85
+# The held posture (joint angles the robot actually sits at, PD sag included)
+# and the PD targets that hold it at kp 60 / kd 3 (control.stiffness): action
+# 0 commands the targets, and resets place the joints at the posture, so a
+# reset starts at the PD equilibrium instead of sagging into it. The front
+# calves sag 0.14 rad under the robot's weight. Left hips are negative and
+# right positive at the front (feet splayed out), the reverse at the rear.
+FRONT_HIP, FRONT_THIGH, FRONT_CALF = 0.1094, -1.0050, -1.1306
+REAR_HIP, REAR_THIGH, REAR_CALF = 0.0275, 0.8320, -1.4402
+FRONT_HIP_TARGET, FRONT_THIGH_TARGET, FRONT_CALF_TARGET = 0.1084, -1.0070, -0.9869
+REAR_HIP_TARGET, REAR_THIGH_TARGET, REAR_CALF_TARGET = 0.0273, 0.8458, -1.4358
 
-# The calf sits 0.012 rad off its limit, so reset jitter has to be one-sided:
-# sampling in the +ve direction would push it past the joint stop.
+# Reset jitter. Symmetric now: the calves sit 0.29 rad (front) and 0.60 rad
+# (rear) inside their stop at -0.838, so there is room both ways.
 CALF_JITTER = 0.03
 
 # Foot collision sphere, from the URDF: <sphere radius="0.022"/> at
@@ -118,15 +132,18 @@ class Go2StandCfg(Go2Cfg):
         # Policy targets are offsets from this posture, so action = 0 holds the
         # handstand.
         default_joint_angles = {
-            "hip_joint": 0.0,
-            "FL_thigh_joint": FRONT_THIGH,
-            "FR_thigh_joint": FRONT_THIGH,
-            "FL_calf_joint": FRONT_CALF,
-            "FR_calf_joint": FRONT_CALF,
-            "RL_thigh_joint": REAR_THIGH,
-            "RR_thigh_joint": REAR_THIGH,
-            "RL_calf_joint": REAR_CALF,
-            "RR_calf_joint": REAR_CALF,
+            "FL_hip_joint": -FRONT_HIP_TARGET,
+            "FR_hip_joint": FRONT_HIP_TARGET,
+            "RL_hip_joint": REAR_HIP_TARGET,
+            "RR_hip_joint": -REAR_HIP_TARGET,
+            "FL_thigh_joint": FRONT_THIGH_TARGET,
+            "FR_thigh_joint": FRONT_THIGH_TARGET,
+            "FL_calf_joint": FRONT_CALF_TARGET,
+            "FR_calf_joint": FRONT_CALF_TARGET,
+            "RL_thigh_joint": REAR_THIGH_TARGET,
+            "RR_thigh_joint": REAR_THIGH_TARGET,
+            "RL_calf_joint": REAR_CALF_TARGET,
+            "RR_calf_joint": REAR_CALF_TARGET,
         }
 
         # A/B: "reset_to_range" spawns from the fixed box below, the same
@@ -150,12 +167,12 @@ class Go2StandCfg(Go2Cfg):
         # -- so this line is the whole switch.
         reset_mode = "reset_to_curriculum"
         pos = [0.0, 0.0, HANDSTAND_HEIGHT]
-        # x,y,z,w. Pitch +90 deg about y -- the handstand attitude, which gives
-        # projected_gravity = (1, 0, 0). Needed because play.py overrides
+        # x,y,z,w. Pitch HANDSTAND_PITCH about y -- the handstand attitude,
+        # which gives projected_gravity = TARGET_PROJECTED_GRAVITY. Needed because play.py overrides
         # reset_mode to "reset_to_basic", and that path reads pos/rot rather
         # than the ranges below; the inherited rot is level, so without this a
         # trained policy would be evaluated from a flat drop.
-        rot = [0.0, 0.7071068, 0.0, 0.7071068]
+        rot = [0.0, math.sin(0.5 * HANDSTAND_PITCH), 0.0, math.cos(0.5 * HANDSTAND_PITCH)]
 
         # SUPERSEDED for the root by reset_to_curriculum, which samples the
         # lean and lean rate together from an energy manifold -- a correlated
@@ -177,7 +194,7 @@ class Go2StandCfg(Go2Cfg):
             # sampling above it would spawn the robot with its feet in the air.
             [HANDSTAND_HEIGHT - 0.010, HANDSTAND_HEIGHT],  # z
             [0.0, 0.0],  # roll
-            [1.55, 1.59],  # pitch [rad] -- pi/2 = 1.5708 is the vertical trunk
+            [HANDSTAND_PITCH - 0.02, HANDSTAND_PITCH + 0.02],  # pitch [rad]
             [0.0, 0.0],  # yaw
         ]
         root_vel_range = [
@@ -188,17 +205,21 @@ class Go2StandCfg(Go2Cfg):
             [-0.1, 0.1],  # pitch
             [-0.1, 0.1],  # yaw
         ]
+        # Centred on the held posture, not on the PD targets -- see the
+        # posture constants above.
         dof_pos_range = {
-            "hip_joint": [-0.05, 0.05],
+            "FL_hip_joint": [-FRONT_HIP - 0.05, -FRONT_HIP + 0.05],
+            "FR_hip_joint": [FRONT_HIP - 0.05, FRONT_HIP + 0.05],
+            "RL_hip_joint": [REAR_HIP - 0.05, REAR_HIP + 0.05],
+            "RR_hip_joint": [-REAR_HIP - 0.05, -REAR_HIP + 0.05],
             "FL_thigh_joint": [FRONT_THIGH - 0.05, FRONT_THIGH + 0.05],
             "FR_thigh_joint": [FRONT_THIGH - 0.05, FRONT_THIGH + 0.05],
-            # Calf jitter is one-sided (more bend only) to stay off the stop.
-            "FL_calf_joint": [FRONT_CALF - CALF_JITTER, FRONT_CALF],
-            "FR_calf_joint": [FRONT_CALF - CALF_JITTER, FRONT_CALF],
+            "FL_calf_joint": [FRONT_CALF - CALF_JITTER, FRONT_CALF + CALF_JITTER],
+            "FR_calf_joint": [FRONT_CALF - CALF_JITTER, FRONT_CALF + CALF_JITTER],
             "RL_thigh_joint": [REAR_THIGH - 0.05, REAR_THIGH + 0.05],
             "RR_thigh_joint": [REAR_THIGH - 0.05, REAR_THIGH + 0.05],
-            "RL_calf_joint": [REAR_CALF - CALF_JITTER, REAR_CALF],
-            "RR_calf_joint": [REAR_CALF - CALF_JITTER, REAR_CALF],
+            "RL_calf_joint": [REAR_CALF - CALF_JITTER, REAR_CALF + CALF_JITTER],
+            "RR_calf_joint": [REAR_CALF - CALF_JITTER, REAR_CALF + CALF_JITTER],
         }
         dof_vel_range = {
             "hip": [-0.1, 0.1],
@@ -214,11 +235,23 @@ class Go2StandCfg(Go2Cfg):
         foot_slip_max = FOOT_SLIP_MAX
 
     class control(Go2Cfg.control):
-        # Two legs carry the whole 16.3 kg (160 N) inverted, so the stance
-        # gains are raised above Go2's 20/0.5. Expect to tune these: the calf
-        # torque limit is 45.4 Nm.
-        stiffness = {"hip": 30.0, "thigh": 30.0, "calf": 30.0}
-        damping = {"hip": 1.0, "thigh": 1.0, "calf": 1.0}
+        # Two legs carry the whole 16.3 kg (160 N) inverted. 60 / 3 are the
+        # gains the released handstand controller holds this posture with in
+        # simulation (and the posture's PD targets are computed for them);
+        # they were 30 / 1 with the straight-leg posture. The calf torque
+        # limit is 45.4 Nm; holding the posture takes about 8.5 Nm per front
+        # calf. A deploy bundle must carry these gains: go2_deploy defaults to
+        # kp 30 / kd 2.
+        stiffness = {"hip": 60.0, "thigh": 60.0, "calf": 60.0}
+        damping = {"hip": 3.0, "thigh": 3.0, "calf": 3.0}
+        # Physics at 2 ms (500 Hz), control at 100 Hz: five physics steps per
+        # policy action, each with its own PD update. Go2's default is one
+        # 10 ms step per action, too coarse for a contact-held balance -- the
+        # 173 rad/s joint speeds and accelerations 2.4x what a motor can
+        # produce noted below were measured at 10 ms. The released handstand
+        # was trained and validated at 2 ms. About 5x the simulation cost.
+        ctrl_frequency = 100
+        desired_sim_frequency = 500
 
         # Radians the PD target may sit from the default pose, clipped in
         # Go2Stand._pre_decimation_step. The actor is an UNSQUASHED Gaussian
@@ -378,7 +411,15 @@ class Go2StandCfg(Go2Cfg):
         # If it needs tightening again, tighten attitude_tolerance or raise
         # balance_attitude first and let the policy get better, rather than
         # moving the bar down onto wherever it already sits.
-        hold_attitude_error = 0.015
+        #
+        # 0.03 since the attitude tolerance doubled (0.0872 -> 0.1743, 5 to 10
+        # degrees, the strict gate's limit) with the bent-leg posture. A looser
+        # tolerance lets the policy settle proportionally further from the
+        # target, so the bar scales with it -- the same 0.17 of a tolerance as
+        # 0.015 was -- or it would land on the operating point again. 0.03 is
+        # 1.7 degrees of mean tail lean and still rejects the motionless 15
+        # degree lean (0.26 chord) by 9x. Re-read the spread on the first run.
+        hold_attitude_error = 0.03
         hold_fraction = 0.5
 
         # Consecutive qualifying reviews before a promotion. Demotion still
@@ -421,7 +462,18 @@ class Go2StandCfg(Go2Cfg):
         # The tolerance governs the FINISH, not the escape from a lean: the
         # gain from 15 deg to vertical is 1.28 per unit weight here and 1.13
         # at 0.21. The weight is the knob for the escape.
-        attitude_tolerance = 0.0872
+        #
+        # LOOSENED to 0.1743 = 2 sin(5 deg), ONE ERROR UNIT AT 10 DEGREES, from
+        # 0.0872 (5 deg). The strict handstand gate the maneuver is graded on
+        # allows 10 deg of orientation error; holding the trunk within a
+        # degree or two of an exactly vertical target was a stricter task
+        # than the one graded, and it fights the bent posture, whose
+        # equilibrium is not exactly vertical. Now 2 deg scores 0.82, 5 deg
+        # 0.29, 10 deg (the gate's edge) -0.12 and 15 deg -0.18 (it was -0.30):
+        # the climb from a 15 deg lean to upright is still 1.18 per unit
+        # weight. The term's floor rises from -0.635 to -0.505, so
+        # balance_alive's budget below keeps a wider margin.
+        attitude_tolerance = 0.1743
         # Chord at which the handstand counts as ACHIEVED, latching the foot
         # drift anchor. Below this the robot is still righting itself and its
         # anchor follows its feet, so stepping to get upright costs nothing;
@@ -440,6 +492,7 @@ class Go2StandCfg(Go2Cfg):
         handstand_pendulum_length = HANDSTAND_PENDULUM_LENGTH
         handstand_inertia = HANDSTAND_INERTIA
         handstand_pivot_x = HANDSTAND_PIVOT_X
+        handstand_pitch = HANDSTAND_PITCH
         # Loose, because varying centre-of-mass height is the control authority
         # the reduced-order model is about. 3 cm scores 0.73, 6 cm scores 0.27,
         # folding the legs to 0.30 m bottoms the term out. Not looser than
