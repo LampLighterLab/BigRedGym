@@ -64,6 +64,11 @@ class Go2BoxStepCfg(Go2Cfg):
         # raised the forward/back lead-pair reach from 6.5/0 to 8.9/11.9 of
         # 16.2 cm (steps 68/81/79/83 %); 0.45 next.
         swing_reach_fraction = 0.45
+        # AI-assisted: the swing foot is commanded back down by this fraction
+        # of the swing (vertical phase lead). Dec02_04-20-08_ landed its lead
+        # pairs at s = 0.36-0.38 of the beat instead of 0.23, so all four feet
+        # were off while the follow pair lifted on time (2026-12-02).
+        swing_lift_fraction = 0.7
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).

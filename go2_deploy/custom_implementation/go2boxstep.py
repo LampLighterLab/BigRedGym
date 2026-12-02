@@ -59,6 +59,8 @@ COMMAND_STEP_GAIN = 1.0  # 1.3 hopped (Dec01_22-18-19_)
 # A swinging foot's horizontal command reaches its landing spot at this
 # fraction of the swing (phase lead for the kp 30 lag), then holds it.
 SWING_REACH_FRACTION = 0.45
+# A swinging foot is commanded back down by this fraction of the swing.
+SWING_LIFT_FRACTION = 0.7
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)
@@ -150,7 +152,8 @@ def compute_foot_offsets(beat_index, beat_fraction):
             * STEP_SIZE_M
             * (smooth_step(reach_progress) - body_progress)
         )
-        lift = clearance * math.sin(math.pi * swing_progress)
+        lift_progress = min(swing_progress / SWING_LIFT_FRACTION, 1.0)
+        lift = clearance * math.sin(math.pi * lift_progress)
         # Commanded (gain-compensated) height, as in
         # boxstep_reference.compute_command_foot_positions.
         swinging = 0.0 < swing_progress < 1.0

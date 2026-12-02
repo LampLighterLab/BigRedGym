@@ -296,6 +296,9 @@ def compute_command_foot_positions(
     command_step_gain=1.0,
     step_size_m=None,
     swing_reach_fraction=1.0,
+    swing_clearance_m=None,
+    forward_back_clearance_m=None,
+    swing_lift_fraction=1.0,
 ):
     """Return the foot targets sent to the PD loop (N, 4, 3), hip frames.
 
@@ -316,6 +319,10 @@ def compute_command_foot_positions(
     u = swing_reach_fraction instead of u = 1 and holds it, so the leg that
     lags at kp 30 lands closer to the spot. Planted feet and the landing spot
     itself are unchanged, so nothing jumps at touchdown.
+
+    swing_lift_fraction < 1 (needs the clearances) does the same vertically:
+    the commanded lift is g_c * sin(pi * min(u / f, 1)), so the swing foot is
+    commanded back down by u = f and the lagging leg lands nearer u = 1.
     """
     pair_progress = compute_swing_progress(beat_index, beat_fraction, swing_fraction)
     pair_index = compute_leg_pair_index(beat_index)
@@ -325,7 +332,20 @@ def compute_command_foot_positions(
     lift = reference_foot_positions[..., 2] + standing_height_m
     push = stance_push_m * torch.sin(math.pi * other_progress) * (~swinging)
     command = reference_foot_positions.clone()
-    command[..., 2] += (command_lift_gain - 1.0) * lift - push
+    lift_command = lift
+    # AI-assisted: vertical phase lead (2026-12-02). Dec02_04-20-08_ landed
+    # its lead pairs at s = 0.36-0.38 instead of 0.23 while the follow pairs
+    # lifted on time, so all four feet were off at s = 0.20-0.30.
+    if swing_lift_fraction < 1.0:
+        clearance = torch.full_like(beat_fraction, swing_clearance_m)
+        if forward_back_clearance_m is not None:
+            forward_back = BEAT_IS_FORWARD_BACK.to(beat_index.device)[beat_index]
+            clearance = torch.where(forward_back, forward_back_clearance_m, clearance)
+        lead_lift = torch.clamp(foot_progress / swing_lift_fraction, max=1.0)
+        lift_command = (
+            clearance.unsqueeze(1) * torch.sin(math.pi * lead_lift) * swinging
+        ).to(lift.dtype)
+    command[..., 2] += command_lift_gain * lift_command - lift - push
     # AI-assisted: horizontal gain compensation (run 12).
     neutral = compute_neutral_foot_positions(
         standing_height_m, reference_foot_positions.device
@@ -358,13 +378,14 @@ def compute_reference_joint_angles(
     stance_push_m=0.0,
     command_step_gain=1.0,
     swing_reach_fraction=1.0,
+    swing_lift_fraction=1.0,
 ):
     """Return the absolute commanded joint angles (N, 12) for the whole robot.
 
     time_s, beat_period_s and step_size_m are (N,) tensors; swing_fraction,
     standing_height_m and swing_clearance_m are floats. command_lift_gain,
-    stance_push_m, command_step_gain and swing_reach_fraction: see
-    compute_command_foot_positions.
+    stance_push_m, command_step_gain, swing_reach_fraction and
+    swing_lift_fraction: see compute_command_foot_positions.
     """
     foot_targets = compute_reference_foot_positions(
         time_s,
@@ -387,5 +408,8 @@ def compute_reference_joint_angles(
         command_step_gain,
         step_size_m,
         swing_reach_fraction,
+        swing_clearance_m,
+        forward_back_clearance_m,
+        swing_lift_fraction,
     )
     return solve_leg_joint_angles(command)
