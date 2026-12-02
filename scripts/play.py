@@ -49,6 +49,15 @@ def get_play_args(argv=None):
     )
     parser.add_argument("--headless", action="store_true", default=False)
     parser.add_argument(
+        "--gait", choices=("trot", "walk", "pace", "bound", "pronk"),
+        default=None,
+        help="Enable the Go2Osc phase-rate gait wrapper (playback only)",
+    )
+    parser.add_argument(
+        "--gait_frequency", type=float, default=2.0,
+        help="Target gait frequency in Hz, 1.5–2.5 (requires --gait)",
+    )
+    parser.add_argument(
         "--backend",
         type=str,
         default="mujoco",
@@ -78,6 +87,9 @@ def get_play_args(argv=None):
 def setup(args, *, staircase=None):
     # Register tasks (imports the task classes).
     import gym.envs  # noqa: F401
+
+    if args.gait is None and args.gait_frequency != 2.0:
+        raise ValueError("--gait_frequency requires --gait")
 
     env_cfg, train_cfg = task_registry.get_cfgs(
         args.task,
@@ -131,6 +143,16 @@ def setup(args, *, staircase=None):
         backend=args.backend,
     )
 
+    if args.gait is not None:
+        if args.task != "go2osc":
+            raise ValueError("The gait wrapper is only available for go2osc")
+        from gym.envs.go2.gait_phase_controller import GaitPhaseController
+
+        env.gait_phase_controller = GaitPhaseController(
+            env, gait=args.gait, frequency_hz=args.gait_frequency
+        )
+        env._update_oscillator_observations()
+
     runner = task_registry.make_alg_runner(env, train_cfg)
     runner.switch_to_eval()
     return env, runner
@@ -146,6 +168,34 @@ def play(env, runner):
         )
         env.step()
         env.check_exit()
+
+
+def install_gait_keyboard(env):
+    """Extend the viewer callback with gait and frequency controls."""
+    controller = env.gait_phase_controller
+    previous_callback = getattr(env._backend, "_viewer_key_callback", None)
+    gait_keys = {
+        ord("1"): "trot", ord("2"): "walk", ord("3"): "pace",
+        ord("4"): "bound", ord("5"): "pronk",
+    }
+
+    def on_key(keycode):
+        if keycode in gait_keys:
+            controller.set_gait(gait_keys[keycode])
+        elif keycode == ord("["):
+            controller.set_frequency(max(1.5, round(controller.frequency_hz - 0.1, 2)))
+        elif keycode == ord("]"):
+            controller.set_frequency(min(2.5, round(controller.frequency_hz + 0.1, 2)))
+        elif previous_callback is not None:
+            previous_callback(keycode)
+            return
+        else:
+            return
+        env._update_oscillator_observations()
+        print(f"Gait: {controller.gait}; target frequency: {controller.frequency_hz:.1f} Hz")
+
+    env._backend._viewer_key_callback = on_key
+    print("Gait wrapper: 1=trot, 2=walk, 3=pace, 4=bound, 5=pronk; [ / ] changes frequency by 0.1 Hz")
 
 
 if __name__ == "__main__":
@@ -178,6 +228,10 @@ if __name__ == "__main__":
                 )
 
                 MujocoKeyboardInterface(env)
+        if args.keyboard and args.gait is not None and not args.headless:
+            if args.backend != "mujoco":
+                raise ValueError("Gait keyboard controls currently require the MuJoCo viewer")
+            install_gait_keyboard(env)
         if hasattr(env, "commands") and not args.headless:
             # Same indicators, different drawing primitives per viewer.
             if args.backend == "vsim":

@@ -31,6 +31,10 @@ class Go2Osc(Go2):
             self.num_envs, self.proprio_frame_size * self.proprio_history_steps,
             device=self.device,
         )
+        if getattr(getattr(self.cfg, "gait_training", None), "enabled", False):
+            from gym.envs.go2.gait_phase_controller import RandomizedGaitPhaseController
+
+            self.gait_phase_controller = RandomizedGaitPhaseController(self)
 
     def _proprio_frame(self):
         sensor = self.cfg.estimator_sensors
@@ -73,14 +77,24 @@ class Go2Osc(Go2):
         self.phase_obs = torch.cat((torch.sin(self.phase), torch.cos(self.phase)),dim=1)
 
         feedback = self._oscillator_feedback()
-        self.phase_frequency = phase_rate(self.phase, feedback, self.cfg.osc.omega,self.cfg.osc.sigma,self.cfg.osc.xi) / (2 * math.pi)
+        natural_rate = phase_rate(self.phase, feedback, self.cfg.osc.omega,self.cfg.osc.sigma,self.cfg.osc.xi) / (2 * math.pi)
+        controller = getattr(self, "gait_phase_controller", None)
+        self.phase_frequency = (
+            natural_rate if controller is None else controller.rate(self.phase, natural_rate)
+        )
 
     def _oscillator_feedback(self):
-        source = self.cfg.estimator_sensors.force_feedback_source
+        # Runs saved before the estimator was introduced used measured force
+        # both as an observation and as oscillator feedback.
+        source = getattr(
+            getattr(self.cfg, "estimator_sensors", None),
+            "force_feedback_source",
+            "measured",
+        )
         if source == "estimated":
             return self.estimated_grf.clamp(0.0, 1.0)
         if source == "measured":
-            return self.measured_grf.clamp(0.0, 1.0)
+            return self._vertical_grndforce().clamp(0.0, 1.0)
         raise ValueError(f"Invalid force feedback source: {source}")
 
     def _post_physics_step(self):
@@ -90,28 +104,42 @@ class Go2Osc(Go2):
 
         dt = self.dt / self.cfg.control.decimation
 
-        self.phase = step(
-            self.phase,
-            grf,
-            self.cfg.osc.omega,
-            self.cfg.osc.sigma,
-            self.cfg.osc.xi,
-            dt
-        )
+        controller = getattr(self, "gait_phase_controller", None)
+        if controller is None:
+            self.phase = step(
+                self.phase, grf, self.cfg.osc.omega, self.cfg.osc.sigma,
+                self.cfg.osc.xi, dt
+            )
+        else:
+            natural_rate = phase_rate(
+                self.phase, grf, self.cfg.osc.omega, self.cfg.osc.sigma,
+                self.cfg.osc.xi
+            ) / (2 * math.pi)
+            rate = controller.rate(self.phase, natural_rate)
+            self.phase = (self.phase + 2 * math.pi * rate * dt).remainder(2 * math.pi)
+            controller.advance(dt)
 
         self._update_oscillator_observations()
 
     def _post_decimation_step(self):
         super()._post_decimation_step()
+        if not hasattr(self.cfg, "estimator_sensors"):
+            return
         frame = self._proprio_frame()
         if self.cfg.estimator_sensors.add_noise:
             stale = torch.rand(self.num_envs, device=self.device) < self.cfg.estimator_sensors.stale_frame_probability
             frame = torch.where(stale[:, None], self.proprio_history[:, :self.proprio_frame_size], frame)
         self.proprio_history = self.proprio_history.roll(self.proprio_frame_size, dims=1)
         self.proprio_history[:, :self.proprio_frame_size] = frame
+        controller = getattr(self, "gait_phase_controller", None)
+        if hasattr(controller, "after_control_step"):
+            controller.after_control_step()
+            self._update_oscillator_observations()
 
     def _check_terminations_and_timeouts(self):
         super()._check_terminations_and_timeouts()
+        if not hasattr(self.cfg.env, "max_tilt_deg"):
+            return
         self.terminated |= self.projected_gravity[:, 2] > -math.cos(
             math.radians(self.cfg.env.max_tilt_deg)
         )
@@ -132,12 +160,16 @@ class Go2Osc(Go2):
         random_phases = 2 * math.pi * torch.rand_like(self.phase)
 
         masked_update(self.phase, random_phases, reset_mask)
+        controller = getattr(self, "gait_phase_controller", None)
+        if controller is not None:
+            controller.reset(reset_mask)
 
         self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
-        frame = self._proprio_frame().repeat(1, self.proprio_history_steps)
-        masked_update(self.proprio_history, frame, reset_mask)
+        if hasattr(self.cfg, "estimator_sensors"):
+            frame = self._proprio_frame().repeat(1, self.proprio_history_steps)
+            masked_update(self.proprio_history, frame, reset_mask)
 
         self._update_oscillator_observations()
 

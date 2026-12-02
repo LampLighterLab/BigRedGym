@@ -7,8 +7,21 @@ class Go2OscCfg(Go2Cfg):
 
     class env(Go2Cfg.env):
         num_envs = 64
-        episode_length_s = 8
+        episode_length_s = 16
         max_tilt_deg = 60.0
+
+    class gait_training:
+        enabled = True
+        # free, trot, walk, pace, bound. Pronk is omitted because it requires
+        # simultaneous flight and is not the target of this training run.
+        gait_probabilities = [0.20, 0.45, 0.20, 0.10, 0.05]
+        phase_jitter_deg = 45.0
+        frequency_range_hz = [1.5, 2.5]
+        leg_rate_bias_hz = 0.15
+        gait_change_interval_s = [3.0, 6.0]
+        rate_change_interval_s = [1.0, 2.5]
+        phase_gain_hz_per_rad = 0.5
+        max_phase_correction_hz = 0.5
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = 0.35
@@ -104,3 +117,4 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
 
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2osc"
+        max_iterations = 2000

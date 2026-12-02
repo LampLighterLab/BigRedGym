@@ -43,13 +43,14 @@ def test_oscillator_integration():
 
         env.estimated_grf.fill_(0.5)
         env._update_oscillator_observations()
-        expected = 2.0 - 0.5 * env.phase.cos()
+        expected = env.gait_phase_controller.rate(env.phase, 2.0 - 0.5 * env.phase.cos())
         assert torch.allclose(env.phase_frequency, expected)
 
         env.cfg.estimator_sensors.force_feedback_source = "measured"
         env._vertical_grndforce = lambda: torch.full_like(env.measured_grf, 0.25)
         env._update_oscillator_observations()
-        assert torch.allclose(env.phase_frequency, 2.0 - 0.25 * env.phase.cos())
+        expected = env.gait_phase_controller.rate(env.phase, 2.0 - 0.25 * env.phase.cos())
+        assert torch.allclose(env.phase_frequency, expected)
 
         env.projected_gravity[0] = torch.tensor([1.0, 0.0, 0.0])
         env._check_terminations_and_timeouts()

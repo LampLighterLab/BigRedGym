@@ -54,13 +54,26 @@ velocity estimate available and feeds the previous force estimate into the
 next oscillator update. Existing checkpoints must be retrained for the new
 393-input architecture; the older Phase 2 checkpoint is incompatible too.
 
-Each leg phase starts independently in `[0, 2π)`. At reset, estimated GRF is
-zero, so the oscillator starts at its nominal **2 Hz**. After the first policy
-action, its latest *estimated* foot force is held for the next control interval
-and changes phase rate at each physics step:
-`frequency = 2 − clamp(estimated_grf, 0, 1) × cos(phase)` Hz. True simulator
-GRF is used only for the reward, critic input, and estimator supervision.
+At reset, the training controller samples a common phase and a gait offset
+with jitter, or samples all four leg phases independently in its free mode.
+The latest *estimated* foot force is held for the next control interval.
+Without gait control, the natural rate is
+`2 − clamp(estimated_grf, 0, 1) × cos(phase)` Hz. During the new training run,
+the controller adds a sampled common frequency shift, bounded per-leg rate
+offsets, and a bounded phase correction toward the selected gait. Final rates
+are clipped to **1–3 Hz**. True simulator GRF is used only for the reward,
+critic input, and estimator supervision.
 The desired force is `(π/4) × max(0, −sin(phase))` body weights per foot.
+
+The training mix at reset is **20% free independent phases, 45% trot, 20%
+walk, 10% pace, and 5% bound**. Coordinated phases have independent per-leg
+jitter of up to **±45°** (the FL reference is fixed). Each environment samples
+a common frequency in **1.5–2.5 Hz** and per-leg offsets in **±0.15 Hz**.
+Rate and frequency targets change every **1–2.5 s**; gait targets change every
+**3–6 s**. Transitions change desired rates without jumping the current
+phases. The phase correction is capped at **±0.5 Hz**. Pronk is not in the
+training mix. The actor observes the resulting phases and instantaneous rates,
+not a separate gait-name command.
 
 During training, the eight-frame history gets independent Gaussian noise of
 0.02 rad/s (gyro), 0.01 (gravity components), 0.005 rad (joint angles), and
@@ -70,8 +83,8 @@ Gaussian noise at those scales. Training randomizes friction over 0.4–1.2,
 link mass and inertia over 0.85–1.15 times nominal, and PD gains over
 0.9–1.1 times nominal. A small push is applied every 3 seconds. Training
 continues to use estimated force for oscillator feedback. The simulator still
-uses a plane; contact variation comes from friction, pushes, and independently
-randomized leg phases.
+uses a plane; contact variation comes from friction, pushes, and the phase and
+gait schedule above.
 
 ## Rewards
 
@@ -97,7 +110,9 @@ Zero-weight inherited terms are removed before training.
 Inherited `lin_vel_z`, `dof_vel`, `stand_still`, `dof_pos_limits`,
 `feet_contact_forces`, and `dof_near_home` are disabled (weight 0).
 
-Episodes last at most **8 seconds** (400 control steps). They terminate on
+Episodes last at most **16 seconds** (800 control steps). The runner default
+is **2,000 training iterations**, although a notebook's `MAX_ITERATIONS`
+argument overrides it. Episodes terminate on
 base contact above **1 N** or if the body tilts more than **60°** from upright.
 There is no low-base-height termination rule.
 
@@ -116,6 +131,32 @@ contact precision and recall, and episode terminations. It evaluates both
 estimated-force and simulator-force oscillator feedback under the same seed.
 The measured-force mode is a simulator-only diagnostic; the robot cannot use
 ground-truth simulator force.
+
+## Optional gait-rate wrapper for simulation playback
+
+`scripts/play.py --gait trot --gait_frequency 2.0` enables a playback-only
+controller around the existing actor. It uses a shared phase clock and
+gait-specific offsets (FL, FR, RL, RR): trot `[0, π, π, 0]`, walk
+`[0, π, 3π/2, π/2]`, pace `[0, π, 0, π]`, bound `[0, 0, π, π]`, and pronk
+`[0, 0, 0, 0]`. Each leg's phase rate is its original force-feedback rate
+plus a bounded correction toward the desired phase. Target frequency is
+limited to 1.5–2.5 Hz, correction to ±0.5 Hz, and final rate to 1–3 Hz.
+The policy still chooses all 12 joint actions. In the MuJoCo viewer, keys
+`1`–`5` select the gaits above and `[`/`]` lower/raise target frequency by
+0.1 Hz. Gait changes entrain gradually; phases are never overwritten.
+This fixed-gait wrapper does not use a velocity objective. The new training
+controller uses the same bounded phase-rate idea, with random gait and rate
+changes. The wrapper is not part of the robot deployment controller; hardware
+gait commands would need a matching deployment implementation. Checkpoints
+from before this training update, including `Dec02_03-59-30_`, were trained
+without the gait schedule and should not be expected to follow its targets.
+
+For plots, pass `--conditions nominal low_friction pushes high_noise randomized
+--feedback estimated --plot_dir OUTPUT_DIR`. The script saves per-condition
+velocity and four-foot force traces for environment 0, a condition summary
+chart, and `summary.json` with metrics across all environments. Use several
+seeds and enough steps to include pushes and complete episodes before drawing
+conclusions; these are simulation results, not a real-robot accuracy measure.
 
 Update this file whenever rewards, observations, estimators, or termination
 rules change.
