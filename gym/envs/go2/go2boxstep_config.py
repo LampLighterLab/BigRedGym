@@ -251,7 +251,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # hopped (Dec01_05-36-50_); 4.0 with support 4.0 sat between
                 # that and run 9 (Dec01_06-16-49_); 2.0 (Dec01_08-45-26_) was
                 # worse than both. Off (run 14 repeats run 9's settings).
-                tracking_beat_displacement_fine = 0.0
+                # 2.0 again with the flight penalty (2026-12-02): at 4.0 the
+                # steps reached their size by hopping; flight now costs 3.0.
+                tracking_beat_displacement_fine = 2.0
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
