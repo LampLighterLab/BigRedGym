@@ -60,11 +60,13 @@ class Go2TrotCfg(Go2Cfg):
     class commands(Go2Cfg.commands):
         # Standard deviation in m/s around the forward-command centers below.
         var = 0.1
+        height_noise_std = 0.035  # assignment 4 height command
 
         class ranges(Go2Cfg.commands.ranges):
             lin_vel_x = [-0.5, 0.0, 0.5, 1.0, 2.0]
             lin_vel_y = 0.5
             yaw_vel = 1.5
+            base_height = [0.17, 0.275, 0.38]  # assignment 4 height command
 
     class push_robots(Go2Cfg.push_robots):
         toggle = True
@@ -93,7 +95,9 @@ class Go2TrotCfg(Go2Cfg):
         disable_motors = False
 
     class reward_settings(Go2Cfg.reward_settings):
+        base_height_tracking_width = 0.10
         base_height_target = Go2Cfg.reward_settings.base_height_target
+
 
     class scaling(Go2Cfg.scaling):
         # Canonical RobotLayout order is FL, FR, RL, RR, with
@@ -104,6 +108,7 @@ class Go2TrotCfg(Go2Cfg):
         # Residual radians per policy unit, independent of observation ranges.
         dof_pos_target = 4 * [0.2, 0.3, 0.3]
         tau_ff = 4 * [23.7, 23.7, 45.43]
+        height_command = 0.3
 
 
 class Go2TrotRunnerCfg(Go2RunnerCfg):
@@ -120,6 +125,7 @@ class Go2TrotRunnerCfg(Go2RunnerCfg):
             "dof_pos_target",
             "phase_obs",
             "phase_frequency",
+            "height_command",
         ]
         normalize_obs = False
         smooth_exploration = False
@@ -152,6 +158,7 @@ class Go2TrotRunnerCfg(Go2RunnerCfg):
             "dof_pos_target",
             "phase_obs",
             "phase_frequency",
+            "height_command",
         ]
         normalize_obs = False
 
@@ -159,6 +166,7 @@ class Go2TrotRunnerCfg(Go2RunnerCfg):
             class weights:
                 tracking_lin_vel = 4.0
                 tracking_ang_vel = 4.0
+                tracking_base_height = 4.0  # assignment 4 height command
                 lin_vel_z = 0.0
                 ang_vel_xy = 0.01
                 orientation = 1.0
