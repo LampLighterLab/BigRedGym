@@ -48,6 +48,9 @@ class OnPolicyRunner(BaseRunner):
                 "dones": self.get_timed_out() | self.get_terminated(),
             }
         )
+        if hasattr(self.alg.actor, "estimate"):
+            transition["velocity_target"] = self.env.base_lin_vel[:, :2].clone()
+            transition["grf_target"] = self.env.measured_grf.clone()
         storage.initialize(
             transition,
             self.env.num_envs,
@@ -58,6 +61,8 @@ class OnPolicyRunner(BaseRunner):
         # burn in observation normalization.
         if self.actor_cfg["normalize_obs"] or self.critic_cfg["normalize_obs"]:
             self.burn_in_normalization()
+            actor_obs = self.get_obs(self.actor_cfg["obs"])
+            critic_obs = self.get_obs(self.critic_cfg["obs"])
 
         logger.tic("runtime")
         for self.it in range(self.it + 1, tot_iter + 1):
@@ -87,6 +92,11 @@ class OnPolicyRunner(BaseRunner):
                             "critic_obs": critic_obs,
                         }
                     )
+                    if hasattr(self.alg.actor, "estimate"):
+                        transition["velocity_target"] = (
+                            self.env.base_lin_vel[:, :2].clone()
+                        )
+                        transition["grf_target"] = self.env.measured_grf.clone()
                     for step in range(n_policy_steps):
                         self.env.step()
                         # put reward integration here
@@ -204,6 +214,10 @@ class OnPolicyRunner(BaseRunner):
             self.alg,
             ["mean_value_loss", "mean_surrogate_loss", "learning_rate"],
         )
+        if hasattr(self.alg.actor, "estimate"):
+            logger.register_category(
+                "algorithm", self.alg, ["mean_velocity_loss", "mean_grf_loss"]
+            )
         logger.register_category("actor", self.alg.actor, ["action_std", "entropy"])
 
         logger.attach_torch_obj_to_wandb((self.alg.actor, self.alg.critic))

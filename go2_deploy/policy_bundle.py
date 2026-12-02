@@ -51,6 +51,18 @@ def _save_torchscript(actor, path):
     # Trace a CPU eval copy: eval() freezes the obs_rms statistics in the graph.
     # (Actor.export also writes ONNX, which needs onnxscript; the robot doesn't.)
     model = copy.deepcopy(actor).to("cpu").eval()
+    if hasattr(model, "estimate"):
+        class PolicyAndEstimates(torch.nn.Module):
+            def __init__(self, policy):
+                super().__init__()
+                self.policy = policy
+
+            def forward(self, obs):
+                action = self.policy(obs)
+                velocity, grf = self.policy.estimate(obs)
+                return torch.cat((action, velocity, grf), dim=-1)
+
+        model = PolicyAndEstimates(model)
     with torch.no_grad():
         traced = torch.jit.trace(model, torch.zeros(actor.num_obs))
     torch.jit.save(traced, path)
@@ -77,6 +89,7 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
         "command_limits": dict(cfg.command_limits),
         "num_obs": actor.num_obs,
         "num_actions": actor.num_actions,
+        "has_state_estimator": hasattr(actor, "estimate"),
         "policy_sha256": _sha256(policy_path),
         "provenance": {
             "exported_at": datetime.now().isoformat(),
@@ -153,7 +166,8 @@ def load_bundle(bundle_dir):
     policy = torch.jit.load(policy_path, map_location="cpu").eval()
     with torch.no_grad():
         action = policy(torch.zeros(cfg.obs_dim()))
-    if action.shape != (NUM_ACTIONS,):
-        raise ValueError(f"policy output shape {tuple(action.shape)} != (12,)")
+    expected = NUM_ACTIONS + (6 if meta.get("has_state_estimator", False) else 0)
+    if action.shape != (expected,):
+        raise ValueError(f"policy output shape {tuple(action.shape)} != ({expected},)")
 
     return policy, cfg

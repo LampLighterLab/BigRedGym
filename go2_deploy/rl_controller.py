@@ -62,6 +62,8 @@ class RLController:
     def __init__(self, cfg, policy=None):
         self.cfg = cfg
         self.policy = policy if policy is not None else setup_actor(None, cfg)
+        self.last_velocity = torch.zeros(2)
+        self.last_grf = torch.zeros(4)
         self.action_scale = torch.tensor(
             getattr(cfg.DeployScaling, "dof_pos_target", 1.0)
         )
@@ -69,4 +71,13 @@ class RLController:
     # Returns torch.tensor(12): offsets from the static default posture in radians.
     def act(self, obs_vector):
         with torch.no_grad():
-            return self.policy(obs_vector) * self.action_scale
+            output = self.policy(obs_vector)
+            if output.shape == (18,):
+                self.last_velocity = output[12:14].clone()
+                self.last_grf = output[14:].clone()
+                output = output[:12]
+            elif hasattr(self.policy, "estimate"):
+                velocity, grf = self.policy.estimate(obs_vector)
+                self.last_velocity = velocity.clone()
+                self.last_grf = grf.clone()
+            return output * self.action_scale

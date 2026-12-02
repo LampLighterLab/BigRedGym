@@ -32,6 +32,7 @@
 
 from .actor_critic import ActorCritic
 from .actor import Actor
+from .estimated_state_actor import EstimatedStateActor
 from .chimera_actor import ChimeraActor
 from .critic import Critic
 from .QRCritics import (

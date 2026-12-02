@@ -8,6 +8,30 @@ class Go2OscCfg(Go2Cfg):
     class env(Go2Cfg.env):
         num_envs = 64
         episode_length_s = 8
+        max_tilt_deg = 60.0
+
+    class reward_settings(Go2Cfg.reward_settings):
+        base_height_target = 0.35
+
+    class estimator_sensors:
+        # Physical units before scaling; used in training and estimator evaluation.
+        add_noise = True
+        gyro_noise_std = 0.02  # rad/s
+        gravity_noise_std = 0.01
+        joint_pos_noise_std = 0.005  # rad
+        joint_vel_noise_std = 0.05  # rad/s
+        stale_frame_probability = 0.03
+        force_feedback_source = "estimated"  # "measured" is for evaluation only.
+
+    class push_robots(Go2Cfg.push_robots):
+        toggle = True
+        interval_s = 3.0
+        max_push_vel_xy = 0.15
+
+    class domain_randomization(Go2Cfg.domain_randomization):
+        class startup(Go2Cfg.domain_randomization.startup):
+            contact_friction_range = [0.4, 1.2]
+            link_mass_scale_range = [0.85, 1.15]
 
     class init_state(Go2Cfg.init_state):
         reset_mode = "reset_to_basic"
@@ -38,12 +62,18 @@ class Go2OscCfg(Go2Cfg):
 class Go2OscRunnerCfg(Go2RunnerCfg):
 
     class actor(Go2RunnerCfg.actor):
+        estimate_state = True
+        estimator_hidden_dims = [128, 64]
         obs = Go2RunnerCfg.actor.obs + [
             "phase_obs",
             "phase_frequency",
-            "measured_grf",
-            "target_grf",
+            "proprio_history",
         ]
+        class noise(Go2RunnerCfg.actor.noise):
+            base_ang_vel = 0.02
+            projected_gravity = 0.01
+            dof_pos_obs = 0.005
+            dof_vel = 0.05
 
     class critic(Go2RunnerCfg.critic):
         obs = Go2RunnerCfg.critic.obs + [
@@ -59,11 +89,18 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
                 rear_swing_clearance = 0.5
                 collision = 2.0
                 min_base_height = 1.5  # Was 3 before
+                tracking_lin_vel = 3.0
+                orientation = 3.0
+
+            class termination_weight(Go2RunnerCfg.critic.reward.termination_weight):
+                termination = 10.0
 
     class algorithm(Go2RunnerCfg.algorithm):
         rollout_size = 16384
         batch_size = 2048
         max_gradient_steps = 8
+        velocity_loss_coef = 1.0
+        grf_loss_coef = 4.0
 
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2osc"

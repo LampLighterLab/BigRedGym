@@ -7,6 +7,8 @@ from gym.utils.sampling import masked_update
 
 class Go2Osc(Go2):
 
+    proprio_history_steps = 8
+
     def _init_buffers(self):
         super()._init_buffers()
 
@@ -23,6 +25,34 @@ class Go2Osc(Go2):
         self.phase_frequency = torch.zeros_like(self.phase)
         self.measured_grf = torch.zeros_like(self.phase)
         self.target_grf = torch.zeros_like(self.phase)
+        self.estimated_grf = torch.zeros_like(self.phase)
+        self.proprio_frame_size = 42
+        self.proprio_history = torch.zeros(
+            self.num_envs, self.proprio_frame_size * self.proprio_history_steps,
+            device=self.device,
+        )
+
+    def _proprio_frame(self):
+        sensor = self.cfg.estimator_sensors
+        gyro = self.base_ang_vel
+        gravity = self.projected_gravity
+        pos = self.dof_pos_obs
+        vel = self.dof_vel
+        if sensor.add_noise:
+            gyro = gyro + torch.randn_like(gyro) * sensor.gyro_noise_std
+            gravity = gravity + torch.randn_like(gravity) * sensor.gravity_noise_std
+            pos = pos + torch.randn_like(pos) * sensor.joint_pos_noise_std
+            vel = vel + torch.randn_like(vel) * sensor.joint_vel_noise_std
+        return torch.cat(
+            (
+                gyro / self.scales["base_ang_vel"],
+                gravity,
+                pos / self.scales["dof_pos_obs"],
+                vel / self.scales["dof_vel"],
+                self.dof_pos_target / self.scales["dof_pos_target"],
+            ),
+            dim=1,
+        )
 
     def _vertical_grndforce(self):
 
@@ -42,12 +72,21 @@ class Go2Osc(Go2):
 
         self.phase_obs = torch.cat((torch.sin(self.phase), torch.cos(self.phase)),dim=1)
 
-        self.phase_frequency = phase_rate(self.phase,self.measured_grf.clamp(max=1.0),self.cfg.osc.omega,self.cfg.osc.sigma,self.cfg.osc.xi) / (2 * math.pi)
+        feedback = self._oscillator_feedback()
+        self.phase_frequency = phase_rate(self.phase, feedback, self.cfg.osc.omega,self.cfg.osc.sigma,self.cfg.osc.xi) / (2 * math.pi)
+
+    def _oscillator_feedback(self):
+        source = self.cfg.estimator_sensors.force_feedback_source
+        if source == "estimated":
+            return self.estimated_grf.clamp(0.0, 1.0)
+        if source == "measured":
+            return self.measured_grf.clamp(0.0, 1.0)
+        raise ValueError(f"Invalid force feedback source: {source}")
 
     def _post_physics_step(self):
         super()._post_physics_step()
 
-        grf = self._vertical_grndforce().clamp(max=1.0)
+        grf = self._oscillator_feedback()
 
         dt = self.dt / self.cfg.control.decimation
 
@@ -61,6 +100,21 @@ class Go2Osc(Go2):
         )
 
         self._update_oscillator_observations()
+
+    def _post_decimation_step(self):
+        super()._post_decimation_step()
+        frame = self._proprio_frame()
+        if self.cfg.estimator_sensors.add_noise:
+            stale = torch.rand(self.num_envs, device=self.device) < self.cfg.estimator_sensors.stale_frame_probability
+            frame = torch.where(stale[:, None], self.proprio_history[:, :self.proprio_frame_size], frame)
+        self.proprio_history = self.proprio_history.roll(self.proprio_frame_size, dims=1)
+        self.proprio_history[:, :self.proprio_frame_size] = frame
+
+    def _check_terminations_and_timeouts(self):
+        super()._check_terminations_and_timeouts()
+        self.terminated |= self.projected_gravity[:, 2] > -math.cos(
+            math.radians(self.cfg.env.max_tilt_deg)
+        )
 
     def _reward_orientation(self):
         error = self.projected_gravity.clone()
@@ -79,8 +133,11 @@ class Go2Osc(Go2):
 
         masked_update(self.phase, random_phases, reset_mask)
 
+        self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        frame = self._proprio_frame().repeat(1, self.proprio_history_steps)
+        masked_update(self.proprio_history, frame, reset_mask)
 
         self._update_oscillator_observations()
 

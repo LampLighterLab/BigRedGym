@@ -1,40 +1,60 @@
+import math
 from types import SimpleNamespace
+
 import torch
 
 from go2_deploy.custom_implementation.phase1.go2osc_deploy import (
+    CustomDeployConfig,
     get_custom_buffers_dict,
-    advance_oscillators,
+    get_custom_obs_pieces,
+    update_custom_buffers,
 )
-
-from go2_deploy.custom_implementation.phase1.go2osc_deploy import (
-    normalize_foot_forces,
-)
+from gym.envs.go2.go2osc_config import Go2OscRunnerCfg
 
 
-def test_oscillator_update():
-    controller = SimpleNamespace(**get_custom_buffers_dict())
-    initial_phase = controller.phase.clone()
+def test_deploy_obs_matches_training_without_foot_sensor():
+    cfg = CustomDeployConfig()
+    assert cfg.obs_vector == Go2OscRunnerCfg.actor.obs
+    sizes = {"base_ang_vel": 3, "projected_gravity": 3, "commands": 3,
+             "dof_pos_obs": 12, "dof_vel": 12, "dof_pos_target": 12}
+    sizes.update(cfg.custom_obs_sizes)
+    assert sum(sizes[name] for name in cfg.obs_vector) == 393
+    assert "measured_grf" not in cfg.obs_vector
+    assert "target_grf" not in cfg.obs_vector
 
-    grf = torch.tensor([0.2, 0.3, 0.4, 0.5])
 
-    advance_oscillators(controller, grf, dt=0.005)
+def test_oscillator_uses_previous_estimate_and_builds_history():
+    cfg = CustomDeployConfig()
+    msg = SimpleNamespace(
+        imu_state=SimpleNamespace(
+            gyroscope=[0.0, 0.0, 0.0], quaternion=[1.0, 0.0, 0.0, 0.0]
+        ),
+        motor_state=[SimpleNamespace(q=q, dq=0.0)
+                     for q in [0.0, 0.66, -1.36] * 4],
+    )
+    controller = SimpleNamespace(
+        **get_custom_buffers_dict(),
+        cfg=SimpleNamespace(default_dof_pos=torch.tensor(cfg.default_dof_pos)),
+        last_action=(torch.full((12,), 0.1),),
+        last_lowstate_msg=msg,
+        last_lowstate_time=10.02,
+        rl_controller=SimpleNamespace(last_grf=torch.tensor([0.2, 0.3, 0.4, 0.5])),
+    )
+    initial = controller.phase.clone()
+    update_custom_buffers(controller, 10.0)
+    update_custom_buffers(controller, 10.02)
+    expected_rate = 2.0 - controller.rl_controller.last_grf * controller.phase.cos()
 
     assert controller.phase.shape == (4,)
-    assert controller.phase_obs.shape == (8,)
-    assert controller.phase_frequency.shape == (4,)
-    assert controller.target_grf.shape == (4,)
-    assert torch.isfinite(controller.phase).all()
-    assert not torch.allclose(initial_phase, controller.phase)
-
-    def test_force_normalization():
-        grf = normalize_foot_forces(
-            raw=[20, 40, 60, 80],
-            offsets=[10, 20, 30, 40],
-            gains=[1, 1, 1, 1],
-            order=[1, 0, 3, 2],
-            mass_kg=10.0,
-        )
-
-        expected = torch.tensor([20, 10, 40, 30]) / 98.1
-
-        assert torch.allclose(grf, expected)
+    assert not torch.allclose(initial, controller.phase)
+    assert torch.allclose(controller.phase_frequency, expected_rate)
+    assert controller.proprio_history.shape == (336,)
+    assert torch.allclose(
+        controller.proprio_history[30:42],
+        torch.full((12,), 0.1) / torch.tensor(cfg.DeployScaling.dof_pos_target),
+    )
+    assert torch.isfinite(controller.proprio_history).all()
+    pieces = get_custom_obs_pieces()
+    assert pieces["proprio_history"](controller, msg).shape == (336,)
+    assert torch.all(controller.phase >= 0)
+    assert torch.all(controller.phase < 2 * math.pi)
