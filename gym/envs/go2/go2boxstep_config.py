@@ -220,8 +220,10 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # (runs 11-13); back to 2.0 (run 14 repeats run 9's settings).
                 scheduled_support = 2.0
                 # All four feet down after the swings of a moving beat (on top
-                # of scheduled_support there), 2026-12-01.
-                rest_support = 2.0
+                # of scheduled_support there), 2026-12-01. Off (0.0): the two
+                # runs with it (Dec01_21-37-53_, Dec01_23-33-52_) did not beat
+                # Dec01_20-54-28_, trained without it.
+                rest_support = 0.0
                 # Calf (shin/knee) ground contact, one point per calf body
                 # touching (asset.penalize_contacts_on). Was unset, so 0.
                 collision = 1.0
@@ -256,7 +258,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # 1.0 (2026-12-01): steps stop 15-20 % short because the feet
                 # land where the lagging body puts them; a fixed command gain
                 # hopped (Dec01_22-18-19_), so let the policy reach further.
-                correction_size = 1.0
+                # 1.0 (Dec01_23-33-52_): left steps fell to 39 %; back to 2.0.
+                correction_size = 2.0
 
     class algorithm(Go2RunnerCfg.algorithm):
         # Same PPO settings as Go2TrotRunnerCfg.
