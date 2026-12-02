@@ -1258,3 +1258,109 @@ qualified landings.45first-apex detections remained below requested heights.
 Physical progress does not negate the fixed reward stopping rule or prove a
 physical ceiling. Actual curves, decisions and evidence limitations are in Exec
 V23; no defaults promoted.
+
+### Best-attained launch progress study
+
+V24 compares two1000-update forks from5000, concave C(q)=2q−q² and unchanged
+weight10/delay1.1/readiness1/5/A∧B1/qualified landing. Integrated control rewards
+time occupancy; best-progress treatment pays only C(new historical best q) minus
+C(previous best q). Equal or smaller repeated pulses cannot generate additional
+credit. These are discrete progress payments, not dt-integrated rates: treatment
+total generated velocity credit is at most10/event. Weight10 is not scale-
+equivalent to the old rate. Delay/valid launch/deadline remain unchanged.
+Runtime accounting is stored separately from form/exit/landing metadata; old
+artifacts explicitly infer integrated accounting. No actor observation or product
+default changes. Approved math is in
+[Extra 3](../docs/plans/supplements/jump_controller/EXTRA_LAUNCH_PROGRESS.md);
+actual setup/results/consequences in Exec V24, not merely selected reward curves.
+
+Completed V24: best-progress had higher sampled upward maxima and common raw
+quadratic scores in all six final CPU/Warp height cases, but neither policy
+completed valid launch/qualified recovery. Treatment had two physical failures
+among96 probes. A200Hz.55m replay verifies zero payment on non-record pulses,
+yet every accepted trajectory still contains5–8 dips. Global upward peaks rose;
+first-push/coordinated-crouch improvements were mixed and tilt increased. This
+is partial ascent progress, not elimination of bobbing or reliable jumping.
+Weight10 is not scale-equivalent across accounting modes; one training seed
+does not isolate all optimization effects. Integrated defaults remain unchanged.
+
+### Fresh best-progress study
+
+V25 tests one fresh1000-update run, not a checkpoint continuation, using
+`train_fresh_progress.py`. Retain launch10/delay1.1/readiness1/5 and concave/
+contact_and_velocity/valid_launch/best_progress, original4096×16geometry and
+fresh sigma/empty optimizers. Experiment-local copied configs and accounting
+metadata must round-trip; product defaults remain unchanged. Final200 versus
+prior200 selected-reward growth≤5% is the prespecified operational plateau
+check, not a physical-limit claim or permission for automatic more training.
+Inspect200Hz trigger-relative body/joint trajectories for repeated dips and
+coordination independently of launch exit: insufficient velocity can prevent
+exit without establishing wobbling. Actual setup/results are in Exec V25.
+
+Completed fresh1000: final200 launch-reward mean grows78.6%, not plateaued.
+Lowest .45m goal meets A∧B1 launch in31/32 CPU/Warp probes; higher goals do not,
+and no stable landing/recovery occurs (73/96 physical failures). At .55m,200Hz
+inspection shows coordinated four-leg extension and real flight, usually one
+preflight dip rather than repeated prelaunch bobbing; repeated dips persist
+mainly after touchdown. This is partial launch discovery, not safe jumping or
+multi-seed robustness. Budget exhausted; defaults unchanged. Details and motion
+limitations: [Exec V25](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_3.md).
+
+V26 resumes that fresh best-progress checkpoint1000 without tuning. Check every
+1000additional updates; final200 versus preceding200 selected launch-reward
+growth≤5% stops, otherwise at most3000additional updates/end4000. This is a new
+bounded authorization, not reuse of earlier exhausted budgets. Preserve all
+four checkpoint trees/sigma and align adaptive LR, saved weight10 and runtime
+best-progress/concave/A∧B1/qualified-landing metadata. Endpoint CPU/Warp physical
+checks distinguish improving launch from unsafe recovery; operational reward
+plateau does not establish a physical cap. Actual setup/results: Exec V26.
+
+V26 stopped after the first block at2000: final200 launch-reward mean3.0080
+versus preceding2003.0976 (−2.89%). Fixed CPU/Warp probes achieved valid launch
+32/32 at .45m and6/32 at .55m, none at .65m; sampled upward maxima≈1.64–1.71m/s.
+No qualified landing/recovery in96trials (59physical failures,37deadlines).
+Thus ascent improved despite the operational reward plateau; unused conditional
+budget was not run. No new coordination replay or default promotion.
+
+V27 separately authorizes continuation from2000 with checks on EVERY reward
+component and total reward,1000updates/block,up to5000. For signed200-window
+means P,L, flat means abs(L−P)/max(abs(P),abs(L),1e−5)≤.05; stop when all flat,
+or at cap. Complete finite keys required; both improvement and deterioration
+count as change. Zero landing is flat but not learned, and all-flat rewards
+do not certify physical convergence. Unchanged settings/four-state restoration,
+endpoint CPU/Warp evidence and actual decisions recorded in Exec V27.
+
+V27 stopped at the5000budget cap, not an all-reward plateau. Only terminalunsafe
+remained nonflat (11.97%lessnegative); launch and total were flat. Final96trials
+all triggered: validlaunch32/32 at.45m,23/32 at.55m,0/32 at.65m; no qualified
+landing/recovery,8physicalfailures and88deadlines. Sampled upward maxima were
+1.78–1.88m/s. One seed/nominal replicas, not robust landing evidence; no defaults
+promoted or automatic additional training. Full setup/results in Exec V27.
+
+V28 is a separate authorization from checkpoint5000 for at most2000additional
+updates, in1000-update blocks with exactly the same all-component/total rule.
+`train_all_reward_extension.py` validates the pinned lineage and restores all
+four checkpoint state trees without resetting sigma or changing rewards. It
+recomputes actual parent windows before an optional second block;7000 is a hard
+cap. Endpoint landing/re-jump diagnostics distinguish launch qualification from
+quiet stable recovery. Actual setup/results:
+[Exec V28](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_4.md).
+
+V28 stopped at7000 with every component and total within the prescribed5%
+flatness threshold. All96final CPU/Warp trials accepted triggers; zero qualified
+recoveries,6physical failures/90deadlines. A separate200Hz CPU.55m replay found
+13/16qualified launches,11with later commanded pushes, and a longest eligible
+quiet hold.025s versus required.200s. Launch credit/delay were zero after
+qualification. Flat rewards therefore do not imply learned landing. Budget
+exhausted; defaults unchanged. Full counts, caveats and provenance: Exec V28.
+
+Discussion-only post-touchdown playback tests are recorded in
+[Exec V29 and its report](../docs/plans/supplements/jump_controller/POST_TOUCHDOWN_INPUT_REPORT.md).
+With checkpoint7000, temporarily replacing only the actor elapsed-time input
+with−1 after first touchdown produced task-defined recovery in one CPU.55m
+trial; the internal clock, rewards and weights were unchanged. A.65m trial
+settled without later strong pushes but peaked.589m and remained launch-
+unqualified. This intervention is **not implemented in product playback or
+promoted as a default**; it is single-trial evidence, not a training/robustness
+claim. The preceding audit found no positive postqualification payments for
+later pushes, while prequalification retries remain reward-eligible.

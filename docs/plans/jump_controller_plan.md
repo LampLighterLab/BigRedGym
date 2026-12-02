@@ -1,8 +1,8 @@
 Goal: A jump controller conditioned on time since an event trigger and goal height.
-Status: Edit — V23 verified; reward plateau at5000, no valid launch — 2026-12-01
-Open questions: Launch discovery. V23 stopped by rule; progress commit approved, no archive.
+Status: Discussion — V29 playback verified; commit approved — 2026-12-02
+Open questions: Robust landing/height tracking; no archive.
 
-Latest actual Exec: [V22 onward](supplements/jump_controller/EXEC_CONTINUED_3.md).
+Latest actual Exec: [V28 onward](supplements/jump_controller/EXEC_CONTINUED_4.md).
 
 This is the authoritative execution copy. Earlier planning blockers below are superseded by the approved parameter sheet in this execution log.
 
@@ -698,9 +698,13 @@ components, readiness achievement and accepted-trigger counts directly—not
 only rolling reward windows—alongside jump/landing outcomes. No new experiment
 is authorized by this documentation update.
 
+## Extra 3 — launch progress
+
+[Approved math and experiment](supplements/jump_controller/EXTRA_LAUNCH_PROGRESS.md).
+
 ## 3. Refined steps
 
-These are implementer instructions, not executed work. Paths are relative to `BigRedGym/`. Phase advancement does not supply values for previously unanswered design questions.
+Instructions, not execution; paths are product-relative. Phase approval does not resolve missing settings.
 
 ### Setup
 

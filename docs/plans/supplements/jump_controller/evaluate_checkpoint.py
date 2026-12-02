@@ -200,11 +200,49 @@ def select_landing_qualification(run_dir: Path) -> dict:
     }
 
 
-def restore_launch_runtime(env, score_selection, exit_selection, landing_selection):
+def select_launch_reward_accounting(run_dir: Path) -> dict:
+    """V24/V25 must declare accounting; older artifacts mean integrated."""
+    landing = select_landing_qualification(run_dir)
+    path = Path(run_dir) / "branch_metadata.json"
+    if not path.exists():
+        return {
+            "launch_reward_accounting": "integrated",
+            "provenance": {"selection": "legacy_integrated_no_branch_metadata"},
+        }
+    metadata = json.loads(path.read_text())
+    expected = {
+        "launch_progress_integrated": "integrated",
+        "launch_progress_best": "best_progress",
+        "fresh_launch_progress": "best_progress",
+    }
+    study = metadata.get("study_kind")
+    if study in expected and metadata["branch"] != "concave_launch":
+        raise ValueError("Progress study requires concave_launch branch")
+    if "launch_reward_accounting" not in metadata:
+        if study in expected:
+            raise ValueError("Progress study requires launch_reward_accounting")
+        mode = "integrated"
+        selection = "legacy_integrated_branch_metadata_without_accounting"
+    else:
+        mode = metadata["launch_reward_accounting"]
+        # A progress intervention without its study identity is not a legacy run.
+        if mode != expected.get(study, "integrated"):
+            raise ValueError("Study and launch_reward_accounting disagree")
+        selection = "branch_metadata"
+    return {
+        "launch_reward_accounting": mode,
+        "provenance": landing["provenance"] | {"selection": selection},
+    }
+
+
+def restore_launch_runtime(
+    env, score_selection, exit_selection, landing_selection, accounting_selection
+):
     """Apply artifact runtime selectors before evaluation resets/steps."""
     env.set_launch_score_form(score_selection["launch_score_form"])
     env.set_launch_exit_mode(exit_selection["launch_exit_mode"])
     env.set_landing_qualification(landing_selection["landing_qualification"])
+    env.set_launch_reward_accounting(accounting_selection["launch_reward_accounting"])
 
 
 def finite(value, label):
@@ -248,7 +286,8 @@ def velocity_sampling_masks(
 class LaunchDiagnostics:
     """Accumulate snapshots and raw per-control-step integrals independently."""
 
-    def __init__(self, template):
+    def __init__(self, template, launch_reward_accounting="integrated"):
+        self.launch_reward_accounting = launch_reward_accounting
         self.max_active = torch.zeros_like(template)
         self.max_supported = torch.zeros_like(template)
         self.active_samples = torch.zeros_like(template, dtype=torch.long)
@@ -299,6 +338,14 @@ class LaunchDiagnostics:
         quadratic = float(self.quadratic_score_integral[index])
         concave = float(self.concave_score_integral[index])
         return {
+            "launch_reward_accounting": self.launch_reward_accounting,
+            "selected_launch_credit": integral,
+            "selected_credit_caveat": (
+                "best_progress is discrete bounded credit, not an integrated score; "
+                "its credit/duration is not a comparable launch score/rate. "
+                "raw_launch_velocity_integral_s is a historical selected-credit "
+                "alias; common linear/quadratic/concave integrals stay physical."
+            ),
             "max_active_upward_world_base_velocity_control_sampled_m_s": (
                 float(self.max_active[index]) if self.active_samples[index] else None
             ),
@@ -348,7 +395,9 @@ def evaluate_case(env, runner, height, seconds):
     apex = torch.zeros_like(env.ready)
     apex_height = torch.zeros_like(env.peak_height)
     touchdown = torch.zeros_like(env.ready)
-    launch_diagnostics = LaunchDiagnostics(env.peak_height)
+    launch_diagnostics = LaunchDiagnostics(
+        env.peak_height, env.launch_reward_accounting
+    )
     reward_cfg = runner.critic_cfg["reward"]
     families = dict(FAMILIES)
     launch_terms = {"jump_launch_velocity", "jump_launch_delay"}
@@ -589,6 +638,7 @@ def main():
     score_selection = select_launch_score_form(path.parent)
     exit_selection = select_launch_exit_mode(path.parent)
     landing_selection = select_landing_qualification(path.parent)
+    accounting_selection = select_launch_reward_accounting(path.parent)
     source_configs = {"env": class_to_dict(env_cfg), "runner": class_to_dict(train_cfg)}
     env_cfg.env.num_envs = args.replicas
     env_cfg.seed = args.seed
@@ -603,7 +653,13 @@ def main():
     env = task_registry.make_env("go2jump", env_cfg, args.device, True, "mujoco")
     try:
         # Constructor has no active event; select before any evaluation reset.
-        restore_launch_runtime(env, score_selection, exit_selection, landing_selection)
+        restore_launch_runtime(
+            env,
+            score_selection,
+            exit_selection,
+            landing_selection,
+            accounting_selection,
+        )
         runner = task_registry.make_alg_runner(env, train_cfg)
         runner.load(path, load_optimizer=False)
         runner.switch_to_eval()
@@ -622,6 +678,8 @@ def main():
             "launch_exit_mode_selection": exit_selection["provenance"],
             "landing_qualification": env.landing_qualification,
             "landing_qualification_selection": landing_selection["provenance"],
+            "launch_reward_accounting": env.launch_reward_accounting,
+            "launch_reward_accounting_selection": accounting_selection["provenance"],
             "task_source_sha256": task_source_hash,
             "command": shlex.join([sys.executable, *sys.argv]),
             "revision": subprocess.check_output(
@@ -677,7 +735,8 @@ def main():
                     "of confirmed flight, landing, and final success"
                 ),
                 "reward": (
-                    "weighted dt-integrated; ordinary ~terminated, terminal terminated"
+                    "weighted; ordinary ~terminated, terminal terminated; readiness "
+                    "and best-progress launch credit are discrete payments"
                 ),
                 "reward_window": (
                     "post-reset settling/wait through first final done or horizon"
@@ -727,6 +786,10 @@ def main():
                     "interpretation": (
                         "duration-weighted selected launch score, not a "
                         "physical velocity peak; null when launch duration is zero"
+                        if env.launch_reward_accounting == "integrated"
+                        else "selected discrete best-progress credit / duration; "
+                        "NOT a comparable integrated launch score/rate or physical "
+                        "velocity peak; null when launch duration is zero"
                     ),
                     "duration": (
                         "launch_duration_s = sum(-raw launch_delay); "

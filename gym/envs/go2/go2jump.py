@@ -29,10 +29,34 @@ class Go2Jump(Go2Trot):
         self._interactive = False
         self._constructing = True
         self._launch_score_form = "quadratic"
+        self._launch_reward_accounting = "integrated"
         self._launch_exit_mode = "contact"
         self._landing_qualification = "legacy"
         super().__init__(cfg, device, headless, backend)
         self._constructing = False
+
+    @property
+    def launch_reward_accounting(self):
+        return self._launch_reward_accounting
+
+    def set_launch_reward_accounting(self, mode):
+        """Select time integration or discrete best-score improvements.
+
+        This runtime-only selector persists across resets and must be saved by
+        study callers. Changes are forbidden while any event is active; selecting
+        the current mode is a no-op. Selection never clears launch history.
+        """
+        if not isinstance(mode, str) or mode not in ("integrated", "best_progress"):
+            raise ValueError(
+                "launch reward accounting must be 'integrated' or 'best_progress'"
+            )
+        if mode == self._launch_reward_accounting:
+            return
+        if self.active.any():
+            raise ValueError(
+                "cannot change launch reward accounting during an active event"
+            )
+        self._launch_reward_accounting = mode
 
     @property
     def launch_score_form(self):
@@ -131,6 +155,7 @@ class Go2Jump(Go2Trot):
         self._recovery_complete = torch.zeros_like(self.ready)
         self._readiness_achieved = torch.zeros_like(self.ready)
         self._ready_best = torch.zeros_like(self.peak_height)
+        self._launch_best = torch.zeros_like(self.peak_height)
         self._ready_completion_paid = torch.zeros_like(self.ready)
         self._ready_progress_pulse = torch.zeros_like(self.peak_height)
         self._ready_completion_pulse = torch.zeros_like(self.peak_height)
@@ -205,6 +230,7 @@ class Go2Jump(Go2Trot):
             self._recovery_complete,
             self._readiness_achieved,
             self._ready_best,
+            self._launch_best,
             self._ready_completion_paid,
             self._ready_progress_pulse,
             self._ready_completion_pulse,
@@ -526,7 +552,27 @@ class Go2Jump(Go2Trot):
                 linear_score if self._launch_score_form == "linear" else quadratic_score
             )
         # Reaching the requested height while supported is not jump activation.
-        self._integrals["launch_velocity"].add_(launch * (rise > 0.0) * score * dt)
+        eligible = launch & (rise > 0.0)
+        best = torch.where(
+            eligible, torch.maximum(self._launch_best, ratio), self._launch_best
+        )
+        if self._launch_reward_accounting == "integrated":
+            self._integrals["launch_velocity"].add_(launch * (rise > 0.0) * score * dt)
+        else:
+            if self._launch_score_form == "concave":
+                increment = (2.0 * best - best.square()) - (
+                    2.0 * self._launch_best - self._launch_best.square()
+                )
+            elif self._launch_score_form == "linear":
+                increment = best - self._launch_best
+            else:
+                increment = best.square() - self._launch_best.square()
+            # Discrete progress is NOT physics-time integrated. The reader's
+            # control-dt division compensates the runner's reward multiplication.
+            self._integrals["launch_velocity"].add_(increment)
+        # Retain eligible history in either mode; changing selectors cannot
+        # rearm credit. Only an episode reset clears the per-world maximum.
+        self._launch_best[:] = best
         # Integrate all counterfactual scores at physics frequency, independent
         # of the selected reward. These are diagnostics, not reward readers.
         self._integrals["launch_linear_score"].add_(

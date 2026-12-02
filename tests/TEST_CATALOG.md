@@ -1,5 +1,10 @@
 # Regression test catalog
 
+V28 `test_go2jump_all_reward_extension.py` protects the newly authorized
+checkpoint5000 lineage, unchanged all-term stopping rule, recomputed child
+eligibility and7000cap. Restoration/metadata tests do not establish learned
+landing; endpoint physics and phase-resolved trajectories are separate evidence.
+
 This catalog records the purpose and review disposition of the portable unit
 tests and the colocated `gym` and `learning` tests. It is a behavior review, not
 a test-count target. Historical case inventories and timing reports were
@@ -10,6 +15,31 @@ limitations and evidence boundaries are recorded in
 ## Reading the review
 
 ### Triggered Go2 jumps
+
+`test_go2jump_all_reward_plateau.py` covers V27 signed per-term/total-reward
+flatness, complete finite keysets, near-zero denominator floor, recomputed child
+gates and bounded new lineage from checkpoint2000. All-flat logs do not mean
+learned landing: zero payments are flat but unearned. Real endpoint evidence
+and actual stopping decisions belong to Exec V27.
+
+`test_go2jump_progress_plateau.py` protects V26 bounded continuation of the
+fresh best-progress artifact: pinned parent/config/accounting, exact restored
+state audits, recursive lineage and recomputed plateau gates, stage budgets
+and hardcap4000, truthful small-world preparation. Wiring/gate correctness is
+not evidence of physical convergence or stable landing; Exec V26 records that.
+
+V25 `test_go2jump_fresh_progress.py` protects fresh best-progress initialization,
+empty optimizers/no checkpoint, launch10 and unchanged readiness/delay/PPO,
+saved-config override persistence, truthful preparation geometry and strict
+runtime accounting metadata. These wiring tests do not prove absence of
+wobbling or reward plateau; fixed-budget training and200Hz replay are separate.
+
+V24 `test_go2jump_launch_progress.py` protects best-attained launch-credit
+accounting: one-event cap, repeated-pulse/no-farming history, partial resets,
+finite math, selectors, dt compensation, unchanged delay and raw diagnostics.
+`test_go2jump_progress_study.py` protects matched checkpoint5000 forks and saved
+runtime accounting, restoration/configuration/budget audits. Correct accounting
+does not establish physical launch discovery; Exec V24 records the real study.
 
 `test_go2jump_plateau_extension.py` protects the separately authorized V23 cap:
 pinned checkpoint4000, recomputed prior-stage stopping decisions and immutable

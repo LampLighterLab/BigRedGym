@@ -1331,3 +1331,39 @@ reward plateau rule or valid launch; budget exhausted. Details in Exec V22 of th
 Stopped at5000 after1.49% reward growth met the fixed plateau rule; ascent increased
 but no valid launch/qualified landing. Details in Exec V23 of the
 [jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — best-attained launch progress
+
+Paired1000-update forks improved progress-policy ascent and removed non-record
+payments, but bobbing and zero valid launches persist. Details in Exec V24 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-01] Edit — fresh best-progress training
+
+Fresh1000 is not reward-plateaued; real push/flight replaces repeated prelaunch
+bobbing, but landing oscillation and failures remain. Results in Exec V25 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-02] Edit — bounded fresh-progress continuation
+
+Stopped at2000 by the fixed plateau rule; stronger ascent and some .55m valid
+launches, but no qualified recovery. Execution/results in Exec V26 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-02] Edit — all-reward plateau continuation
+
+Reached5000cap; terminal-contact cost still improves, no qualified recovery.
+Execution/results in Exec V27 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-02] Edit — bounded all-reward extension
+
+All rewards flat at7000 after2000additional updates; renewed pushes still
+interrupt landing, with no qualified recovery. Results in Exec V28 of the
+[jump controller plan](plans/jump_controller_plan.md).
+
+## [2026-12-02] Discussion — post-touchdown incentives and time-input playback
+
+Actor-only time−1 after first touchdown enables one.55m recovery; .65m settles
+but misses launch qualification. No training; audit and tests in Exec V29 of the
+[jump controller plan](plans/jump_controller_plan.md).

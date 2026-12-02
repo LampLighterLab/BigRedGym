@@ -1,5 +1,6 @@
 """Synthetic evaluator diagnostics; no simulator or learned-policy evidence."""
 
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -12,8 +13,133 @@ from docs.plans.supplements.jump_controller.evaluate_checkpoint import (
     select_landing_qualification,
     select_launch_exit_mode,
     select_launch_score_form,
+    select_launch_reward_accounting,
     velocity_sampling_masks,
 )
+
+
+@pytest.mark.parametrize(
+    "study,mode",
+    [
+        ("launch_progress_integrated", "integrated"),
+        ("launch_progress_best", "best_progress"),
+    ],
+)
+def test_v24_accounting_restored_with_all_selectors_before_reset(tmp_path, study, mode):
+    metadata = {
+        "study_kind": study,
+        "branch": "concave_launch",
+        "launch_score_form": "concave",
+        "launch_exit_mode": "contact_and_velocity",
+        "landing_qualification": "valid_launch",
+        "launch_reward_accounting": mode,
+    }
+    path = tmp_path / "branch_metadata.json"
+    path.write_text(json.dumps(metadata))
+    calls = []
+    env = SimpleNamespace(
+        set_launch_score_form=lambda v: calls.append(("score", v)),
+        set_launch_exit_mode=lambda v: calls.append(("exit", v)),
+        set_landing_qualification=lambda v: calls.append(("landing", v)),
+        set_launch_reward_accounting=lambda v: calls.append(("accounting", v)),
+        reset=lambda: calls.append(("reset", None)),
+    )
+    selected = select_launch_reward_accounting(tmp_path)
+    assert selected["provenance"]["branch"] == "concave_launch"
+    assert (
+        selected["provenance"]["sha256"]
+        == hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    restore_launch_runtime(
+        env,
+        select_launch_score_form(tmp_path),
+        select_launch_exit_mode(tmp_path),
+        select_landing_qualification(tmp_path),
+        selected,
+    )
+    env.reset()
+    assert calls == [
+        ("score", "concave"),
+        ("exit", "contact_and_velocity"),
+        ("landing", "valid_launch"),
+        ("accounting", mode),
+        ("reset", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "study", ["launch_progress_integrated", "launch_progress_best"]
+)
+@pytest.mark.parametrize("value", [None, "wrong", 1, [], "opposite"])
+def test_v24_missing_or_invalid_accounting_rejected(tmp_path, study, value):
+    metadata = {
+        "study_kind": study,
+        "branch": "concave_launch",
+        "launch_score_form": "concave",
+        "launch_exit_mode": "contact_and_velocity",
+        "landing_qualification": "valid_launch",
+    }
+    if value is not None:
+        metadata["launch_reward_accounting"] = (
+            ("best_progress" if study == "launch_progress_integrated" else "integrated")
+            if value == "opposite"
+            else value
+        )
+    (tmp_path / "branch_metadata.json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="launch_reward_accounting"):
+        select_launch_reward_accounting(tmp_path)
+
+
+def test_progress_accounting_cannot_hide_under_old_or_wrong_branch(tmp_path):
+    metadata = {
+        "study_kind": "launch_progress_best",
+        "branch": "concave_control",
+        "launch_score_form": "quadratic",
+        "launch_exit_mode": "contact_and_velocity",
+        "landing_qualification": "valid_launch",
+        "launch_reward_accounting": "best_progress",
+    }
+    path = tmp_path / "branch_metadata.json"
+    path.write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="concave_launch"):
+        select_launch_reward_accounting(tmp_path)
+    metadata["study_kind"] = "old_study"
+    path.write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="disagree"):
+        select_launch_reward_accounting(tmp_path)
+
+
+@pytest.mark.parametrize("branch", [None, "control", "half", "concave_launch"])
+def test_accounting_explicit_legacy_integrated_provenance(tmp_path, branch):
+    if branch is not None:
+        metadata = {"branch": branch}
+        if branch == "concave_launch":
+            metadata.update(
+                launch_score_form="concave",
+                launch_exit_mode="contact_and_velocity",
+                landing_qualification="valid_launch",
+            )
+        (tmp_path / "branch_metadata.json").write_text(json.dumps(metadata))
+    selected = select_launch_reward_accounting(tmp_path)
+    assert selected["launch_reward_accounting"] == "integrated"
+    assert "legacy_integrated" in selected["provenance"]["selection"]
+
+
+def test_progress_diagnostics_preserve_common_physics_integrals():
+    diagnostics = LaunchDiagnostics(torch.zeros(1), "best_progress")
+    diagnostics.velocity_integral[0] = 0.75
+    diagnostics.launch_duration[0] = 0.5
+    diagnostics.linear_score_integral[0] = 0.2
+    diagnostics.quadratic_score_integral[0] = 0.3
+    diagnostics.concave_score_integral[0] = 0.4
+    summary = diagnostics.summary(0)
+    assert summary["launch_reward_accounting"] == "best_progress"
+    assert summary["selected_launch_credit"] == 0.75
+    assert "not a comparable" in summary["selected_credit_caveat"]
+    assert summary["raw_launch_velocity_integral_s"] == 0.75
+    assert summary["raw_launch_linear_score_integral_s"] == pytest.approx(0.2)
+    assert summary["raw_launch_quadratic_score_integral_s"] == pytest.approx(0.3)
+    assert summary["raw_launch_concave_score_integral_s"] == pytest.approx(0.4)
 
 
 def test_control_sampling_masks_match_launch_phase_and_stop_after_done():
@@ -346,17 +472,20 @@ def test_concave_metadata_requires_exact_selectors(tmp_path, branch, field, miss
         set_launch_score_form=lambda v: calls.append(("score", v)),
         set_launch_exit_mode=lambda v: calls.append(("exit", v)),
         set_landing_qualification=lambda v: calls.append(("landing", v)),
+        set_launch_reward_accounting=lambda v: calls.append(("accounting", v)),
     )
     restore_launch_runtime(
         env,
         select_launch_score_form(tmp_path),
         select_launch_exit_mode(tmp_path),
         select_landing_qualification(tmp_path),
+        select_launch_reward_accounting(tmp_path),
     )
     assert calls == [
         ("score", metadata["launch_score_form"]),
         ("exit", "contact_and_velocity"),
         ("landing", "valid_launch"),
+        ("accounting", "integrated"),
     ]
     assert env.num_envs == 16  # Never restore the 4096 training worlds.
     if missing:
@@ -475,14 +604,21 @@ def test_exit_metadata_restore_runtime(tmp_path, branch, mode):
         set_launch_score_form=lambda value: calls.append(("score", value)),
         set_launch_exit_mode=lambda value: calls.append(("exit", value)),
         set_landing_qualification=lambda value: calls.append(("landing", value)),
+        set_launch_reward_accounting=lambda v: calls.append(("accounting", v)),
     )
     restore_launch_runtime(
         env,
         select_launch_score_form(tmp_path),
         selected,
         select_landing_qualification(tmp_path),
+        select_launch_reward_accounting(tmp_path),
     )
-    assert calls == [("score", "quadratic"), ("exit", mode), ("landing", "legacy")]
+    assert calls == [
+        ("score", "quadratic"),
+        ("exit", mode),
+        ("landing", "legacy"),
+        ("accounting", "integrated"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -634,6 +770,7 @@ def test_landing_metadata_restores_before_reset(tmp_path, branch, mode):
         set_launch_score_form=lambda v: calls.append(("score", v)),
         set_launch_exit_mode=lambda v: calls.append(("exit", v)),
         set_landing_qualification=lambda v: calls.append(("landing", v)),
+        set_launch_reward_accounting=lambda v: calls.append(("accounting", v)),
         reset=lambda: calls.append(("reset", None)),
     )
     restore_launch_runtime(
@@ -641,12 +778,14 @@ def test_landing_metadata_restores_before_reset(tmp_path, branch, mode):
         select_launch_score_form(tmp_path),
         select_launch_exit_mode(tmp_path),
         selected,
+        select_launch_reward_accounting(tmp_path),
     )
     env.reset()
     assert calls == [
         ("score", "quadratic"),
         ("exit", "contact_and_velocity"),
         ("landing", mode),
+        ("accounting", "integrated"),
         ("reset", None),
     ]
 

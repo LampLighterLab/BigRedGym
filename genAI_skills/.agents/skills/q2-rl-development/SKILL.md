@@ -95,6 +95,15 @@ also accumulate credit. Evaluate fixed intermediate checkpoints using physical
 upward maxima, valid takeoffs and common diagnostic score math; select the final
 checkpoint in advance rather than cherry-picking a transient oscillation.
 
+For best-attained launch shaping, separate accounting from score form and exit
+criteria. Pay increments of the selected score of historical best clipped ratio,
+not repeated time occupancy; persist/reset history only per world/event reset.
+Discrete progress increments must not receive physics dt and must compensate
+the runner's control-dt multiplier exactly once. Preserve raw integrated common
+diagnostics, delay and qualification. A bounded payment and an integrated rate
+are not weight-scale equivalent; anti-farming correctness alone is not evidence
+of better learned motion. Persist accounting in runtime metadata.
+
 For exploration-reset ablations, restore and audit the checkpoint before changing
 the actor's state-independent `std` Parameter in place under `torch.no_grad()`.
 Keep Parameter identity and learnability; clearing its optimizer entry is a
