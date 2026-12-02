@@ -15,7 +15,7 @@ from typing import Sequence
 import numpy as np
 
 
-LEG_NAMES = ("RF", "LF", "RH", "LH")
+LEG_NAMES = ("FL", "FR", "RL", "RR")
 GAIT_PHASES = {
     "Trot": (math.pi, math.pi, 0.0),
     "Pace": (math.pi, 0.0, math.pi),

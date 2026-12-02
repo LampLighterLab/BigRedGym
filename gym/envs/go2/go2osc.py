@@ -1,5 +1,4 @@
 import math
-
 import torch
 
 from gym.envs.go2.go2 import Go2
@@ -7,58 +6,47 @@ from gym.utils.sampling import masked_update
 
 
 class Go2Osc(Go2):
-    """ORC(111) oscillator dynamics and phase rewards for Go2.
+    """
+    Go2Osc implemented based on the Emergent Gaits paper
+    
+    ORC(111) oscillator dynamics and phase rewards for Go2
 
-    ``cfg.osc`` supplies the reference command-schedule and noise parameters.
-    Phases reset independently; rewards use continuous phases and foot forces.
-    Forward commands are discrete centers plus ``cfg.commands.var`` noise.
-    Leg-indexed oscillator buffers use the paper order: RF, LF, RH, LH.
+        for mental sanity: 
+            paper leg naming convention vs code (from URDF): 
+            "RF" = "FR", "LF" = "FL", "RH" = "RR", "LH" = "RL"
+
+
+        All per-leg tensors use (FL, FR, RL, RR)
     """
 
-    LEG_NAMES = ("RF", "LF", "RH", "LH")
-    _ASSET_LEG_PREFIXES = {"RF": "FR", "LF": "FL", "RH": "RR", "LH": "RL"}
+    # inherited order from LeggedRobot
+    LEG_NAMES = ("FL", "FR", "RL", "RR")
 
     def _init_buffers(self):
         super()._init_buffers()
-        if self.feet_indices.numel() != 4:
-            raise ValueError("Go2Osc requires exactly four feet in the robot layout")
+        
+        self._gravity_magnitude = 9.81  # m/s^2
 
-        gravity = getattr(getattr(self.cfg, "sim", None), "gravity", (0, 0, -9.81))
-        self._gravity_magnitude = math.hypot(*gravity)
-        if (
-            self.cfg.asset.disable_gravity
-            or not math.isfinite(self._gravity_magnitude)
-            or self._gravity_magnitude <= 0
-        ):
-            raise ValueError("Go2Osc requires nonzero gravity to normalize GRFs")
-
-        # Resolve the paper's leg labels to Go2 asset bodies and joints.
-        leg_prefixes = [self._ASSET_LEG_PREFIXES[leg] for leg in self.LEG_NAMES]
-        foot_names = [f"{prefix}_foot" for prefix in leg_prefixes]
-        self._oscillator_feet_indices = torch.tensor(
-            self.robot_layout.body_indices(foot_names),
-            device=self.device,
-            dtype=torch.long,
-        )
+        # phi : each leg's phase angle [rad]
         self.oscillators = torch.zeros(self.num_envs, 4, device=self.device)
+        # phi dot [rad/s]
         self.oscillators_vel = torch.zeros_like(self.oscillators)
+        # [cos_FL, cos_FR, cos_RL, cos_RR, sin_FL, sin_FR, sin_RL, sin_RR]
         self.oscillator_obs = torch.zeros(self.num_envs, 8, device=self.device)
         self.grf = torch.zeros_like(self.oscillators)
+        # nominal frequency [Hz]
         self.osc_omega = torch.full(
             (self.num_envs, 1),
             self.cfg.osc.omega_stop,
             device=self.device,
             dtype=self.oscillators.dtype,
         )
+        # sigma -- strength of force feedback
         self.osc_coupling = torch.full_like(self.osc_omega, self.cfg.osc.coupling_stop)
+        # xi -- offset in feedback term
         self.osc_offset = torch.full_like(self.osc_omega, self.cfg.osc.offset)
-        command_centers = torch.tensor(
-            self.command_ranges["lin_vel_x"], device=self.device, dtype=torch.float
-        )
-        if command_centers.ndim != 1 or command_centers.numel() == 0:
-            raise ValueError("Forward command centers must be a nonempty sequence")
 
-        hip_names = [f"{prefix}_hip_joint" for prefix in leg_prefixes]
+        hip_names = [f"{leg}_hip_joint" for leg in self.LEG_NAMES]
         self._hip_indices = torch.tensor(
             self.robot_layout.dof_indices(hip_names),
             device=self.device,
@@ -66,11 +54,16 @@ class Go2Osc(Go2):
         )
         self._update_oscillator_observations()
 
+    # _____________________ About the reset_mask: __________________
+    # reset_mask : tells which simulated robots need episodes reset 
+    # [True, False, ... True] etc. : True resets all four oscillators of the robot 
+    # reset_mask shape: (num_envs) = number of robots training in parallel 
+
     def _reset_idx(self, reset_mask):
         if not reset_mask.any():
             return
         super()._reset_idx(reset_mask)
-        # The PD controller adds the nominal pose to these position offsets.
+        # The PD controller adds the nominal pose to these position offsets
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
 
@@ -81,57 +74,66 @@ class Go2Osc(Go2):
     def _reset_oscillators(self, reset_mask):
         phases = torch.rand_like(self.oscillators) * (2 * math.pi)
         masked_update(self.oscillators, phases, reset_mask)
-        # Reset contacts may be stale until the backend takes a physics step.
+        # Reset contacts may be stale until the backend takes a physics step
         self.grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         masked_update(self.oscillators_vel, self._compute_phase_velocity(), reset_mask)
         self._update_oscillator_observations(reset_mask)
 
+
     def _compute_grf(self, grf_norm=True):
-        """Return RF, LF, RH, LH force magnitudes, optionally divided by weight."""
-        forces = self.contact_forces.index_select(1, self._oscillator_feet_indices)
+        """Return FL, FR, RL, RR force magnitudes, optionally divided by body weight"""
+        forces = self.contact_forces[:, self.feet_indices, :]
         magnitudes = torch.linalg.vector_norm(forces, dim=-1)
         if not grf_norm:
             return magnitudes
-        # Read applied masses here: startup randomization runs after buffer setup.
+        # each robot's weight 
+        # weight of Go2 with mass randomization applied to individual robots 
         weight = self._backend.link_mass.sum(dim=1, keepdim=True)
         weight = weight * self._gravity_magnitude
+        # F_GRF is between [0,1] in paper
         return (magnitudes / weight).clamp(0.0, 1.0)
 
-    def _update_oscillator_parameters(self, reset_mask=None):
-        """Apply the command-dependent frequency and feedback schedule, Eq. (5)."""
-        osc = self.cfg.osc
-        speed = self.commands[:, :1].abs()
-        stopped = speed <= osc.stop_threshold
-        moving_speed = (speed - osc.stop_threshold).clamp_min(0.0)
-        omega = torch.where(
-            stopped,
-            osc.omega_stop,
-            (osc.omega_step + osc.omega_slope * moving_speed).clamp(0.0, osc.omega_max),
-        )
-        coupling = torch.where(
-            stopped,
-            osc.coupling_stop,
-            (osc.coupling_step + osc.coupling_slope * moving_speed).clamp(
-                0.0, osc.coupling_max
-            ),
-        )
-        offset = stopped.to(self.oscillators.dtype) * osc.offset
-        if osc.omega_var > 0:
-            omega = omega + torch.randn_like(omega) * osc.omega_var
-        if osc.coupling_var > 0:
-            coupling = coupling + torch.randn_like(coupling) * osc.coupling_var
-        omega = omega.clamp_min(0.1)
-        coupling = coupling.clamp_min(0.0)
 
+    # omega = nominal oscillator frequency [Hz]
+    # sigma = coupling -- strength of feedback from foot's GRF 
+    # xi = used to enable stnding
+    def _update_oscillator_parameters(self, reset_mask=None):
+        """Set omega, sigma, and xi from commanded forward speed, Eq. (5)."""
+        osc = self.cfg.osc
+        abs_vx = self.commands[:, :1].abs() # magnitude of commanded forward velocity
+        low_speed = abs_vx <= osc.stop_threshold
+
+        ## Python FYI:
+        #  torch.where(condition, value_if_true, value_if_false)
+        #  clamp_max : allow up to max
+
+        # omega = 1 at low speed; otherwise min(1.5 + |vx|, 4).
+        omega = torch.where(low_speed,
+            osc.omega_stop,
+            (osc.omega_base + abs_vx).clamp_max(osc.omega_max),
+        )
+
+        # sigma = 4 at low speed; otherwise 1.
+        sigma = torch.where(low_speed,
+            osc.coupling_stop,
+            osc.coupling_move,
+        )
+
+        # xi = 1 at low speed; otherwise 0.
+        xi = torch.where(low_speed, osc.offset, 0.0)
+
+        # Store parameters for all robots or only the selected robots
         for target, value in (
             (self.osc_omega, omega),
-            (self.osc_coupling, coupling),
-            (self.osc_offset, offset),
+            (self.osc_coupling, sigma),
+            (self.osc_offset, xi),
         ):
             if reset_mask is None:
                 target.copy_(value)
             else:
                 masked_update(target, value, reset_mask)
+
+
 
     def _pre_decimation_step(self):
         super()._pre_decimation_step()
@@ -141,70 +143,112 @@ class Go2Osc(Go2):
         super()._post_physics_step()
         self._step_oscillators(self.dt / self.cfg.control.decimation)
 
+
+
     def _compute_phase_velocity(self):
-        feedback = (
-            self.osc_coupling
-            * self.grf
-            * (torch.cos(self.oscillators) + self.osc_offset)
-        )
-        return 2 * math.pi * (self.osc_omega - feedback)
+        """Compute phase velocity using Eq. (4)"""
+        phi = self.oscillators
+        omega = self.osc_omega
+        sigma = self.osc_coupling
+        F_grf = self.grf
+        xi = self.osc_offset
+
+        phi_dot = 2 * math.pi * (omega - sigma * F_grf * (torch.cos(phi) + xi))
+        return phi_dot
+    
 
     def _step_oscillators(self, dt=None):
-        """Advance Eq. (4) with fresh foot forces at the physics timestep."""
+        """Advance oscillator phases using Eq. (4)."""
         if dt is None:
             dt = self.dt / self.cfg.control.decimation
-        self.grf.copy_(self._compute_grf())
-        velocity = self._compute_phase_velocity()
-        if self.cfg.osc.process_noise_std > 0:
-            # Reference process noise is in cycles/s, before conversion to rad/s.
-            velocity += (
-                2
-                * math.pi
-                * self.cfg.osc.process_noise_std
-                * torch.randn_like(velocity)
-            )
-        self.oscillators_vel.copy_(velocity)
-        self.oscillators.add_(velocity * dt).remainder_(2 * math.pi)
+
+        self.grf = self._compute_grf()
+        self.oscillators_vel = self._compute_phase_velocity()
+
+        self.oscillators = (
+            self.oscillators + self.oscillators_vel * dt
+        ) % (2 * math.pi)
+
         self._update_oscillator_observations()
 
     def _update_oscillator_observations(self, reset_mask=None):
-        observations = torch.cat(
-            (torch.cos(self.oscillators), torch.sin(self.oscillators)), dim=1
-        )
+        """ convert four phase angles into observations for the policy: 
+        [cos_FL, cos_FR, cos_RL, cos_RR, sin_FL, sin_FR, sin_RL, sin_RR]"""
+        phi = self.oscillators
+        observations = torch.cat((phi.cos(), phi.sin()), dim=1)
+
         if reset_mask is None:
-            self.oscillator_obs.copy_(observations)
+            self.oscillator_obs = observations
         else:
             masked_update(self.oscillator_obs, observations, reset_mask)
 
     def _resample_commands(self, command_mask):
-        """Sample reference-style command centers, noise, and standing cases."""
+        """ Choose new movement commands for selected robots
+            Each command : [vx, vy, yaw_rate]
+        """
         if not command_mask.any():
             return
-        candidate = torch.empty_like(self.commands)
-        centers = torch.tensor(
-            self.command_ranges["lin_vel_x"], device=self.device, dtype=torch.float
-        )
-        indices = torch.randint(centers.numel(), (self.num_envs,), device=self.device)
-        candidate[:, 0] = (
-            centers[indices] + torch.randn_like(candidate[:, 0]) * self.cfg.commands.var
-        )
-        candidate[:, 1] = (
-            2 * torch.rand(self.num_envs, device=self.device) - 1
-        ) * self.command_ranges["lin_vel_y"]
-        candidate[:, 2] = (
-            2 * torch.rand(self.num_envs, device=self.device) - 1
-        ) * self.command_ranges["yaw_vel"]
 
-        if 0.0 in self.command_ranges["lin_vel_x"]:
-            # Independently include forward-only, rotation-only, and zero commands.
-            candidate[:, 1:] *= torch.rand(self.num_envs, 1, device=self.device) < 0.8
-            candidate[:, :2] *= torch.rand(self.num_envs, 1, device=self.device) < 0.8
-            candidate *= torch.rand(self.num_envs, 1, device=self.device) < 0.9
-        masked_update(self.commands, candidate, command_mask)
+        ranges = self.command_ranges
+        new_commands = torch.empty_like(self.commands)
+
+        # Forward velocity: 
+        # choose a center + add Gaussian noise (based on MIT cheetah)
+        centers = self.commands.new_tensor(ranges["lin_vel_x"])
+        choice = torch.randint(len(centers), (self.num_envs,), device=self.device)
+        noise = torch.randn_like(new_commands[:, 0]) * self.cfg.commands.var
+        new_commands[:, 0] = centers[choice] + noise
+
+        # Lateral velocity and yaw rate.
+        new_commands[:, 1].uniform_(-ranges["lin_vel_y"], ranges["lin_vel_y"])
+        new_commands[:, 2].uniform_(-ranges["yaw_vel"], ranges["yaw_vel"])
+
+        # Apply sampled commands only to selected robots.
+        masked_update(self.commands, new_commands, command_mask)
+
+        # MIT Cheetah command cases
+        if 0 in self.cfg.commands.ranges.lin_vel_x:
+            # 20% chance: keep only the forward command.
+            drop = command_mask.unsqueeze(1) & (
+                torch.rand(self.num_envs, 1, device=self.device) >= 0.8
+            )
+            self.commands[:, 1:].masked_fill_(drop, 0.0)
+
+            # 20% chance: keep only the rotation command.
+            drop = command_mask.unsqueeze(1) & (
+                torch.rand(self.num_envs, 1, device=self.device) >= 0.8
+            )
+            self.commands[:, :2].masked_fill_(drop, 0.0)
+
+            # 10% chance: set all commands to zero.
+            drop = command_mask.unsqueeze(1) & (
+                torch.rand(self.num_envs, 1, device=self.device) >= 0.9
+            )
+            self.commands.masked_fill_(drop, 0.0)
+
+        # Update oscillator parameters using the final commands
         self._update_oscillator_parameters(command_mask)
         masked_update(
-            self.oscillators_vel, self._compute_phase_velocity(), command_mask
+            self.oscillators_vel,
+            self._compute_phase_velocity(),
+            command_mask,
         )
+
+
+    ## ______________________ REWARDS ________________________ ## 
+
+    """
+    Inherited rewards from Go2: 
+        - linear command tracking
+        - angular command tracking 
+        - orientation 
+        - min base height 
+
+    Inherited rewards from LeggedRobot: 
+        - squared torques
+        - body-contact termination penalty
+    
+    """
 
     def _reward_swing_grf(self):
         """Penalize loading during positive-sine swing."""

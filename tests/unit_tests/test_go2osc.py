@@ -79,7 +79,7 @@ def _weight(env):
 def _paper_foot_indices(env):
     return [
         env.robot_layout.body_names.index(name)
-        for name in ("FR_foot", "FL_foot", "RR_foot", "RL_foot")
+        for name in ("FL_foot", "FR_foot", "RL_foot", "RR_foot")
     ]
 
 
@@ -163,8 +163,8 @@ def test_grf_uses_vector_norm_clipping_and_live_per_environment_mass(env):
     torch.testing.assert_close(env._compute_grf()[0], expected[0])
 
 
-def test_paper_leg_order_aligns_named_forces_phase_feedback_and_observations(env):
-    assert env.LEG_NAMES == ("RF", "LF", "RH", "LH")
+def test_go2_leg_order_aligns_named_forces_phase_feedback_and_observations(env):
+    assert env.LEG_NAMES == ("FL", "FR", "RL", "RR")
     native_feet = tuple(
         env.robot_layout.body_names[index] for index in env.feet_indices.tolist()
     )
@@ -177,10 +177,10 @@ def test_paper_leg_order_aligns_named_forces_phase_feedback_and_observations(env
     )
     env.contact_forces.zero_()
     for name, fraction in (
-        ("FR_foot", 0.1),
-        ("FL_foot", 0.2),
-        ("RR_foot", 0.3),
-        ("RL_foot", 0.4),
+        ("FL_foot", 0.1),
+        ("FR_foot", 0.2),
+        ("RL_foot", 0.3),
+        ("RR_foot", 0.4),
     ):
         index = env.robot_layout.body_names.index(name)
         env.contact_forces[:, index, 2] = _weight(env)[:, 0] * fraction

@@ -21,31 +21,29 @@ class Go2OscCfg(Go2Cfg):
         desired_sim_frequency = 500
 
     class osc:
-        # Eq. (5): moving omega is 2 + (|vx| - 0.5), capped at 4 Hz.
+        # Eq. (5): low-speed 
         stop_threshold = 0.5
         omega_stop = 1.0
-        omega_step = 2.0
-        omega_slope = 1.0
-        omega_max = 4.0
-        coupling_stop = 4.0
-        coupling_step = 1.0
-        coupling_slope = 0.0
-        coupling_max = 1.0
-        offset = 1.0
+        coupling_stop = 4.0  # sigma
+        offset = 1.0       # xi
 
-        # Reference standard deviations; set all three to zero for diagnostics.
-        omega_var = 0.25
-        coupling_var = 0.25
-        process_noise_std = 0.25
+        # Eq. (5): moving 
+        omega_base = 1.5
+        omega_max = 4.0
+        coupling_move = 1.0  # sigma; xi is zero
+
+        # Follow the deterministic dynamics printed in Eq. (4).
+        process_noise_std = 0.0
 
     class commands(Go2Cfg.commands):
         resampling_time = 3.0
         var = 0.0
 
         class ranges(Go2Cfg.commands.ranges):
-            lin_vel_x = [1.0]
-            lin_vel_y = 0.0
-            yaw_vel = 0.0
+            lin_vel_x = [0.0, 0.25, 0.45, 0.5,
+            0.55, 0.75, 1.0, 1.25]
+            lin_vel_y = 1.0
+            yaw_vel = 3.0
 
     class push_robots(Go2Cfg.push_robots):
         toggle = False
@@ -54,11 +52,14 @@ class Go2OscCfg(Go2Cfg):
 
     class domain_randomization(Go2Cfg.domain_randomization):
         class startup(Go2Cfg.domain_randomization.startup):
-            contact_friction_range = None
-            link_mass_scale_range = None
+            contact_friction_range = [0.5, 1.0]
+            link_mass_scale_range = [0.9, 1.1]
 
         class episode(Go2Cfg.domain_randomization.episode):
-            scale_ranges = {}  # Keep the nominal PD gains fixed.
+            scale_ranges = {
+                "p_gains": [0.9, 1.1],
+                "d_gains": [0.9, 1.1],
+            }
 
     class scaling(Go2Cfg.scaling):
         base_ang_vel = [0.3, 0.3, 0.1]

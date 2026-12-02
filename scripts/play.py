@@ -137,6 +137,9 @@ def setup(args):
 def play(env, runner):
     n_steps = 10 * int(env.max_episode_length)
     for _ in range(n_steps):
+        viewer = getattr(env._backend, "_viewer", None)
+        if viewer is not None and not viewer.is_running():
+            break
         runner.set_actions(
             runner.actor_cfg["actions"],
             runner.get_inference_actions(),
@@ -177,9 +180,25 @@ def setup_viewer(env, args):
             CommandVisualizer(env)
 
 
+def main(argv=None):
+    args = get_play_args(argv)
+    env = None
+    try:
+        with torch.no_grad():
+            env, runner = setup(args)
+            setup_viewer(env, args)
+            play(env, runner)
+    except KeyboardInterrupt:
+        print("\nPlayback stopped.")
+    finally:
+        if env is not None:
+            viewer = getattr(env._backend, "_viewer", None)
+            try:
+                if viewer is not None:
+                    viewer.close()
+            finally:
+                env._backend.close()
+
+
 if __name__ == "__main__":
-    args = get_play_args()
-    with torch.no_grad():
-        env, runner = setup(args)
-        setup_viewer(env, args)
-        play(env, runner)
+    main()
