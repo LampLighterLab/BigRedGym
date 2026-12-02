@@ -42,8 +42,8 @@ class Go2OscCfg(Go2Cfg):
         class ranges(Go2Cfg.commands.ranges):
             lin_vel_x = [0.0, 0.25, 0.45, 0.5,
             0.55, 0.75, 1.0, 1.25]
-            lin_vel_y = 0.0
-            yaw_vel = 0.0
+            lin_vel_y = 1.0
+            yaw_vel = 3.0
 
     class push_robots(Go2Cfg.push_robots):
         toggle = False
