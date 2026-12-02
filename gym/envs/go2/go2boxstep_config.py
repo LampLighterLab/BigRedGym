@@ -236,8 +236,10 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # All four feet down after the swings of a moving beat (on top
                 # of scheduled_support there), 2026-12-01. Off (0.0): the two
                 # runs with it (Dec01_21-37-53_, Dec01_23-33-52_) did not beat
-                # Dec01_20-54-28_, trained without it.
-                rest_support = 0.0
+                # Dec01_20-54-28_, trained without it. Both were confounded
+                # with other changes; 2.0 alone on the flight-penalty config
+                # (2026-12-02): planted feet off is 6-8 % there.
+                rest_support = 2.0
                 # Calf (shin/knee) ground contact, one point per calf body
                 # touching (asset.penalize_contacts_on). Was unset, so 0.
                 collision = 1.0
@@ -251,9 +253,9 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 # hopped (Dec01_05-36-50_); 4.0 with support 4.0 sat between
                 # that and run 9 (Dec01_06-16-49_); 2.0 (Dec01_08-45-26_) was
                 # worse than both. Off (run 14 repeats run 9's settings).
-                # 2.0 again with the flight penalty (2026-12-02): at 4.0 the
-                # steps reached their size by hopping; flight now costs 3.0.
-                tracking_beat_displacement_fine = 2.0
+                # 2.0 again with the flight penalty (Dec02_08-51-39_): forward
+                # 76 %, but planted feet off 8.1 % and holds 50/64. Off again.
+                tracking_beat_displacement_fine = 0.0
                 # Stance feet stay under their hips as the reference places them
                 # (back-right foot dragged 20 cm behind in Nov13_15-31-54_).
                 stance_foot_placement = 2.0
