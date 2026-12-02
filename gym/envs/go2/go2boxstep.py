@@ -497,7 +497,7 @@ class Go2BoxStep(Go2):
         exp(-|foot_xy - reference_xy|^2 / width^2) averaged over the four
         feet, width hold_pose_width (4 cm), in hip frames. Active on hold
         beats (reference = neutral standing pose) and, since 2026-12-01, after
-        both swings of a moving beat (all feet down). Holds only: run
+        both swings of a sideways beat (all feet down). Holds only: run
         Dec02_00-16-11_ settled within 3-4.5 cm, but the back step left the
         diagonal pairs about 3 cm apart front to back, and nothing fixed it
         before the last hold (front-right foot out of place, user). Run
@@ -511,7 +511,12 @@ class Go2BoxStep(Go2):
         score = torch.exp(-torch.sum(torch.square(error), dim=2) / width**2)
         beat_index, beat_fraction = self._compute_beat_state()
         moving = reference.BEAT_IS_MOVING.to(self.device)[beat_index]
-        landed = moving & (beat_fraction >= 2.0 * self.cfg.boxstep.swing_fraction)
+        # Sideways beats only: there the reference is the neutral pose once
+        # both pairs have landed. On forward and back beats the body still
+        # moves after landing, so the target moves with it, and paying for it
+        # rewarded short steps (forward 57 % in Dec02_01-39-36_).
+        sideways = moving & ~reference.BEAT_IS_TROT.to(self.device)[beat_index]
+        landed = sideways & (beat_fraction >= 2.0 * self.cfg.boxstep.swing_fraction)
         return score.mean(dim=1) * (self._is_hold_beat() | landed)
 
     def _reward_tracking_ang_vel(self):
