@@ -492,22 +492,27 @@ class Go2BoxStep(Go2):
 
     # AI-assisted: hold pose (user, 2026-12-01).
     def _reward_hold_pose(self):
-        """Feet back on their neutral spots under the hips during the holds.
+        """Feet on their reference spots once a step has landed, and in holds.
 
-        exp(-|foot_xy - neutral_xy|^2 / width^2) averaged over the four feet,
-        hold beats only, width hold_pose_width (4 cm). Run Dec01_20-54-28_
-        settled with its feet planted wider than the standing pose; the
+        exp(-|foot_xy - reference_xy|^2 / width^2) averaged over the four
+        feet, width hold_pose_width (4 cm), in hip frames. Active on hold
+        beats (reference = neutral standing pose) and, since 2026-12-01, after
+        both swings of a moving beat (all feet down). Holds only: run
+        Dec02_00-16-11_ settled within 3-4.5 cm, but the back step left the
+        diagonal pairs about 3 cm apart front to back, and nothing fixed it
+        before the last hold (front-right foot out of place, user). Run
+        Dec01_20-54-28_ planted its feet wider than standing; the
         stance_foot_placement width (10 cm) pays 0.9 for 3 cm of error.
         """
         joint_angles = self.dof_pos.index_select(1, self.actuated_dof_indices)
         feet = reference.compute_foot_positions(joint_angles)
-        neutral = reference.compute_neutral_foot_positions(
-            self.cfg.boxstep.standing_height_m, self.device
-        )
-        error = feet[..., :2] - neutral[:, :2]
+        error = feet[..., :2] - self.reference_foot_positions[..., :2]
         width = self.cfg.boxstep.hold_pose_width
         score = torch.exp(-torch.sum(torch.square(error), dim=2) / width**2)
-        return score.mean(dim=1) * self._is_hold_beat()
+        beat_index, beat_fraction = self._compute_beat_state()
+        moving = reference.BEAT_IS_MOVING.to(self.device)[beat_index]
+        landed = moving & (beat_fraction >= 2.0 * self.cfg.boxstep.swing_fraction)
+        return score.mean(dim=1) * (self._is_hold_beat() | landed)
 
     def _reward_tracking_ang_vel(self):
         """Yaw rate held at zero: exp(-(omega_z / width)^2).
