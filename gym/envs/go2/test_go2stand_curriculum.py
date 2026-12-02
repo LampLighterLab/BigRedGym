@@ -52,7 +52,11 @@ def _curriculum_task(num_envs=100):
     task._window_successes = 0.0
     task._window_survivals = 0.0
     task._window_hold_error = 0.0
+    task._window_gate_holds = 0.0
+    task._window_gate_seconds = 0.0
     task._window_episodes = 0.0
+    task.curriculum_gate_rate = 0.0
+    task.curriculum_gate_hold = 0.0
     task._curriculum_stage_step = 0
     task.common_step_counter = 0
     task.max_episode_length = float(HORIZON)
@@ -72,15 +76,25 @@ def _curriculum_task(num_envs=100):
     )
     task._hold_error_sum = torch.zeros(num_envs, dtype=torch.float)
     task._hold_error_steps = torch.zeros(num_envs, dtype=torch.float)
+    # Every env has held the strict gate for a whole episode, so tests about
+    # the survival and attitude halves of the criterion keep testing those.
+    task._gate_best_hold_s = torch.full((num_envs,), GATE_HELD)
     task._apply_curriculum_stage()
     return task
 
 
 # Steps the real runner advances each env by per iteration: num_steps_per_env
-# (rollout_size / num_envs = 8) times n_policy_steps (1 at a 100 Hz actor).
+# (rollout_size / num_envs = 8) times n_policy_steps (1: the actor runs at the
+# control rate).
 STEPS_PER_ITERATION = 8
-# Control steps in an episode, matching episode_length_s / ctrl_dt.
+# Control steps in an episode, matching episode_length_s / ctrl_dt. Kept at
+# the 100 Hz value these tests were calibrated on: they drive the review
+# bookkeeping in steps and say nothing about the control rate, and the
+# censoring tests need a fall to resolve much faster than a hold.
 HORIZON = 1000
+# Longest unbroken strict-gate hold an episode reports when it held the
+# gate throughout: the whole 10 s episode.
+GATE_HELD = 10.0
 # A hold error comfortably inside cfg.curriculum.hold_attitude_error, which
 # is 0.01 chord = 0.57 degrees. A healthy policy measured over a full run
 # held 0.0062, so 0.004 is a realistic "good" value rather than a token. The
@@ -762,3 +776,57 @@ def test_the_curriculum_no_ops_under_any_other_reset_mode():
     assert task.curriculum_reviews == 0, "reviewed with the curriculum inactive"
     assert task.curriculum_stage == 0
     assert task._window_episodes == 0
+
+
+# ------------ the strict-gate hold criterion ----------------
+
+
+def test_surviving_upright_without_an_unbroken_gate_hold_is_not_success():
+    """The previous run's exact failure: every episode survived and held its
+    attitude to half a degree, window rate 1.0, two stages promoted -- and
+    the grader would have scored it zero, because the longest unbroken
+    strict-gate hold was 0.67 s against the 5 s it asks for."""
+    task = _curriculum_task()
+    task._gate_best_hold_s.fill_(0.67)
+    _run_reviews(task, 2, success_fraction=1.0)
+    assert task.curriculum_survival_rate == pytest.approx(1.0)
+    assert task.curriculum_window_rate == pytest.approx(0.0)
+    assert task.curriculum_gate_rate == pytest.approx(0.0)
+    assert task.curriculum_gate_hold == pytest.approx(0.67)
+    assert task.curriculum_stage == 0
+
+
+def test_a_long_enough_gate_hold_counts_and_promotes():
+    task = _curriculum_task()
+    task._gate_best_hold_s.fill_(Go2StandCfg.curriculum.gate_hold_s)
+    _run_reviews(task, 2, success_fraction=1.0)
+    assert task.curriculum_window_rate == pytest.approx(1.0)
+    assert task.curriculum_gate_rate == pytest.approx(1.0)
+    assert task.curriculum_stage == 1
+
+
+def test_the_gate_rate_is_its_own_measure_of_success():
+    """Half the envs hold the gate, all survive: the window rate reads the
+    conjunction, and the gate rate reads the gate alone."""
+    task = _curriculum_task()
+    half = torch.arange(task.num_envs) < task.num_envs // 2
+    task._gate_best_hold_s[:] = torch.where(half, 6.0, 1.0)
+    _run_reviews(task, 1, success_fraction=1.0)
+    assert task.curriculum_window_rate == pytest.approx(0.5)
+    assert task.curriculum_gate_rate == pytest.approx(0.5)
+    assert task.curriculum_gate_hold == pytest.approx(3.5)
+
+
+def test_the_gate_criterion_can_be_switched_off():
+    task = _curriculum_task()
+    task.cfg.curriculum.gate_hold_s = None
+    task._gate_best_hold_s.fill_(0.0)
+    _run_reviews(task, 1, success_fraction=1.0)
+    assert task.curriculum_window_rate == pytest.approx(1.0)
+
+
+def test_the_gate_hold_needs_less_than_an_episode():
+    """Otherwise no stage could ever pass, the spawn transient included."""
+    stages = Go2StandCfg.curriculum
+    episode = Go2StandCfg.env.episode_length_s
+    assert stages.gate_hold_s <= (1.0 - stages.hold_fraction) * episode

@@ -468,12 +468,26 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
     # front_feet_support is a smoothstep in [0, 1] and cannot go negative, so
     # it does not enter. Summed from the config rather than hardcoded, so
     # adding a term or retuning a weight fails here rather than in a GPU run.
+    # The strict-gate hinges, driven far past every threshold: a falling
+    # robot spins, slides and unloads its feet whether it wants to or not, so
+    # these are NOT voluntary and the alive bonus must cover them.
+    far._step_max_body_rate = torch.tensor([100.0])
+    far._step_max_slip = torch.tensor([100.0])
+    far._step_min_front_load = torch.tensor([0.0])
+    hinge_floor = -math.log1p(Go2StandCfg.strict_gate.hinge_clamp)
+    gates = ("gate_body_rate", "gate_foot_slip", "gate_front_load")
+    gate_floors = {name: getattr(far, f"_reward_{name}")().item() for name in gates}
+    assert gate_floors["gate_body_rate"] == pytest.approx(hinge_floor, abs=1e-6)
+    assert gate_floors["gate_foot_slip"] == pytest.approx(hinge_floor, abs=1e-6)
+    assert gate_floors["gate_front_load"] == pytest.approx(-1.0, abs=1e-6)
+
     weights = Go2StandRunnerCfg().critic.reward.weights
     worst = (
         linear_floor
         * sum(getattr(weights, name) for name in unbounded if hasattr(weights, name))
         + log_floor * weights.front_feet_drift
         + attitude_floor * weights.balance_attitude
+        + sum(floor * getattr(weights, name) for name, floor in gate_floors.items())
     )
     assert weights.balance_alive + worst > 0.0
     # ...and not merely by a hair. `> 0.0` is the property that matters in
@@ -508,6 +522,7 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
     accounted = (
         set(unbounded)
         | {"front_feet_drift", "balance_attitude"}
+        | set(gates)
         | voluntary
         | {"balance_alive"}
         # a smoothstep in [0, 1]; cannot go negative, so it never enters
@@ -837,6 +852,40 @@ def test_drift_past_the_limit_is_charged_and_the_limit_separates_the_two_policie
 # ------------ the action clip ----------------
 
 
+# Twelve joints rated as the Go2 is: hip, thigh, calf per leg.
+GO2_RATINGS = torch.tensor(4 * [30.1, 30.1, 15.7])
+
+
+def _target_task(target, previous=None):
+    """A Go2Stand carrying just what _pre_decimation_step reads.
+
+    ``previous`` is last control step's commanded target, which the slew
+    limit works from; it defaults to zero, the posture a reset leaves.
+    """
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.num_envs = 1
+    task.device = "cpu"
+    task.num_actuators = 12
+    task.actuated_dof_indices = torch.arange(12)
+    task.dof_vel_limits = GO2_RATINGS.clone()
+    task.dt = 1.0 / Go2StandCfg.control.ctrl_frequency
+    task.dof_pos_target = torch.tensor([list(target)], dtype=torch.float)
+    previous = torch.zeros(1, 12) if previous is None else torch.tensor([list(previous)])
+    task.dof_pos_history = previous.tile(1, 3)
+    task._init_strict_gate_buffers()
+    return task
+
+
+def _slew_step():
+    """Per-joint target slew allowed in one control step."""
+    return (
+        Go2StandCfg.control.target_slew_fraction
+        * GO2_RATINGS
+        / Go2StandCfg.control.ctrl_frequency
+    )
+
+
 def test_the_pd_target_is_clipped_to_something_a_joint_can_reach():
     """The actor is an unsquashed Gaussian and nothing downstream bounds it.
 
@@ -845,9 +894,10 @@ def test_the_pd_target_is_clipped_to_something_a_joint_can_reach():
     joints to 173 rad/s against the calf's 15.7 rad/s URDF rating.
     """
     limit = Go2StandCfg.control.max_dof_pos_target
-    task = Go2Stand.__new__(Go2Stand)
-    task.cfg = Go2StandCfg()
-    task.dof_pos_target = torch.tensor([[131.8, -121.3, 0.39, -0.96, 0.0, 2.0]])
+    request = [131.8, -121.3, 0.39, -0.96, 0.0, 2.0] + 6 * [0.0]
+    # Start from where the clip would land, so the slew limit is idle and
+    # this tests the clip alone.
+    task = _target_task(request, previous=[limit, -limit, 0.39, -0.96, 0.0, limit] + 6 * [0.0])
     task._pre_decimation_step()
 
     assert task.dof_pos_target.abs().max().item() <= limit
@@ -860,28 +910,108 @@ def test_the_pd_target_is_clipped_to_something_a_joint_can_reach():
     assert limit < 10.0, "too loose to bound the actuation penalties usefully"
 
 
-def test_the_clip_bounds_the_actuation_penalties():
+def test_the_target_cannot_outrun_the_joint():
+    """Slew limit: a target moves at most fraction * rating * ctrl_dt a step.
+
+    The 100 Hz policy jumped its targets 0.47 rad in a step at p99, further
+    than any joint can follow, and those jumps set off the front-foot slip
+    that broke the strict gate.
+    """
+    step = _slew_step()
+    # Far past the slew in both directions on alternate joints.
+    request = [1.4 * (-1) ** i for i in range(12)]
+    task = _target_task(request)
+    task._pre_decimation_step()
+    expected = step * torch.tensor([(-1.0) ** i for i in range(12)])
+    torch.testing.assert_close(task.dof_pos_target[0], expected, atol=1e-6, rtol=0)
+
+    # Works from the previous target, not from zero.
+    previous = [0.5] * 12
+    task = _target_task([1.4] * 12, previous=previous)
+    task._pre_decimation_step()
+    torch.testing.assert_close(task.dof_pos_target[0], 0.5 + step, atol=1e-6, rtol=0)
+
+    # Small corrections -- what balancing actually asks for -- pass untouched.
+    small = [0.02 * (-1) ** i for i in range(12)]
+    task = _target_task(small)
+    task._pre_decimation_step()
+    torch.testing.assert_close(
+        task.dof_pos_target[0], torch.tensor(small), atol=1e-6, rtol=0
+    )
+    # The calf, the slowest joint, can still swing a quarter radian a step.
+    assert step[2].item() > 0.25
+
+
+def test_the_clip_survives_the_slew_limit():
+    """Clip first, then slew: both endpoints are inside the clip."""
+    limit = Go2StandCfg.control.max_dof_pos_target
+    task = _target_task([100.0] * 12, previous=[limit - 0.01] * 12)
+    task._pre_decimation_step()
+    assert task.dof_pos_target.max().item() <= limit + 1e-6
+
+
+def test_control_runs_at_40_hz_on_2_ms_physics():
+    """The real pipeline's policy rate, and a physics step near the 2 ms the
+    released handstand was validated at. The decimation must be an integer
+    or task_registry silently rounds the physics step."""
+    control = Go2StandCfg.control
+    assert control.ctrl_frequency == 40
+    assert control.desired_sim_frequency % control.ctrl_frequency == 0
+    sim_dt = 1.0 / control.desired_sim_frequency
+    assert 0.0019 < sim_dt < 0.0022
+
+
+def test_the_slew_limit_bounds_the_actuation_penalties():
     """The reason the alive bonus does not have to cover them.
 
-    Each penalty is a mean square of target differences, so it is unbounded
-    for an unbounded action. Clipped to +/-C the one-step difference cannot
-    exceed 2C and the second difference 4C, which puts a floor under all
-    three -- without that, `balance_alive` would have to grow without limit.
+    Each penalty is a mean square of target differences. With the slew limit
+    s per joint, the one-step difference cannot exceed s, the half two-step
+    difference s, and the second difference 2s, which puts a floor under all
+    of them far tighter than the clip's (2C, C, 4C) did.
+
+    Bounded, not small: at weights raised to charge chatter, a policy that
+    slews every joint flat out every step pays about -10.5 per second. That
+    corner is entirely the policy's own choice -- see the balance_alive
+    comment -- and these very terms push it away from it.
     """
-    c = Go2StandCfg.control.max_dof_pos_target
     w = Go2StandRunnerCfg().critic.reward.weights
+    s2 = _slew_step().square().mean().item()
+    rate_floor = -(s2 + s2) * w.action_rate
+    rate2_floor = -((2.0**2) * s2) * w.action_rate2
 
-    # action_rate sums a one-step (<= 2C) and a half two-step (<= C) square.
-    rate_floor = -((2 * c) ** 2 + c**2) * w.action_rate
-    # action_rate2 is a second difference, so <= 4C.
-    rate2_floor = -((4 * c) ** 2) * w.action_rate2
-
-    assert rate_floor > -2.0 and rate2_floor > -2.5, (
-        "the clip no longer bounds the actuation penalties usefully"
+    c = Go2StandCfg.control.max_dof_pos_target
+    assert rate_floor > -((2 * c) ** 2 + c**2) * w.action_rate, (
+        "the slew limit must be tighter than the clip"
     )
-    # Bounded, but big enough that excluding them from the positivity
-    # inequality is a real decision rather than a rounding error.
+    assert rate_floor + rate2_floor > -12.0, (
+        "the slew limit no longer bounds the actuation penalties usefully"
+    )
+    # Big enough that excluding them from the positivity inequality is a
+    # real decision rather than a rounding error.
     assert rate_floor + rate2_floor < -1.0
+
+
+def test_smoothness_penalties_charge_chatter_not_motion():
+    """The measured 100 Hz chatter must cost something; a smooth balance
+    correction at 40 Hz must cost almost nothing."""
+    w = Go2StandRunnerCfg().critic.reward.weights
+    task = Go2Stand.__new__(Go2Stand)
+    task.num_actuators = 12
+    dt = 1.0 / Go2StandCfg.control.ctrl_frequency
+
+    def per_second(history):
+        task.dof_pos_history = torch.tensor([history])
+        return -(
+            w.action_rate * task._reward_action_rate()
+            + w.action_rate2 * task._reward_action_rate2()
+        ).item()
+
+    # Newest first: +a, -a, +a on every joint.
+    chatter = per_second(12 * [0.05] + 12 * [-0.05] + 12 * [0.05])
+    # A 1 rad/s sweep sampled at 40 Hz.
+    sweep = per_second(12 * [2 * dt] + 12 * [dt] + 12 * [0.0])
+    assert chatter > 0.3
+    assert sweep < 0.05
 
 
 def test_joint_speed_penalty_keeps_pulling_past_the_rating():
@@ -892,8 +1022,7 @@ def test_joint_speed_penalty_keeps_pulling_past_the_rating():
     iterations. This override has to keep pulling the whole way out."""
     task = Go2Stand.__new__(Go2Stand)
     task.cfg = Go2StandCfg()
-    # Twelve joints rated as the Go2 is: hip, thigh, calf per leg.
-    task.dof_vel_limits = torch.tensor(4 * [30.1, 30.1, 15.7])
+    task.dof_vel_limits = GO2_RATINGS.clone()
     task.dof_vel = torch.zeros(4, 12)
 
     # One calf joint swept well past its rating; the rest are at rest.
@@ -999,3 +1128,62 @@ def test_the_critic_can_see_what_ends_the_episode():
     assert Go2StandCfg.scaling.foot_drift_obs == pytest.approx(
         Go2StandCfg.termination.max_foot_drift
     )
+
+
+# ------------ strict-gate hinges ----------------
+
+
+def _gate_task(body_rate=0.0, slip=0.0, front_load=0.5):
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task._step_max_body_rate = torch.tensor([float(body_rate)])
+    task._step_max_slip = torch.tensor([float(slip)])
+    task._step_min_front_load = torch.tensor([float(front_load)])
+    return task
+
+
+@pytest.mark.parametrize(
+    "name, inside, edge, outside",
+    [
+        # body rate, rad/s
+        ("gate_body_rate", dict(body_rate=0.3), dict(body_rate=0.5), dict(body_rate=0.8)),
+        # loaded front-foot slip, m/s
+        ("gate_foot_slip", dict(slip=0.03), dict(slip=0.05), dict(slip=0.08)),
+        # lighter front foot, fraction of body weight
+        ("gate_front_load", dict(front_load=0.3), dict(front_load=0.05), dict(front_load=0.02)),
+    ],
+)
+def test_gate_hinges_are_free_inside_and_charge_past_the_edge(name, inside, edge, outside):
+    reward = lambda **state: getattr(_gate_task(**state), f"_reward_{name}")().item()  # noqa: E731
+    assert reward(**inside) == 0.0
+    assert reward(**edge) == pytest.approx(0.0, abs=1e-6)
+    assert reward(**outside) < -0.2, "must bite at the measured failure, not far out"
+
+
+def test_gate_hinges_keep_pulling_through_a_fall():
+    """Monotone all the way to the clamp, so a robot leaving the gate always
+    has a gradient back -- a constant past the edge would be invisible."""
+    rates = [0.6, 1.0, 1.5, 1.9]
+    values = [_gate_task(body_rate=r)._reward_gate_body_rate().item() for r in rates]
+    assert all(a > b for a, b in zip(values, values[1:]))
+    slips = [0.06, 0.1, 0.15, 0.19]
+    values = [_gate_task(slip=s)._reward_gate_foot_slip().item() for s in slips]
+    assert all(a > b for a, b in zip(values, values[1:]))
+    loads = [0.04, 0.03, 0.01, 0.0]
+    values = [_gate_task(front_load=x)._reward_gate_front_load().item() for x in loads]
+    assert all(a > b for a, b in zip(values, values[1:]))
+
+
+def test_gate_thresholds_are_the_graders():
+    """handstand_replay.strict_balance -- change them there, not here."""
+    gate = Go2StandCfg.strict_gate
+    assert gate.max_body_rate == 0.5
+    assert gate.max_front_slip == 0.05
+    assert gate.min_front_load == 0.05
+    assert gate.max_rear_load == 0.02
+    assert gate.max_front_force == 4.0
+    assert gate.min_rear_clearance == 0.10
+    assert gate.max_orientation == pytest.approx(math.radians(10.0))
+    assert (gate.base_height, gate.com_height, gate.height_window) == (0.57, 0.56, 0.06)
+    assert gate.max_com_speed == 0.25
+    assert gate.max_support_error == 0.04

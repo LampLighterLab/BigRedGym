@@ -244,14 +244,40 @@ class Go2StandCfg(Go2Cfg):
         # kp 30 / kd 2.
         stiffness = {"hip": 60.0, "thigh": 60.0, "calf": 60.0}
         damping = {"hip": 3.0, "thigh": 3.0, "calf": 3.0}
-        # Physics at 2 ms (500 Hz), control at 100 Hz: five physics steps per
-        # policy action, each with its own PD update. Go2's default is one
-        # 10 ms step per action, too coarse for a contact-held balance -- the
-        # 173 rad/s joint speeds and accelerations 2.4x what a motor can
-        # produce noted below were measured at 10 ms. The released handstand
-        # was trained and validated at 2 ms. About 5x the simulation cost.
-        ctrl_frequency = 100
-        desired_sim_frequency = 500
+        # Control at 40 Hz (25 ms per action), the fastest policy rate the
+        # real-robot pipeline runs reliably. The PD target is held for the
+        # whole 25 ms (zero-order hold), as on the robot, where the motor
+        # drivers keep running PD between commands.
+        #
+        # Physics at 480 Hz (2.08 ms): twelve physics steps per action, each
+        # with its own PD update -- the stand-in for the motor's own PD loop,
+        # which runs far faster than the policy. 480 rather than 500 because
+        # the decimation must be an integer. Go2's default is one 10 ms step
+        # per action, too coarse for a contact-held balance -- the 173 rad/s
+        # joint speeds and accelerations 2.4x what a motor can produce noted
+        # below were measured at 10 ms. The released handstand was trained
+        # and validated at 2 ms.
+        #
+        # A balance policy has time at 40 Hz: the pendulum diverges at about
+        # 3.8 rad/s, a time constant of 0.26 s, which is ten control steps.
+        # What 40 Hz cannot do is the 33 Hz target chatter the 100 Hz policy
+        # learned -- that is above its Nyquist rate, and good riddance.
+        #
+        # DEPLOY: run the policy at 40 Hz and apply the same target clip and
+        # slew limit (below) before sending targets, or the robot sees
+        # commands the policy never saw in training.
+        ctrl_frequency = 40
+        desired_sim_frequency = 480
+
+        # Slew limit on the PD target, as a fraction of each joint's rated
+        # speed: a target may move at most fraction * rating * ctrl_dt per
+        # control step (0.27 rad for a calf, 0.53 for a hip or thigh at
+        # 40 Hz), applied in Go2Stand._pre_decimation_step after the clip.
+        # A target that jumps further than the joint can follow in one step
+        # only buys a torque spike and a speed overshoot. The 100 Hz policy's
+        # worst per-step jumps were 0.47 rad (p99), the steps that set off
+        # front-foot slip. None disables it.
+        target_slew_fraction = 0.7
 
         # Radians the PD target may sit from the default pose, clipped in
         # Go2Stand._pre_decimation_step. The actor is an UNSQUASHED Gaussian
@@ -308,6 +334,38 @@ class Go2StandCfg(Go2Cfg):
         # while still ending the walker's episodes in well under a second.
         max_foot_drift = 0.30
 
+    class strict_gate:
+        # The strict handstand gate the maneuver is graded on
+        # (handstand_replay.strict_balance), mirrored in the env so training
+        # can see it. The fast conditions are checked on EVERY physics step,
+        # as the grader does, and a single failing step breaks a hold; the
+        # slow ones (pose, heights, support) once per control step.
+        #
+        # Fast, per physics step:
+        max_body_rate = 0.5  # rad/s, trunk angular speed
+        max_front_slip = 0.05  # m/s, loaded front-foot contact sliding
+        min_front_load = 0.05  # fraction of body weight, EACH front foot
+        max_rear_load = 0.02  # fraction of body weight, each rear foot
+        max_front_force = 4.0  # total front force / body weight
+        # Newtons on any non-foot body that counts as an illegal contact.
+        contact_force_threshold = 1.0
+        # Slow, per control step:
+        max_orientation = math.radians(10.0)  # full rotation from the pose
+        min_rear_clearance = 0.10  # m, rear foot sphere bottom above ground
+        base_height = 0.57  # m, +/- height_window
+        # m, +/- height_window. Read off the origin-proxy centre of mass,
+        # which sits 12 mm above the true one at the pose (0.573 vs 0.561):
+        # well inside the window, so not corrected.
+        com_height = 0.56
+        height_window = 0.06
+        max_com_speed = 0.25  # m/s
+        max_support_error = 0.04  # m, centre of mass from the foot segment
+        # The three gate_* penalties are -log1p(excess) with the excess, in
+        # thresholds past the limit, clamped here: 3 is 2 rad/s of body rate
+        # or 0.2 m/s of slip, well into a fall. Bounds each at -1.386, which
+        # balance_alive is budgeted against.
+        hinge_clamp = 3.0
+
     class curriculum:
         # Stage energies, from HandstandPendulum.schedule -- see the
         # CURRICULUM_* constants above for why these three values.
@@ -351,14 +409,15 @@ class Go2StandCfg(Go2Cfg):
         #
         # CONVERSION, which moves if rollout_size or the actor frequency moves:
         # steps per iteration = num_steps_per_env * n_policy_steps = 8 * 1 = 8,
-        # so 80 steps is 10 iterations.
+        # so 80 steps is 10 iterations (2 s of simulated time at 40 Hz).
         #
         # This floor is a guard, not the pacer, and it is worth knowing what
         # the pacer is. A window needs EVERY env to finish an episode begun
         # after the window opened; an env that reset just before it must first
         # run out the episode already in flight, so the bound is two horizons
-        # -- 2000 control steps, 250 iterations -- and waiting for all of them
-        # means always paying it. Measured at 250 iterations per promotion.
+        # -- 800 control steps at 40 Hz, 100 iterations -- and waiting for all
+        # of them means always paying it. (Measured at 250 iterations per
+        # promotion at 100 Hz, where a horizon was 1000 steps.)
         # That latency is a property of episode_length_s, not a tunable, and
         # it is what runner.max_iterations is sized against.
         min_review_steps = 80
@@ -421,6 +480,16 @@ class Go2StandCfg(Go2Cfg):
         # degree lean (0.26 chord) by 9x. Re-read the spread on the first run.
         hold_attitude_error = 0.03
         hold_fraction = 0.5
+        # Seconds of UNBROKEN strict-gate hold (see strict_gate) an episode
+        # must contain to count as a success, on top of surviving and holding
+        # the attitude. This is the grader's own success criterion, and the
+        # one the previous run never met: it survived every episode at
+        # window rate 1.0, but its longest unbroken gate hold was 0.67 s
+        # (median, 0/16 reached 5 s), because slip, body rate and front-foot
+        # load broke the gate every fraction of a second. Without this the
+        # curriculum promotes a policy the grader scores at zero. None
+        # disables it.
+        gate_hold_s = 5.0
 
         # Consecutive qualifying reviews before a promotion. Demotion still
         # acts on one, which is the asymmetry that matters: being stuck above
@@ -766,9 +835,43 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 # unchanged. They are also the only terms here NOT bounded by
                 # their own shape -- control.max_dof_pos_target is what bounds
                 # them, see below.
-                action_rate = 0.1
-                action_rate2 = 0.05
+                #
+                # RAISED 0.1 -> 15 and 0.05 -> 5. At go2trot's values they did
+                # nothing here: over the whole Dec02_20-58-06_ run action_rate
+                # cost 0.004 per second against a 25 total, while the policy
+                # reversed its targets on 46% of steps (33 Hz chatter, mean
+                # jump 0.053 rad, p99 0.47). That chatter is what shook the
+                # front feet loose and broke the strict gate. At these weights
+                # the same rollout behaviour costs about 0.6 + 0.5 per second.
+                #
+                # They charge chatter, not motion. A per-step difference
+                # squared is frequency-dependent: a smooth 1 rad/s target
+                # sweep at 40 Hz is 0.025 rad per step and costs 0.02 per
+                # second here, while alternating +/-0.05 rad costs 0.15 + 0.2
+                # whatever the rate. Exploration noise at init_noise_std 1.0
+                # costs about 1.1 + 0.9 per second, against a ~22 total.
+                #
+                # The slew limit now bounds these, not the clip -- see
+                # test_the_slew_limit_bounds_the_actuation_penalties.
+                action_rate = 15.0
+                action_rate2 = 5.0
                 torques = 5.0e-6
+                # Hinges on the strict gate's fast conditions, measured on
+                # every physics step (Go2Stand._track_strict_gate_substep):
+                # zero inside the gate, -log1p(excess) past it, so the pull is
+                # strongest right at the edge the grader checks. The three
+                # failures that broke the previous policy's holds were slip
+                # (14.7% of steps), body rate (13.9%) and front support
+                # (12.1%); nothing priced the first two at the threshold, and
+                # front_feet_support is a smoothstep that is FLAT near zero
+                # load, exactly where a foot is about to unload.
+                #
+                # Unlike the actuation penalties these are NOT voluntary -- a
+                # falling robot cannot stop its body rate -- so balance_alive
+                # covers their floors (-1.386, -1.386, -1.0).
+                gate_body_rate = 1.0
+                gate_foot_slip = 1.0
+                gate_front_load = 1.0
                 # Joint speed past the motor's rating, overridden in
                 # Go2Stand._reward_dof_vel_limits because the inherited
                 # version saturates 1 rad/s past the limit and would be a
@@ -861,7 +964,13 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 #
                 # RAISE THIS IF YOU RAISE ANY OF THE SHAPED WEIGHTS. A test
                 # asserts the inequality; a GPU run would not.
-                balance_alive = 10.6
+                #
+                # Raised 10.6 -> 14.0 for the three gate_* hinges, whose
+                # floors sum to 1.386 + 1.386 + 1.0 = 3.77. With the attitude
+                # floor now -0.505 (10 degree tolerance) the shaped floors sum
+                # to 9.60, so the worst case is 14.0 - 13.37 = +0.63, the same
+                # margin as before.
+                balance_alive = 14.0
 
             class termination_weight:
                 # The terminal reward is -weight * dt, so this is tiny by
@@ -873,7 +982,8 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
 
     class algorithm(Go2RunnerCfg.algorithm):
         # Derive gamma from a time horizon rather than inheriting 0.99, which
-        # at 100 Hz gives the critic only 1.0 s of lookahead -- shorter than
+        # at 100 Hz gives the critic only 1.0 s of lookahead (2.5 s at 40 Hz)
+        # -- shorter than
         # the episode, so the policy could not value a longer hold however
         # high the cap was set. set_discount_rates() converts this using
         # ctrl_dt (task_registry.set_discount_rates).

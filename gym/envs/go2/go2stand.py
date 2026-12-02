@@ -81,8 +81,17 @@ class Go2Stand(Go2):
     # down -- while every logged reward looked reasonable, and finding that
     # took replaying a checkpoint because nothing in vitals could show it.
     # The logger means any multi-element tensor, so the bare buffer works.
+    #
+    # gate_in is the fraction of envs inside the strict handstand gate right
+    # now, and curriculum_gate_rate / curriculum_gate_hold are, per review
+    # window, the fraction of episodes with an unbroken hold of
+    # cfg.curriculum.gate_hold_s and their mean longest hold in seconds --
+    # the grader's own measures, so read these to know what it would score.
     log_categories = {
         "stand": [
+            "gate_in",
+            "curriculum_gate_rate",
+            "curriculum_gate_hold",
             "com_height",
             "curriculum_stage",
             "curriculum_stage_max",
@@ -105,6 +114,21 @@ class Go2Stand(Go2):
         self.front_feet_indices = self.feet_indices.index_select(
             0, self._prefix_subset(foot_names, ("FL", "FR"))
         )
+        self.rear_feet_indices = self.feet_indices.index_select(
+            0, self._prefix_subset(foot_names, ("RL", "RR"))
+        )
+        # Every body that is not a foot: any contact on one is illegal under
+        # the strict gate.
+        not_foot = torch.ones(self.num_bodies, dtype=torch.bool, device=self.device)
+        not_foot[self.feet_indices] = False
+        self._non_foot_bodies = torch.nonzero(not_foot).squeeze(1)
+        # The handstand attitude as a quaternion (x, y, z, w), which the
+        # strict gate's orientation check measures the full rotation from --
+        # yaw included, unlike projected_gravity.
+        self._target_quat = torch.tensor(
+            [self.cfg.init_state.rot], dtype=torch.float, device=self.device
+        )
+        self._init_strict_gate_buffers()
 
         self._target_projected_gravity = torch.tensor(
             [self.cfg.reward_settings.target_projected_gravity],
@@ -248,9 +272,13 @@ class Go2Stand(Go2):
         self.curriculum_hold_error = 0.0
         self.curriculum_reviews = 0
         self.curriculum_review_episodes = 0.0
+        self.curriculum_gate_rate = 0.0
+        self.curriculum_gate_hold = 0.0
         self._window_successes = 0.0
         self._window_survivals = 0.0
         self._window_hold_error = 0.0
+        self._window_gate_holds = 0.0
+        self._window_gate_seconds = 0.0
         self._window_episodes = 0.0
         self._curriculum_stage_step = 0
         # A window samples each env's first episode to START after the window
@@ -363,6 +391,8 @@ class Go2Stand(Go2):
         self._window_successes = 0.0
         self._window_survivals = 0.0
         self._window_hold_error = 0.0
+        self._window_gate_holds = 0.0
+        self._window_gate_seconds = 0.0
         self._window_episodes = 0.0
         self._curriculum_fresh.fill_(False)
         self._curriculum_reported.fill_(False)
@@ -448,7 +478,21 @@ class Go2Stand(Go2):
             held = self._hold_error_sum <= (
                 self.cfg.curriculum.hold_attitude_error * self._hold_error_steps
             )
-            self._window_successes += float((survived & held).sum())
+            # ...and holding the attitude ON AVERAGE is still not what the
+            # grader asks. It asks for gate_hold_s of UNBROKEN strict-gate
+            # hold, and one 2 ms step of slip, body rate or an unloaded front
+            # foot resets that clock. The previous policy survived every
+            # episode and held its attitude to half a degree, and the grader
+            # would have scored it zero: its longest unbroken hold was 0.67 s.
+            gate_hold_s = self.cfg.curriculum.gate_hold_s
+            gated = (
+                self._gate_best_hold_s >= gate_hold_s - 1e-6
+                if gate_hold_s is not None
+                else torch.ones_like(held)
+            )
+            self._window_successes += float((survived & held & gated).sum())
+            self._window_gate_holds += float((finished & gated).sum())
+            self._window_gate_seconds += float(self._gate_best_hold_s[finished].sum())
             self._window_survivals += float(survived.sum())
             self._window_hold_error += float(
                 (
@@ -472,6 +516,8 @@ class Go2Stand(Go2):
         self.curriculum_hold_error = self._window_hold_error / max(
             self._window_survivals, 1.0
         )
+        self.curriculum_gate_rate = self._window_gate_holds / self._window_episodes
+        self.curriculum_gate_hold = self._window_gate_seconds / self._window_episodes
         self.curriculum_reviews += 1
         self.curriculum_review_episodes = self._window_episodes
         self._open_window()
@@ -543,6 +589,10 @@ class Go2Stand(Go2):
         # leaks into the next one and the hold criterion becomes a random walk.
         self._hold_error_sum.masked_fill_(reset_mask, 0.0)
         self._hold_error_steps.masked_fill_(reset_mask, 0.0)
+        # Same reason, for the gate hold clock.
+        self._gate_hold_s.masked_fill_(reset_mask, 0.0)
+        self._gate_best_hold_s.masked_fill_(reset_mask, 0.0)
+        self.gate_in.masked_fill_(reset_mask, 0.0)
         # dof_pos_target is a residual that _compute_torques adds
         # default_dof_pos to, and LeggedRobot._reset_idx seeds it *with*
         # default_dof_pos -- which would make the PD target twice the support
@@ -589,10 +639,134 @@ class Go2Stand(Go2):
         and before dof_pos_history records the target -- so the torques, the
         action-rate penalties and the observation all see the same clipped
         value rather than disagreeing about what was commanded.
+
+        Then SLEW-limited against the previous step's target, so no joint's
+        target moves faster than cfg.control.target_slew_fraction of its
+        rated speed. dof_pos_history[:, :n] is last step's target after both
+        limits, and the reset path zeroes it with the target, so the limit
+        always works from what was actually commanded. Clip first, then slew:
+        both endpoints lie within the clip, so the result does too.
         """
         super()._pre_decimation_step()
         limit = self.cfg.control.max_dof_pos_target
         self.dof_pos_target.clamp_(-limit, limit)
+        fraction = self.cfg.control.target_slew_fraction
+        if fraction is not None:
+            previous = self.dof_pos_history[:, : self.num_actuators]
+            step = (
+                fraction
+                * self.dof_vel_limits.index_select(0, self.actuated_dof_indices)
+                * self.dt
+            )
+            self.dof_pos_target[:] = previous + torch.maximum(
+                torch.minimum(self.dof_pos_target - previous, step), -step
+            )
+        self._open_gate_step()
+
+    # ------------ strict handstand gate ----------------
+
+    def _init_strict_gate_buffers(self):
+        n = self.num_envs
+        # Extremes over the physics steps of the current control step, read
+        # by the gate_* rewards and by _update_strict_gate.
+        self._step_max_body_rate = torch.zeros(n, device=self.device)
+        self._step_max_slip = torch.zeros(n, device=self.device)
+        self._step_min_front_load = torch.ones(n, device=self.device)
+        self._step_fast_ok = torch.ones(n, dtype=torch.bool, device=self.device)
+        # Seconds of unbroken hold, and the longest this episode.
+        self._gate_hold_s = torch.zeros(n, device=self.device)
+        self._gate_best_hold_s = torch.zeros(n, device=self.device)
+        # 1.0 while inside the gate; logged, so its mean is the in-gate rate.
+        self.gate_in = torch.zeros(n, device=self.device)
+
+    def _open_gate_step(self):
+        """Start this control step's physics-step extremes afresh."""
+        self._step_max_body_rate.zero_()
+        self._step_max_slip.zero_()
+        self._step_min_front_load.fill_(1.0)
+        self._step_fast_ok.fill_(True)
+
+    def _post_physics_step(self):
+        super()._post_physics_step()
+        self._track_strict_gate_substep()
+
+    def _track_strict_gate_substep(self):
+        """The strict gate's fast conditions, on THIS physics step.
+
+        The grader checks every physics step and one failing step breaks a
+        hold, so a check once per 25 ms control step would miss most of what
+        breaks it: chatter, a 5 ms slip burst, a foot unloading for two steps.
+        Folded into per-control-step extremes, which is all the rewards and
+        the hold clock need.
+        """
+        gate = self.cfg.strict_gate
+        weight = GRAVITY * self._backend.link_mass.sum(dim=1, keepdim=True)
+        vertical = self.contact_forces[:, :, 2]
+        front = vertical.index_select(1, self.front_feet_indices) / weight
+        rear = vertical.index_select(1, self.rear_feet_indices) / weight
+
+        body_rate = torch.norm(self.root_states[:, 10:13], dim=1)
+        # Slip only counts on a foot carrying weight; an unloaded foot already
+        # fails min_front_load, and its "contact point" is fictional.
+        speed = self._contact_point_speed(self.front_feet_indices)
+        slip = torch.where(front > gate.min_front_load, speed, 0.0).amax(dim=1)
+        min_front = front.amin(dim=1)
+
+        illegal = (
+            torch.norm(self.contact_forces.index_select(1, self._non_foot_bodies), dim=-1)
+            .amax(dim=1)
+            .gt(gate.contact_force_threshold)
+        )
+        joints_ok = (self.dof_vel.abs() <= self.dof_vel_limits * 1.001).all(dim=1) & (
+            (self.dof_pos >= self.dof_pos_limits[:, 0] - 1e-3)
+            & (self.dof_pos <= self.dof_pos_limits[:, 1] + 1e-3)
+        ).all(dim=1)
+
+        self._step_fast_ok &= (
+            (body_rate < gate.max_body_rate)
+            & (slip < gate.max_front_slip)
+            & (min_front > gate.min_front_load)
+            & (rear.amax(dim=1) < gate.max_rear_load)
+            & (front.sum(dim=1) < gate.max_front_force)
+            & ~illegal
+            & joints_ok
+        )
+        torch.maximum(self._step_max_body_rate, body_rate, out=self._step_max_body_rate)
+        torch.maximum(self._step_max_slip, slip, out=self._step_max_slip)
+        torch.minimum(self._step_min_front_load, min_front, out=self._step_min_front_load)
+
+    def _update_strict_gate(self):
+        """The slow conditions, then advance the unbroken-hold clock.
+
+        After _update_support_frame and _update_reduced_order_state, whose
+        outputs it reads.
+        """
+        gate = self.cfg.strict_gate
+        alignment = (self.base_quat * self._target_quat).sum(dim=1).abs()
+        rotation = 2.0 * torch.acos(alignment.clamp(max=1.0))
+
+        com_z = self.com_height[:, 0] + self._support_anchor[:, 2]
+        feet = self._rigid_body_pos.index_select(1, self.front_feet_indices)
+        half_span = 0.5 * torch.norm(feet[:, 0, :2] - feet[:, 1, :2], dim=1)
+        along = (self.com_offset[:, 1].abs() - half_span).clamp(min=0.0)
+        support_error = torch.sqrt(self.com_offset[:, 0].square() + along.square())
+        rear_clearance = (
+            self._rigid_body_pos[:, self.rear_feet_indices, 2]
+            - self.cfg.asset.foot_radius
+        ).amin(dim=1)
+
+        inside = (
+            self._step_fast_ok
+            & (rotation < gate.max_orientation)
+            & ((self.root_states[:, 2] - gate.base_height).abs() < gate.height_window)
+            & ((com_z - gate.com_height).abs() < gate.height_window)
+            & (torch.norm(self.com_vel, dim=1) < gate.max_com_speed)
+            & (support_error < gate.max_support_error)
+            & (rear_clearance > gate.min_rear_clearance)
+        )
+        self.gate_in[:] = inside.float()
+        self._gate_hold_s[:] = (self._gate_hold_s + self.dt) * self.gate_in
+        torch.maximum(self._gate_best_hold_s, self._gate_hold_s, out=self._gate_best_hold_s)
 
     def _post_decimation_step(self):
         super()._post_decimation_step()
@@ -608,6 +782,7 @@ class Go2Stand(Go2):
         # this step's. Before the terminations, which read the drift it sets.
         self._settle_drift()
         self._accumulate_hold_quality()
+        self._update_strict_gate()
 
     def _accumulate_hold_quality(self):
         """Average the attitude error over the tail of each episode.
@@ -801,6 +976,15 @@ class Go2Stand(Go2):
         smaller.
         """
         feet = self.front_feet_indices
+        speed = self._contact_point_speed(feet)
+        loaded = self._foot_load(feet, share=0.5)
+        self.foot_slip[:] = (speed * loaded).clamp(max=self.cfg.asset.foot_slip_max)
+
+    def _contact_point_speed(self, feet):
+        """Horizontal speed of each foot's contact point, ungated by load.
+
+        See _update_foot_slip for why the contact point and not the origin.
+        """
         quaternion = self._rigid_body_quat[:, feet]
         offset = (
             quat_apply(
@@ -812,9 +996,7 @@ class Go2Stand(Go2):
         velocity = self._rigid_body_lin_vel[:, feet] + torch.cross(
             self._rigid_body_ang_vel[:, feet], offset, dim=-1
         )
-        speed = torch.norm(velocity[..., :2], dim=-1)
-        loaded = self._foot_load(feet, share=0.5)
-        self.foot_slip[:] = (speed * loaded).clamp(max=self.cfg.asset.foot_slip_max)
+        return torch.norm(velocity[..., :2], dim=-1)
 
     def _to_support_frame(self, vectors):
         """Express world vectors in the support frame, leaving z alone."""
@@ -1216,3 +1398,43 @@ class Go2Stand(Go2):
         each one's share is half the body weight.
         """
         return self._foot_load(self.front_feet_indices, share=0.5).amin(dim=1)
+
+    # ------------ strict-gate hinges ----------------
+
+    def _gate_hinge(self, excess):
+        """Zero inside the gate, -log1p(excess) past it.
+
+        ``excess`` is how far past the threshold, in thresholds. Slope 1 at
+        the edge, so the pull is strongest exactly where the grader draws the
+        line -- the opposite of the squared-exponential terms, which are
+        already nearly flat there. Clamped at cfg.strict_gate.hinge_clamp so
+        balance_alive can cover the floor; past it the robot is falling and
+        the constant is harmless (it is a rate, and recovers).
+        """
+        clamp = self.cfg.strict_gate.hinge_clamp
+        return -torch.log1p(excess.clamp(min=0.0, max=clamp))
+
+    def _reward_gate_body_rate(self):
+        """Trunk angular speed over the gate's 0.5 rad/s, worst physics step."""
+        limit = self.cfg.strict_gate.max_body_rate
+        return self._gate_hinge(self._step_max_body_rate / limit - 1.0)
+
+    def _reward_gate_foot_slip(self):
+        """Loaded front-foot slip over the gate's 5 cm/s, worst physics step.
+
+        Complements front_feet_drift, which charges accumulated displacement:
+        a foot that slides 3 cm and stops is cheap there, but every step of
+        that slide broke the gate.
+        """
+        limit = self.cfg.strict_gate.max_front_slip
+        return self._gate_hinge(self._step_max_slip / limit - 1.0)
+
+    def _reward_gate_front_load(self):
+        """A front foot below the gate's 5% of body weight, worst physics step.
+
+        Linear from 0 at the threshold to -1 fully unloaded. front_feet_support
+        cannot do this job: it is a smoothstep, flat at zero load, so a foot
+        about to come off the ground is exactly where it has no gradient.
+        """
+        limit = self.cfg.strict_gate.min_front_load
+        return -(1.0 - self._step_min_front_load / limit).clamp(min=0.0, max=1.0)
