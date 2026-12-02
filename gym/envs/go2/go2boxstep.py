@@ -543,6 +543,21 @@ class Go2BoxStep(Go2):
         swing = (~self.scheduled_stance).float()
         return torch.sum(score * swing, dim=1) / swing.sum(dim=1).clamp(min=1.0)
 
+    # AI-assisted: flight penalty (2026-12-02).
+    def _reward_flight(self):
+        """-1 when all four feet are off the ground on a moving beat.
+
+        The box step has no flight phase. With kp 30 the lead pair lands late
+        (s = 0.36-0.38 instead of 0.23 in Dec02_04-20-08_) while the follow
+        pair lifts on time, so all four feet were off 5-8 % of moving beats
+        (stop rule: < 2 %). A vertical phase lead made it worse
+        (Dec02_06-10-26_); this lets the policy choose how to avoid it.
+        """
+        beat_index, _ = self._compute_beat_state()
+        moving = reference.BEAT_IS_MOVING.to(self.device)[beat_index]
+        airborne = ~self._detect_foot_contact().any(dim=1)
+        return -(moving & airborne).float()
+
     def _reward_tracking_ang_vel(self):
         """Yaw rate held at zero: exp(-(omega_z / width)^2).
 

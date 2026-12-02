@@ -60,7 +60,7 @@ COMMAND_STEP_GAIN = 1.0  # 1.3 hopped (Dec01_22-18-19_)
 # fraction of the swing (phase lead for the kp 30 lag), then holds it.
 SWING_REACH_FRACTION = 0.45
 # A swinging foot is commanded back down by this fraction of the swing.
-SWING_LIFT_FRACTION = 0.7
+SWING_LIFT_FRACTION = 1.0  # 0.7 tried (Dec02_06-10-26_); off
 
 # ---------------------------------------------------------------------------
 # Box schedule and leg geometry (boxstep_reference.py)

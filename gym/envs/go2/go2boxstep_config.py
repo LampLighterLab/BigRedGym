@@ -67,8 +67,10 @@ class Go2BoxStepCfg(Go2Cfg):
         # AI-assisted: the swing foot is commanded back down by this fraction
         # of the swing (vertical phase lead). Dec02_04-20-08_ landed its lead
         # pairs at s = 0.36-0.38 of the beat instead of 0.23, so all four feet
-        # were off while the follow pair lifted on time (2026-12-02).
-        swing_lift_fraction = 0.7
+        # were off while the follow pair lifted on time (2026-12-02). 0.7
+        # (Dec02_06-10-26_) made it worse (all feet off 8.3 %) and cut the
+        # swing reach (left lead pair 0.6 of 10.1 cm). Off (1.0).
+        swing_lift_fraction = 1.0
         # Width of the exp(-(g_xy / width)^2) orientation reward, in
         # projected-gravity units (0.1 is about 6 deg of tilt), applied on
         # hold beats only (run 7).
@@ -255,6 +257,8 @@ class Go2BoxStepRunnerCfg(Go2RunnerCfg):
                 stance_foot_placement = 2.0
                 # Swing feet follow the reference path horizontally (2026-12-01).
                 swing_foot_placement = 2.0
+                # No flight phase on moving beats (2026-12-02).
+                flight = 3.0
                 # Same standing pose at every hold (user, 2026-12-01).
                 hold_pose = 3.0
                 # Swing feet follow the reference lift (10 cm forward/back, 6 cm
