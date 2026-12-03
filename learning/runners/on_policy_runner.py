@@ -224,6 +224,14 @@ class OnPolicyRunner(BaseRunner):
                 "optimizer_state_dict": self.alg.optimizer.state_dict(),
                 "critic_optimizer_state_dict": self.alg.critic_optimizer.state_dict(),
                 "iter": self.it,
+                # Training state that lives in the env rather than the
+                # networks -- e.g. a curriculum stage, which a resumed run
+                # would otherwise have to re-earn from stage 0.
+                "env_state": (
+                    self.env.checkpoint_state()
+                    if hasattr(self.env, "checkpoint_state")
+                    else {}
+                ),
             },
             temporary,
         )
@@ -239,6 +247,9 @@ class OnPolicyRunner(BaseRunner):
                 loaded_dict["critic_optimizer_state_dict"]
             )
         self.it = loaded_dict["iter"]
+        # Applied by scripts/train.py on --resume only: evaluation and play
+        # choose their own env state (e.g. --curriculum_stage).
+        self.loaded_env_state = loaded_dict.get("env_state", {})
 
     def switch_to_eval(self):
         self.alg.actor.eval()

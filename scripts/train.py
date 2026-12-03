@@ -179,6 +179,9 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     randomize_episode_counters(env)
 
     policy_runner = task_registry.make_alg_runner(env, train_cfg)
+    env_state = getattr(policy_runner, "loaded_env_state", None)
+    if args.resume and env_state and hasattr(env, "load_checkpoint_state"):
+        env.load_checkpoint_state(env_state)
 
     local_code_save_helper.save_local_files_to_logs(
         train_cfg.log_dir,

@@ -379,6 +379,29 @@ class Go2Stand(Go2):
             2.0 * math.sin(0.5 * allowed),
         )
 
+    def checkpoint_state(self):
+        """Saved with every checkpoint (OnPolicyRunner.save), so a resumed
+        run continues at the stage it reached instead of re-earning each one
+        -- about 250 iterations of review apiece."""
+        return {
+            "curriculum_stage": int(self.curriculum_stage),
+            "curriculum_stage_max": int(self.curriculum_stage_max),
+        }
+
+    def load_checkpoint_state(self, state):
+        """Resume at a saved stage, with a fresh review window: evidence
+        from before the checkpoint is gone, as after any stage change."""
+        if "curriculum_stage" not in state:
+            return
+        self.curriculum_stage = int(state["curriculum_stage"])
+        self.curriculum_stage_max = int(
+            state.get("curriculum_stage_max", self.curriculum_stage)
+        )
+        self.curriculum_good_reviews = 0
+        self._open_window()
+        self._apply_curriculum_stage()
+        print(f"curriculum resumed at stage {self.curriculum_stage}")
+
     def _change_stage(self, delta):
         """Move the curriculum one stage and start the new one clean."""
         self.curriculum_stage += delta
