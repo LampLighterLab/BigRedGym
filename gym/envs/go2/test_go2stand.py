@@ -212,6 +212,7 @@ def _reward_task(
     drift=0.0,
     com_vel=(0.0, 0.0, 0.0),
     gravity=None,
+    heading=0.0,
 ):
     task = Go2Stand.__new__(Go2Stand)
     task.cfg = Go2StandCfg()
@@ -224,6 +225,7 @@ def _reward_task(
     task.com_height = torch.tensor([[height]])
     task.com_vel = torch.tensor([list(com_vel)])
     task.support_momentum = torch.tensor([list(momentum)])
+    task.heading_error = torch.tensor([[heading]])
     # One foot sitting still, the other displaced by ``drift``.
     task.front_feet_indices = torch.tensor([0, 1])
     task._front_feet_anchor = torch.zeros(1, 2, 2)
@@ -242,6 +244,7 @@ def test_every_reward_peaks_at_exactly_one_at_the_goal():
         task._reward_front_feet_drift,
         task._reward_balance_yaw,
         task._reward_balance_attitude,
+        task._reward_balance_heading,
         task._reward_balance_alive,
     ):
         assert reward().item() == pytest.approx(1.0)
@@ -424,6 +427,8 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
         com_vel=(100.0, 0.0, 0.0),
         # Fully inverted: the largest chord there is.
         gravity=tuple(-g for g in Go2StandCfg.reward_settings.target_projected_gravity),
+        # Facing backwards: the largest twist there is.
+        heading=math.pi,
     )
     # TWO shaping functions, so two floors. Most terms take the linear tail
     # and bottom at its e = 3 clamp; the two that can PARK past that clamp
@@ -463,6 +468,14 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
     assert log_floor < attitude_floor, "the chord bound must stop it short of the guard"
     assert attitude_floor >= -0.635, "balance_alive is budgeted for at most -0.635"
 
+    # balance_heading takes the reaching tail too, bounded by pi.
+    worst_twist = math.pi / Go2StandCfg.reward_settings.heading_tolerance
+    heading_floor = math.exp(-4 * worst_twist**2) - 0.2 * math.log1p(worst_twist)
+    assert far._reward_balance_heading().item() == pytest.approx(
+        heading_floor, abs=1e-6
+    )
+    assert log_floor < heading_floor, "pi must stop it short of the guard"
+
     # The alive bonus must outweigh every floor at once, or the per-step
     # total goes negative and terminating becomes the cheaper option.
     # front_feet_support is a smoothstep in [0, 1] and cannot go negative, so
@@ -491,6 +504,7 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
         * sum(getattr(weights, name) for name in unbounded if hasattr(weights, name))
         + log_floor * weights.front_feet_drift
         + attitude_floor * weights.balance_attitude
+        + heading_floor * weights.balance_heading
         + sum(floor * getattr(weights, name) for name, floor in gate_floors.items())
     )
     assert weights.balance_alive + worst > 0.0
@@ -525,7 +539,7 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
     voluntary = {"action_rate", "action_rate2", "torques", "dof_vel_limits"}
     accounted = (
         set(unbounded)
-        | {"front_feet_drift", "balance_attitude"}
+        | {"front_feet_drift", "balance_attitude", "balance_heading"}
         | set(gates)
         | voluntary
         | {"balance_alive"}
@@ -537,6 +551,57 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
         f"unaccounted reward weights: {sorted(configured - accounted)} -- "
         "decide whether the alive bonus must cover them"
     )
+
+
+def _heading_task(quaternions):
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.base_quat = torch.tensor(quaternions, dtype=torch.float)
+    task._target_quat = torch.tensor([Go2StandCfg.init_state.rot], dtype=torch.float)
+    task.heading_error = torch.zeros(len(quaternions), 1)
+    task._update_heading()
+    return task.heading_error[:, 0]
+
+
+def _quat_mul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def test_heading_reads_a_twist_about_the_vertical_and_ignores_a_lean():
+    """The quantity the strict gate sees and projected_gravity cannot: the
+    handstand pose turned about the world vertical by psi reads psi; tipped
+    about a horizontal axis it reads zero; q and -q agree."""
+    target = tuple(Go2StandCfg.init_state.rot)
+    quats, expected = [], []
+    for psi in (0.0, 0.1, -0.3, 1.0, 3.0):
+        yaw = (0.0, 0.0, math.sin(psi / 2), math.cos(psi / 2))
+        quats.append(_quat_mul(yaw, target))
+        expected.append(psi)
+    lean = (math.sin(0.1), 0.0, 0.0, math.cos(0.1))  # 11.5 deg about world x
+    quats.append(_quat_mul(lean, target))
+    expected.append(0.0)
+    quats.append(tuple(-c for c in quats[2]))  # same rotation as psi = -0.3
+    expected.append(-0.3)
+    torch.testing.assert_close(
+        _heading_task(quats), torch.tensor(expected), rtol=0, atol=1e-5
+    )
+
+
+def test_heading_reward_prefers_facing_the_target():
+    scores = [
+        _reward_task(heading=h)._reward_balance_heading().item()
+        for h in (0.0, 0.05, 0.1745, 0.35, 1.0)
+    ]
+    assert scores == sorted(scores, reverse=True) and scores[0] == pytest.approx(1.0)
+    # 15 degrees -> upright is worth a full point per unit weight.
+    assert scores[0] - _reward_task(heading=0.26)._reward_balance_heading().item() > 1.0
 
 
 def _slip_task(linear, angular, quaternion=(0.0, 0.0, 0.0, 1.0), load=1.0):

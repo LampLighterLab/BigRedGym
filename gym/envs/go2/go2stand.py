@@ -195,6 +195,11 @@ class Go2Stand(Go2):
         self.support_momentum = torch.zeros(
             self.num_envs, 3, dtype=torch.float, device=self.device
         )
+        # Twist of the trunk about the world vertical away from the handstand
+        # target, radians -- see _update_heading.
+        self.heading_error = torch.zeros(
+            self.num_envs, 1, dtype=torch.float, device=self.device
+        )
         # Sliding speed at each support foot's contact point. Critic-only,
         # like the rest of these: the real robot cannot measure it, so the
         # actor must not depend on it -- see Go2StandRunnerCfg.actor.obs.
@@ -313,6 +318,7 @@ class Go2Stand(Go2):
         self._update_support_frame()
         self._update_reduced_order_state()
         self._update_foot_slip()
+        self._update_heading()
 
     # ------------ curriculum ----------------
 
@@ -623,6 +629,7 @@ class Go2Stand(Go2):
         self._update_support_frame()
         self._update_reduced_order_state()
         self._update_foot_slip()
+        self._update_heading()
 
     def _pre_decimation_step(self):
         """Bound the commanded PD target before anything reads it.
@@ -887,6 +894,7 @@ class Go2Stand(Go2):
         self._update_support_frame()
         self._update_reduced_order_state()
         self._update_foot_slip()
+        self._update_heading()
         # After _update_support_frame, so the foot positions it plants are
         # this step's. Before the terminations, which read the drift it sets.
         self._settle_drift()
@@ -978,6 +986,28 @@ class Go2Stand(Go2):
         return torch.norm(
             self.projected_gravity - self._target_projected_gravity, dim=1
         )
+
+    def _update_heading(self):
+        """Twist of the trunk about the world vertical, relative to the
+        handstand target: the swing-twist twist angle of
+        base_quat * conj(_target_quat) about z, in [-pi, pi].
+
+        The part of the strict gate's orientation check (the full rotation
+        from _target_quat) that projected_gravity cannot see: a robot turning
+        slowly about the vertical keeps its gravity direction exactly, so
+        balance_attitude scores it perfect while the gate fails it past 10
+        degrees. balance_yaw charges the RATE of that turn, not where it has
+        got to, so a slow drift paid almost nothing -- the Dec03_19-57-10_ run
+        held the pose while twisting to a median 15 degrees by t = 10 s.
+        """
+        qx, qy, qz, qw = self.base_quat.unbind(1)
+        t = self._target_quat[0]
+        tx, ty, tz, tw = -t[0], -t[1], -t[2], t[3]  # conjugate
+        ez = qw * tz + qx * ty - qy * tx + qz * tw
+        ew = qw * tw - qx * tx - qy * ty - qz * tz
+        twist = 2.0 * torch.atan2(ez, ew)
+        # q and -q are the same rotation and give twists 2 pi apart.
+        self.heading_error[:, 0] = torch.atan2(torch.sin(twist), torch.cos(twist))
 
     def _check_terminations_and_timeouts(self):
         super()._check_terminations_and_timeouts()
@@ -1377,6 +1407,20 @@ class Go2Stand(Go2):
         roll for pitch, splitting the tolerance is the first refinement.
         """
         error = self._attitude_error() / self.cfg.reward_settings.attitude_tolerance
+        return self._shaped_log_tail(error)
+
+    def _reward_balance_heading(self):
+        """Trunk heading -> the handstand's, about the world vertical.
+
+        See _update_heading for why balance_attitude and balance_yaw both miss
+        it. Same 10 degree tolerance as balance_attitude, because the gate
+        measures both inside one 10 degree rotation budget. The reaching
+        tail, because heading ACCUMULATES -- a slow twist parks wherever it
+        stops, and the linear tail's clamp would leave it a flat region.
+        Bounded by pi, so its floor is -0.2 * log1p(pi / tolerance).
+        """
+        tolerance = self.cfg.reward_settings.heading_tolerance
+        error = self.heading_error[:, 0].abs() / tolerance
         return self._shaped_log_tail(error)
 
     def _reward_balance_offset(self):

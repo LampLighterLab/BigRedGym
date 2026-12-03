@@ -616,6 +616,10 @@ class Go2StandCfg(Go2Cfg):
         # weight. The term's floor rises from -0.635 to -0.505, so
         # balance_alive's budget below keeps a wider margin.
         attitude_tolerance = 0.1743
+        # Radians of trunk twist about the world vertical, for
+        # balance_heading: one error unit at 10 degrees, like the attitude,
+        # since the strict gate spends one 10 degree budget on both.
+        heading_tolerance = 0.1745
         # Chord at which the handstand counts as ACHIEVED, latching the foot
         # drift anchor. Below this the robot is still righting itself and its
         # anchor follows its feet, so stepping to get upright costs nothing;
@@ -763,6 +767,8 @@ class Go2StandCfg(Go2Cfg):
         # the cliff. drift_settled_obs is deliberately absent: it is already
         # a 0/1 flag and get_state only divides when the key exists.
         foot_drift_obs = 0.30
+        # Radians; 1.0 at the strict gate's 10 degree orientation edge.
+        heading_error = 0.1745
         # support_momentum is deliberately absent: it is already dimensionless
         # and O(0.5) at the edge of recoverability. get_state only divides when
         # the key exists.
@@ -838,6 +844,7 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
             "com_height",
             "com_vel",
             "support_momentum",
+            "heading_error",
             "foot_slip",
             # How close this episode is to the drift termination, and whether
             # the anchor it is measured from has latched yet. Without these
@@ -911,6 +918,12 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 # Separate from balance_momentum so it cannot swamp the pitch
                 # gradient -- see Go2Stand._reward_balance_yaw.
                 balance_yaw = 1.0
+                # The heading balance_yaw's rate penalty never sees: a slow
+                # twist about the vertical, which projected_gravity is blind
+                # to and the strict gate is not. Dec03_19-57-10_/1800 drifted
+                # to a median 15 degrees and failed the gate's orientation
+                # check on 50-74% of samples while scoring 0.84 attitude.
+                balance_heading = 2.0
 
                 # Actuation regularisation, the three weights go2trot uses --
                 # the only task here that produces physically plausible motion
@@ -1069,7 +1082,11 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 #
                 # Raised 14.0 -> 16.0 for gate_joint_range, floor -1 at
                 # weight 2: same +0.63 margin.
-                balance_alive = 16.0
+                #
+                # Raised 16.0 -> 17.2 for balance_heading: reaching tail,
+                # bounded by pi, floor -0.2 * log1p(pi / 0.1745) = -0.589 at
+                # weight 2 -> -1.18. Same margin.
+                balance_alive = 17.2
 
             class termination_weight:
                 # The terminal reward is -weight * dt, so this is tiny by
