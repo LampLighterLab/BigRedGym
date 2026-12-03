@@ -195,10 +195,9 @@ class Go2Stand(Go2):
         self.support_momentum = torch.zeros(
             self.num_envs, 3, dtype=torch.float, device=self.device
         )
-        # Sliding speed at each support foot's contact point. Unlike the rest
-        # of these, this one is an ACTOR observation: the policy has to handle
-        # low-friction ground, and nothing else it can see reveals that the
-        # ground is slippery -- see _update_foot_slip.
+        # Sliding speed at each support foot's contact point. Critic-only,
+        # like the rest of these: the real robot cannot measure it, so the
+        # actor must not depend on it -- see Go2StandRunnerCfg.actor.obs.
         self.foot_slip = torch.zeros(
             self.num_envs,
             len(self.front_feet_indices),

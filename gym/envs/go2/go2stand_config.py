@@ -122,6 +122,14 @@ FOOT_SLIP_MAX = 1.0
 
 
 class Go2StandCfg(Go2Cfg):
+    # Pinned, so a retrain on another machine starts from the same draw
+    # (scripts/train.py honours a non-negative cfg seed; --seed overrides).
+    # The same seed does NOT give a bit-identical run on different hardware
+    # -- float order differs and PPO amplifies it -- so the reproducibility
+    # check is that every seed passes the strict gate, not that one run
+    # matches another number for number.
+    seed = 1
+
     class env(Go2Cfg.env):
         # A hold, not a stride, and long enough to tell "just barely holds"
         # from "rock solid". The cap alone does not make the policy value a
@@ -356,8 +364,11 @@ class Go2StandCfg(Go2Cfg):
         # takes effect this long into the control step, the previous one
         # holding until then (rounded to physics steps). Covers inference,
         # DDS transport and the motor driver. Measure the real pipeline and
-        # make sure it sits inside this range.
-        max_command_delay = 0.015
+        # make sure it sits inside this range. 20 ms: a real go2_deploy log
+        # (INTERMEDIATE entry at kp 20) showed joints first moving 10-20 ms
+        # after the first LowCmd. Must stay below one control step (25 ms):
+        # the delay only ever holds the PREVIOUS target, never an older one.
+        max_command_delay = 0.020
         # Per-joint encoder zero offset, radians, uniform: the measured joint
         # angle AND the motor's own PD both see q + offset.
         joint_offset = 0.02
@@ -787,14 +798,14 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
             "dof_pos_meas",
             "dof_vel",
             "dof_pos_target",
-            # The one non-proprioceptive entry, and deliberate. Without it the
-            # actor cannot tell a slippery floor from a grippy one, so across
-            # the 0.8-1.0 friction range it can only learn a single policy
-            # that averages over the draw -- domain randomization measures as
-            # 81% of the episode-to-episode spread in foot drift. Slip is what
-            # makes low friction something the policy can respond to rather
-            # than merely suffer.
-            "foot_slip",
+            # foot_slip was here and is now critic-only. It is the contact
+            # point's ground speed, and nothing on the real Go2 measures it:
+            # the foot sensors read force, and estimating slip would need the
+            # trunk's linear velocity, which is not measured either. The
+            # deploy could only feed it zero, and the Dec03_04-11-27_/1000
+            # checkpoint with it zeroed drops from 11/16 to 9/16 five-second
+            # strict-gate holds (orientation failures 0.4% -> 3.7%). Every
+            # actor input must be something the robot's own sensors report.
         ]
         normalize_obs = False
         actions = ["dof_pos_target"]

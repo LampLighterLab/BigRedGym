@@ -627,7 +627,7 @@ def test_an_airborne_foot_reports_no_slip():
 
 def test_slip_scales_smoothly_with_how_much_weight_the_foot_carries():
     """A smoothstep gate, so nothing jumps at lift-off -- a hard contact
-    threshold would put a discontinuity in an actor observation."""
+    threshold would put a discontinuity in a critic observation."""
     speeds = [
         _slip_task(linear=(0.4, 0.0, 0.0), angular=(0.0, 0.0, 0.0), load=f)
         for f in (0.0, 0.25, 0.5, 0.75, 1.0)
