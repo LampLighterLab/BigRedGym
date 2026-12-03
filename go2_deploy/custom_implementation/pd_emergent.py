@@ -29,9 +29,9 @@ class Go2Osc(CustomConfig):
     # ctrl_freq = 50
     # kp = 20.0
     # kd = 0.5
-    default_dof_pos = torch.tensor([0.0, 0.66, -1.36] * 4)
+    default_dof_pos = [0.0, 0.66, -1.36] * 4
     # exp_moving_avg = False
-    command_limits = {"lin_vel_x": 1.0, "lin_vel_y": 0.0, "yaw_vel": 0.0}
+    command_limits = {"lin_vel_x": 1.0, "lin_vel_y": 1.0, "yaw_vel": 1.0}
     # load_run = "Dec02_06-31-55_ORC111_forward4096_reference_smoothness"
     # checkpoint = 2000
 
