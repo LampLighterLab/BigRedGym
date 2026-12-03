@@ -8,6 +8,7 @@ import struct
 import sys
 from threading import Event, Thread
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -169,13 +170,13 @@ class Rig:
         self.writes.append((self.clock, [motor.q for motor in lowcmd.motor_cmd]))
         return self.publish_ok
 
-    def receive(self, t, *, joystick=0.0, tick=None, stop_button=False):
+    def receive(self, t, *, joystick=0.0, tick=None, buttons=()):
         self.clock = t
         self.tick = self.tick + 1 if tick is None else tick
         remote = bytearray(40)
         struct.pack_into("<f", remote, 20, joystick)
-        if stop_button:
-            remote[3] = 1 << 2
+        for button in buttons:
+            remote[3] |= 1 << "ABXY".index(button)
         message = SimpleNamespace(
             wireless_remote=remote,
             tick=self.tick,
@@ -241,6 +242,71 @@ def test_automation_opt_in_and_approval_binds_schedule_and_policy():
         verify_trial_bundle(plan, cfg)
 
 
+def test_remote_b_requests_automated_start_on_rising_edge(rig_factory):
+    rig = rig_factory("steady_0p5")
+    rig.seed()
+    main = rig.main
+    start = Mock(wraps=main.request_trial_start)
+    main.request_trial_start = start
+
+    rig.receive(100, buttons=("B",))
+    start.assert_called_once_with()
+    assert main.research_trial.status == "pending"
+
+    rig.tick_control(100.01, buttons=("B",))
+    start.assert_called_once_with()
+    assert main.research_trial.status == "running"
+    assert main.last_command.tolist() == [0.5, 0.0, 0.0]
+
+    rig.receive(100.02)
+    rig.receive(100.03, buttons=("B",))
+    assert start.call_count == 2
+    rig.close()
+    events = read_rows(rig.folder / "events.csv")
+    assert sum(row["event"] == "trial_start_requested" for row in events) == 1
+
+
+@pytest.mark.parametrize(
+    "blocker", ["recovery", "handoff", "joystick", "stale", "held_x"]
+)
+def test_remote_b_respects_start_checks(rig_factory, blocker):
+    rig = rig_factory("steady_1p0")
+    rig.seed()
+    main = rig.main
+    t = 100
+    packet = {"buttons": ("B",)}
+    if blocker == "recovery":
+        main._state = State.RECOVERY
+    elif blocker == "handoff":
+        main._research_ready = False
+    elif blocker == "joystick":
+        packet["joystick"] = 0.25
+    elif blocker == "stale":
+        t = 100.2
+        packet["tick"] = rig.tick
+    elif blocker == "held_x":
+        main.remote_controller.X[0] = 1
+        packet["buttons"] = ("B", "X")
+
+    rig.receive(t, **packet)
+    assert main.research_trial.status == "ready"
+
+
+@pytest.mark.parametrize("button", ["A", "X"])
+def test_remote_a_and_x_take_priority_over_b(rig_factory, button):
+    rig = rig_factory("steady_0p5")
+    rig.seed()
+    main = rig.main
+    start = Mock(wraps=main.request_trial_start)
+    main.request_trial_start = start
+
+    rig.receive(100, buttons=(button, "B"))
+    start.assert_not_called()
+    assert main.research_trial.status == "ready"
+    assert main._custom_ctrl_flag == (button == "A")
+    assert main._estop_flag == (button == "X")
+
+
 @pytest.mark.parametrize("maneuver", tuple(MANEUVERS))
 def test_maneuvers_publish_exact_simulation_schedule_after_operator_start(
     rig_factory, maneuver
@@ -259,6 +325,8 @@ def test_maneuvers_publish_exact_simulation_schedule_after_operator_start(
         rig.tick_control(100 + i / 100)
     assert main.research_trial.status == "completed"
     assert not main.request_trial_start()
+    rig.receive(100 + total + 0.05, buttons=("B",))
+    assert main.research_trial.status == "completed"
     rig.close()
     records = read_rows(rig.folder / "control.csv")
     policy = [
@@ -303,11 +371,20 @@ def test_maneuvers_publish_exact_simulation_schedule_after_operator_start(
     )
 
 
-def test_manual_research_records_joystick_and_operator_completion(rig_factory):
+def test_manual_research_starts_with_keyboard_and_records_joystick(
+    rig_factory, monkeypatch
+):
     rig = rig_factory("steady_0p5", automated=False)
     rig.seed()
-    assert rig.main.request_trial_start()
-    rig.tick_control(100, joystick=0.25)
+    rig.receive(100, buttons=("B",))
+    assert rig.main.research_trial.status == "ready"
+
+    keyboard = runpy.run_module("go2_deploy.keyboard_handler")["KeyboardHandler"]
+    monkeypatch.setattr("builtins.input", lambda: "t")
+    keyboard(rig.main)._process_input()
+    assert rig.main.research_trial.status == "pending"
+
+    rig.tick_control(100.01, joystick=0.25)
     assert rig.main.complete_trial()
     assert not rig.main.request_trial_start()
     rig.close()
@@ -342,7 +419,7 @@ def test_safety_interruptions_latch_and_do_not_restart(rig_factory, interruption
         assert main.report_fall()
         rig.tick_control(100.01)
     elif interruption == "estop":
-        rig.tick_control(100.01, stop_button=True)
+        rig.tick_control(100.01, buttons=("X",))
     else:
         rig.publish_ok = False
         rig.tick_control(100.01)
@@ -357,6 +434,8 @@ def test_safety_interruptions_latch_and_do_not_restart(rig_factory, interruption
         main.switch_to_custom_controller()
         rig.receive(100.13)
         assert not main.request_trial_start()
+    rig.receive(100.14, buttons=("B",))
+    assert main.research_trial.status == "aborted"
     rig.close()
     events = read_rows(rig.folder / "events.csv")
     assert sum(event["event"] == "trial_started" for event in events) == 1

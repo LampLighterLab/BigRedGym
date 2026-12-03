@@ -170,15 +170,16 @@ uv run --frozen --no-dev --extra unitree_sdk python -m go2_deploy.deploy \
   "$robot_interface" --bundle "$policy_bundle" --research-trial "$trial_manifest"
 ```
 
-- Enter custom control with `A` or `c`. Press `t` followed by Enter to mark
-  trial start. For a manual trial, operate the joystick and press `e` followed
-  by Enter to mark completion.
+- Enter custom control with remote `A` or keyboard `c` followed by Enter.
+  For a manual trial, press `t` followed by Enter to mark the start, operate
+  the joystick, and press `e` followed by Enter to mark completion.
 - To enable automation, add `--automated-trial` to the command and add a
   `ta_approval` object to the manifest. It needs the real TA name in
   `approved_by` and the reviewed `schedule` as pairs
   `[duration_s, forward_m_s]`. The approval field records the review.
-  An operator must still press `t` in custom control, with the sticks centered
-  and a live advancing low-state tick. The 50 Hz policy applies the approved
+  In custom control, center the sticks and wait for live low-state data.
+  Start the automated trial with remote `B` or keyboard `t` followed by Enter.
+  Only a new `B` press requests a start. The 50 Hz policy applies the approved
   stages. Lateral and yaw commands are zero.
 
 | Maneuver | Simulation schedule and automation limits |
@@ -194,7 +195,8 @@ these limits. These schedules are grouped separately in the metrics.
   and take over manually. Press `x` followed by Enter to abort the trial.
   The controller hands command authority back to the joystick.
 - The remote `X` button and Enter on its own request the existing emergency
-  stop. Press `f` followed by Enter to annotate a fall and request that stop.
+  stop. `X` takes priority over `B`. Press `f` followed by Enter to annotate a
+  fall and request that stop.
   Automated trials also stop on stale low state, a rejected publish, or a
   missed stage. A terminal trial stays closed even if custom control is
   entered again. Start a new capture for another trial.
@@ -245,9 +247,9 @@ GRF ratios, friction-cone utilization, and foot slip.
 
 ### Research logging validation
 
-The 20 research tests passed. They exercise all three schedules,
-operator initiation, takeover, cancellation, falls,
-emergency stops, stale messages, missing data, and queue saturation. With
+The 28 research tests passed. They exercise all three schedules, remote
+and keyboard initiation, emergency-stop priority, takeover, cancellation,
+falls, stale messages, missing data, and queue saturation. With
 the CSV writer held, 100 mocked control publishes completed and the
 emergency-stop event remained in the capture.
 
