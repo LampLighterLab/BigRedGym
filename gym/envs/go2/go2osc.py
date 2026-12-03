@@ -4,6 +4,8 @@ import math
 from gym.envs.go2.go2 import Go2
 from gym.envs.go2.go2_oscillators import phase_rate, step, desired_force
 from gym.utils.sampling import masked_update
+from gym.utils.torch_quat import quat_rotate_inverse
+from gym.envs.go2.gait_phase_controller import sample_supported_offsets
 
 class Go2Osc(Go2):
 
@@ -158,6 +160,13 @@ class Go2Osc(Go2):
         super()._reset_idx(reset_mask)
 
         random_phases = 2 * math.pi * torch.rand_like(self.phase)
+        if getattr(getattr(self.cfg, "gait_training", None), "enabled", False):
+            count = int(reset_mask.sum())
+            if count:
+                reference = 2 * math.pi * torch.rand(count, 1, device=self.device)
+                random_phases[reset_mask] = (
+                    reference + sample_supported_offsets(count, self.device)
+                ).remainder(2 * math.pi)
 
         masked_update(self.phase, random_phases, reset_mask)
         controller = getattr(self, "gait_phase_controller", None)
@@ -183,3 +192,28 @@ class Go2Osc(Go2):
     def _reward_force_tracking(self):
         error = self.measured_grf - self.target_grf
         return -torch.mean(error**2, dim=1)
+
+    def _reward_force_vector_tracking(self):
+        """Track feasible stance force directions using simulator force only."""
+        weight = 9.81 * self._backend.link_mass.sum(dim=1, keepdim=True)
+        world_force = self.contact_forces[:, self.feet_indices, :] / weight[:, None, :]
+        body_force = quat_rotate_inverse(
+            self.base_quat[:, None, :].expand(-1, 4, -1).reshape(-1, 4),
+            world_force.reshape(-1, 3),
+        ).reshape(-1, 4, 3)
+        velocity_error = self.commands[:, :2] - self.base_lin_vel[:, :2]
+        desired_horizontal = (
+            self.target_grf[:, :, None]
+            * self.cfg.reward_settings.horizontal_force_gain
+            * velocity_error[:, None, :]
+            / 9.81
+        )
+        limit = (
+            self.cfg.reward_settings.horizontal_force_friction_limit
+            * self.target_grf[:, :, None]
+        )
+        desired_horizontal = desired_horizontal * (
+            limit / desired_horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        ).clamp(max=1.0)
+        target = torch.cat((desired_horizontal, self.target_grf[:, :, None]), dim=-1)
+        return -(body_force - target).square().mean(dim=(1, 2))

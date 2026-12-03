@@ -15,6 +15,29 @@ GAIT_OFFSETS = {
 }
 
 
+def has_continuous_stance(offsets, samples=64):
+    """Whether at least one leg is in stance throughout a nominal cycle."""
+    clock = 2 * math.pi * torch.arange(samples, device=offsets.device) / samples
+    return (torch.sin(clock[None, :, None] + offsets[:, None, :]) <= 0).any(dim=2).all(dim=1)
+
+
+def sample_supported_offsets(count, device):
+    """Draw independent phase offsets, rejecting all-swing schedules."""
+    offsets = 2 * math.pi * torch.rand(count, 4, device=device)
+    offsets[:, 0] = 0
+    valid = has_continuous_stance(offsets)
+    for _ in range(32):
+        if bool(valid.all()):
+            break
+        candidate = 2 * math.pi * torch.rand(count, 4, device=device)
+        candidate[:, 0] = 0
+        offsets[~valid] = candidate[~valid]
+        valid = has_continuous_stance(offsets)
+    if not bool(valid.all()):
+        offsets[~valid] = offsets.new_tensor(GAIT_OFFSETS["trot"])
+    return offsets
+
+
 class GaitPhaseController:
     """Regulate phase rates; leave the RL actor and its joint actions intact."""
 
@@ -72,9 +95,11 @@ class RandomizedGaitPhaseController:
         self.reference_phase = torch.zeros(n, device=env.device)
         self.frequency_hz = torch.full((n,), 2.0, device=env.device)
         self.rate_bias = torch.zeros(n, 4, device=env.device)
+        self.mpc_rate_delta = torch.zeros(n, 4, device=env.device)
         self.elapsed_steps = torch.zeros(n, dtype=torch.long, device=env.device)
         self.next_gait_step = torch.zeros_like(self.elapsed_steps)
         self.next_rate_step = torch.zeros_like(self.elapsed_steps)
+        self.next_mpc_step = torch.zeros_like(self.elapsed_steps)
 
     def _interval_steps(self, seconds, count):
         low, high = (max(1, round(value / self.env.dt)) for value in seconds)
@@ -88,8 +113,7 @@ class RandomizedGaitPhaseController:
             phase = self.env.phase[mask]
             self.offsets[mask] = (phase - phase[:, :1]).remainder(2 * math.pi)
         else:
-            offsets = 2 * math.pi * torch.rand(count, 4, device=self.env.device)
-            offsets[:, 0] = 0.0
+            offsets = sample_supported_offsets(count, self.env.device)
             self.offsets[mask] = offsets
         self.reference_phase[mask] = self.env.phase[mask, 0]
         self.next_gait_step[mask] = self.elapsed_steps[mask] + self._interval_steps(
@@ -114,13 +138,29 @@ class RandomizedGaitPhaseController:
 
     def reset(self, mask):
         self.elapsed_steps[mask] = 0
+        self.mpc_rate_delta[mask] = 0
+        self.next_mpc_step[mask] = max(1, round(self.cfg.mpc_rate_interval_s / self.env.dt))
         self._resample_gait(mask, initialize=True)
         self._resample_rate(mask)
+
+    def _change_mpc_rate(self, mask):
+        count = int(mask.sum())
+        if count == 0:
+            return
+        step = self.cfg.mpc_rate_step_hz
+        choice = torch.randint(-1, 2, (count, 4), device=self.env.device)
+        self.mpc_rate_delta[mask] = (
+            self.mpc_rate_delta[mask] + choice * step
+        ).clamp(-self.cfg.mpc_rate_max_offset_hz, self.cfg.mpc_rate_max_offset_hz)
+        self.next_mpc_step[mask] = self.elapsed_steps[mask] + max(
+            1, round(self.cfg.mpc_rate_interval_s / self.env.dt)
+        )
 
     def after_control_step(self):
         self.elapsed_steps += 1
         self._resample_gait(self.elapsed_steps >= self.next_gait_step)
         self._resample_rate(self.elapsed_steps >= self.next_rate_step)
+        self._change_mpc_rate(self.elapsed_steps >= self.next_mpc_step)
 
     def advance(self, dt):
         self.reference_phase = (
@@ -138,5 +178,6 @@ class RandomizedGaitPhaseController:
             + self.frequency_hz[:, None]
             - 2.0
             + self.rate_bias
+            + self.mpc_rate_delta
             + correction
         ).clamp(1.0, 3.0)

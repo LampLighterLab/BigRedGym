@@ -17,11 +17,16 @@ class Go2OscCfg(Go2Cfg):
         leg_rate_bias_hz = 0.15
         gait_change_interval_s = [3.0, 6.0]
         rate_change_interval_s = [1.0, 2.5]
+        mpc_rate_interval_s = 0.2
+        mpc_rate_step_hz = 0.1
+        mpc_rate_max_offset_hz = 0.3
         phase_gain_hz_per_rad = 0.5
         max_phase_correction_hz = 0.5
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = 0.35
+        horizontal_force_gain = 2.0  # 1/s, velocity error to acceleration
+        horizontal_force_friction_limit = 0.3
 
     class estimator_sensors:
         # Physical units before scaling; used in training and estimator evaluation.
@@ -98,6 +103,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         class reward(Go2RunnerCfg.critic.reward):
             class weights(Go2RunnerCfg.critic.reward.weights):
                 force_tracking = 4.0
+                force_vector_tracking = 0.5
                 rear_swing_clearance = 0.5
                 collision = 2.0
                 min_base_height = 1.5  # Was 3 before

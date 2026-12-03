@@ -1,11 +1,13 @@
 """Try phase-rate-only MPC with a Go2Osc policy's own velocity estimator.
 
 Example:
-    uv run --frozen scripts/play_go2osc_mpc.py --load_run Dec02_06-13-25_ \
-        --checkpoint 500 --target-speed 0.5
+    uv run --frozen scripts/play_go2osc_mpc.py \
+        --load_run mixed_gait_forward_500_b60bed9 --checkpoint 500 \
+        --target-speed 0.5
 """
 
 import argparse
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +26,9 @@ class MPCTargets:
     forward: float = 0.5
     lateral: float = 0.0
     yaw: float = 0.0
+    forward_limits: tuple[float, float] = (0.0, 1.0)
+    lateral_limit: float = 0.3
+    yaw_limit: float = 0.6
 
     def on_key(self, keycode):
         changes = {
@@ -38,9 +43,20 @@ class MPCTargets:
             self.forward, self.lateral, self.yaw = 0.5, 0.0, 0.0
         elif keycode in changes:
             dx, dy, dyaw = changes[keycode]
-            self.forward = round(min(0.8, max(0.3, self.forward + dx)), 2)
-            self.lateral = round(min(0.2, max(-0.2, self.lateral + dy)), 2)
-            self.yaw = round(min(0.4, max(-0.4, self.yaw + dyaw)), 2)
+            self.forward = round(
+                min(
+                    self.forward_limits[1],
+                    max(self.forward_limits[0], self.forward + dx),
+                ),
+                2,
+            )
+            self.lateral = round(
+                min(self.lateral_limit, max(-self.lateral_limit, self.lateral + dy)),
+                2,
+            )
+            self.yaw = round(
+                min(self.yaw_limit, max(-self.yaw_limit, self.yaw + dyaw)), 2
+            )
         else:
             return False
         print(
@@ -238,7 +254,7 @@ def main():
     )
     parser.add_argument("--target-lateral", type=float, default=0.0)
     parser.add_argument("--target-yaw", type=float, default=0.0)
-    parser.add_argument("--policy-command-speed", type=float, default=0.5)
+    parser.add_argument("--policy-command-speed", type=float, help=argparse.SUPPRESS)
     parser.add_argument("--frequency", type=float, default=2.0)
     parser.add_argument(
         "--gait", choices=("free", "trot", "walk", "pace", "bound"), default="free"
@@ -250,6 +266,8 @@ def main():
         help="Hold the same gait at fixed frequency for comparison",
     )
     parser.add_argument("--plot-dir", type=Path, default=Path("logs/go2osc/mpc_plots"))
+    parser.add_argument("--summary-json", type=Path, default=None)
+    parser.add_argument("--no-plots", action="store_true")
     parser.add_argument(
         "--show-plot",
         action="store_true",
@@ -261,18 +279,13 @@ def main():
         help="Save plots without opening windows (the default)",
     )
     options, playback_args = parser.parse_known_args()
-    if (
-        not math.isfinite(options.target_speed)
-        or not 0.3 <= options.target_speed <= 0.8
+    if options.policy_command_speed is not None:
+        parser.error("--policy-command-speed is obsolete; use --target-speed")
+    if not all(
+        math.isfinite(value)
+        for value in (options.target_speed, options.target_lateral, options.target_yaw)
     ):
-        parser.error("--target-speed must be between 0.3 and 0.8 m/s for this policy")
-    if (
-        not math.isfinite(options.target_lateral)
-        or not -0.2 <= options.target_lateral <= 0.2
-    ):
-        parser.error("--target-lateral must be between -0.2 and 0.2 m/s")
-    if not math.isfinite(options.target_yaw) or not -0.4 <= options.target_yaw <= 0.4:
-        parser.error("--target-yaw must be between -0.4 and 0.4 rad/s")
+        parser.error("velocity targets must be finite")
     if not math.isfinite(options.seconds) or options.seconds <= 0:
         parser.error("--seconds must be positive")
 
@@ -300,9 +313,14 @@ def main():
             raise RuntimeError(
                 "The selected checkpoint has no built-in velocity estimator"
             )
-        lower, upper = env.cfg.commands.ranges.lin_vel_x
-        if not lower <= options.policy_command_speed <= upper:
-            parser.error(f"--policy-command-speed must be in [{lower}, {upper}] m/s")
+        ranges = env.cfg.commands.ranges
+        lower, upper = ranges.lin_vel_x
+        if not lower <= options.target_speed <= upper:
+            parser.error(f"--target-speed must be in [{lower}, {upper}] m/s")
+        if not -ranges.lin_vel_y <= options.target_lateral <= ranges.lin_vel_y:
+            parser.error(f"--target-lateral must be in ±{ranges.lin_vel_y} m/s")
+        if not -ranges.yaw_vel <= options.target_yaw <= ranges.yaw_vel:
+            parser.error(f"--target-yaw must be in ±{ranges.yaw_vel} rad/s")
 
         controller = (
             FreePhaseRateMPC(env, options.frequency)
@@ -312,7 +330,7 @@ def main():
         if options.gait != "free":
             print(
                 "Fixed-gait comparison optimizes forward speed only; "
-                "lateral and yaw targets are plotted but do not affect its plan."
+                "lateral and yaw targets reach the policy but do not affect its plan."
             )
         env.gait_phase_controller = controller
         offsets = None
@@ -324,14 +342,18 @@ def main():
             offsets = env.phase.new_tensor(GAIT_OFFSETS[options.gait])
             env.phase[0] = (env.phase[0, 0] + offsets).remainder(2 * math.pi)
         controller.reset(torch.ones(1, dtype=torch.bool, device=env.device))
+        targets = MPCTargets(
+            options.target_speed,
+            options.target_lateral,
+            options.target_yaw,
+            forward_limits=(lower, upper),
+            lateral_limit=ranges.lin_vel_y,
+            yaw_limit=ranges.yaw_vel,
+        )
         env.commands[0] = env.commands[0].new_tensor(
-            (options.policy_command_speed, 0.0, 0.0)
+            (targets.forward, targets.lateral, targets.yaw)
         )
         env._update_oscillator_observations()
-
-        targets = MPCTargets(
-            options.target_speed, options.target_lateral, options.target_yaw
-        )
         if args.keyboard and not args.headless:
             previous_key_callback = env._backend._viewer_key_callback
 
@@ -374,19 +396,19 @@ def main():
         print(
             f"MPC {'off' if options.no_mpc else 'on'}; gait={options.gait}; "
             f"target=({targets.forward:.2f}, {targets.lateral:.2f}) m/s, "
-            f"yaw={targets.yaw:.2f} rad/s; "
-            f"policy command={options.policy_command_speed:.2f} m/s"
+            f"yaw={targets.yaw:.2f} rad/s; policy command follows target"
         )
         try:
             for _ in range(round(options.seconds / env.dt)):
+                target_vector = env.commands[0].new_tensor(
+                    (targets.forward, targets.lateral, targets.yaw)
+                )
+                env.commands[0].copy_(target_vector)
                 obs = runner.get_obs(runner.actor_cfg["obs"])
                 estimated_xy, _ = actor.estimate(obs)
                 measured = torch.cat(
                     (env.base_lin_vel[0, :2], env.base_ang_vel[0, 2:3])
                 ).clone()
-                target_vector = measured.new_tensor(
-                    (targets.forward, targets.lateral, targets.yaw)
-                )
                 actual_speeds.append(measured.tolist())
                 estimated_speeds.append(estimated_xy[0].tolist())
                 tracking_error += (measured - target_vector).square()
@@ -494,6 +516,25 @@ def main():
                 f"Mean rate change {math.sqrt(rate_change / steps):.3f} Hz; "
                 f"last rates {rates[-1].tolist()} Hz"
             )
+            if options.summary_json is not None:
+                summary = {
+                    "seed": args.seed,
+                    "gait": options.gait,
+                    "mpc": not options.no_mpc,
+                    "requested_seconds": options.seconds,
+                    "elapsed_seconds": steps * env.dt,
+                    "terminated": bool(env.terminated.item()),
+                    "target": [targets.forward, targets.lateral, targets.yaw],
+                    "velocity_rmse": tracking_rmse.tolist(),
+                    "estimator_rmse": estimator_rmse.tolist(),
+                    "mean_velocity": actual_mean.tolist(),
+                    "mean_rate_change_hz": math.sqrt(rate_change / steps),
+                }
+                options.summary_json.parent.mkdir(parents=True, exist_ok=True)
+                options.summary_json.write_text(json.dumps(summary, indent=2) + "\n")
+                print(f"Saved MPC summary: {options.summary_json.resolve()}")
+            if options.no_plots:
+                return
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             plot_path = (
                 options.plot_dir / f"mpc_{args.load_run or 'latest'}_{stamp}.png"

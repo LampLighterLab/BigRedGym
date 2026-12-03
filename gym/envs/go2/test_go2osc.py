@@ -6,7 +6,11 @@ import torch
 from gym.envs.go2.go2osc import Go2Osc
 from gym.envs.go2.go2osc_config import Go2OscCfg
 from gym.envs.go2.go2_config import Go2RunnerCfg
-from gym.envs.go2.gait_phase_controller import RandomizedGaitPhaseController
+from gym.envs.go2.gait_phase_controller import (
+    RandomizedGaitPhaseController,
+    has_continuous_stance,
+    sample_supported_offsets,
+)
 from gym.utils.task_registry import task_registry, select_backend
 
 
@@ -30,6 +34,27 @@ def test_random_phase_targets_change_without_phase_jumps():
         (controller.offsets[:, 1:] >= 0) & (controller.offsets[:, 1:] < 2 * math.pi)
     )
     assert not torch.equal(controller.offsets[:, 1:], initial_offsets[:, 1:])
+    assert has_continuous_stance(controller.offsets).all()
+    assert controller.mpc_rate_delta.abs().max() <= 0.3
+
+
+def test_supported_phase_samples_and_mpc_rate_cadence():
+    torch.manual_seed(7)
+    offsets = sample_supported_offsets(256, "cpu")
+    assert has_continuous_stance(offsets).all()
+    assert torch.all(offsets[:, 0] == 0)
+    env = SimpleNamespace(
+        cfg=Go2OscCfg(), num_envs=256, device="cpu", dt=0.02,
+        phase=offsets.clone(),
+    )
+    controller = RandomizedGaitPhaseController(env)
+    controller.reset(torch.ones(env.num_envs, dtype=torch.bool))
+    for _ in range(9):
+        controller.after_control_step()
+    assert torch.count_nonzero(controller.mpc_rate_delta) == 0
+    controller.after_control_step()
+    assert torch.count_nonzero(controller.mpc_rate_delta) > 0
+    assert controller.mpc_rate_delta.abs().max() <= 0.1
 
 
 def test_oscillator_integration():
@@ -59,6 +84,7 @@ def test_oscillator_integration():
         assert env.phase.shape == (2, 4)
         assert torch.isfinite(env.phase).all()
         assert torch.isfinite(env.measured_grf).all()
+        assert torch.isfinite(env._reward_force_vector_tracking()).all()
         assert env.proprio_history.shape == (2, 336)
         env.cfg.estimator_sensors.add_noise = False
         env.dof_pos_target.fill_(0.1)
