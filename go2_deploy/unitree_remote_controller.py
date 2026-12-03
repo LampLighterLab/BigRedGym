@@ -144,6 +144,9 @@ class RCHandler:
         self.ABXY_on = True
 
     def _process_input(self):
+        if getattr(self.controller, "go2stand", None) is not None:
+            self._process_go2stand_input()
+            return
         if self.ABXY_on:
             if self.rc.X == [1, 0]:
                 self.controller.request_emergency_stop()
@@ -189,6 +192,41 @@ class RCHandler:
         if self.controller._state != State.RECOVERY and not self.ABXY_on:
             self.ABXY_on = True
             print("ABXY buttons have been turned on")
+
+
+    def _process_go2stand_input(self):
+        """go2stand runs from the remote alone:
+
+        X  emergency stop (any time)
+        A  take over from Unitree's stand -- refused unless the robot is still
+        B  kick-up, then balance, in the same control loop
+
+        There is no intermediate state, and the D-pad gain tweaks are off:
+        the policy was trained at one kp / kd and knows nothing else. F1 still
+        hands A/B/X/Y back to Unitree's own combos while in recovery.
+        """
+        if self.rc.F1 == [1, 0]:
+            if self.controller._state == State.RECOVERY:
+                self.ABXY_on = not self.ABXY_on
+                state = "on" if self.ABXY_on else "off"
+                print("ABXY buttons have been turned " + state)
+            else:
+                print("ABXY can only be turned off in recovery mode")
+        if self.controller._state != State.RECOVERY and not self.ABXY_on:
+            self.ABXY_on = True
+            print("ABXY buttons have been turned on")
+        if not self.ABXY_on:
+            return
+
+        if self.rc.X == [1, 0]:
+            self.controller.request_emergency_stop()
+        elif self.rc.A == [1, 0]:
+            self.controller.request_custom_ctrl()
+        elif self.rc.B == [1, 0]:
+            if self.controller._state == State.CUSTOM_CTRL:
+                self.controller.go2stand.request_kickup()
+            else:
+                print("B ignored: press A first")
 
 
 class Custom:

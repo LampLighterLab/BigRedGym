@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 import time
 
@@ -6,7 +7,24 @@ import time
 def main():
     parser = argparse.ArgumentParser(description="Deploy a policy to a Unitree Go2.")
     parser.add_argument("interface", help="Robot network interface, e.g. eth0")
+    parser.add_argument(
+        "--task",
+        choices=["go2trot", "go2stand"],
+        default="go2trot",
+        help="go2stand: stance -> kick-up -> balance, driven from the remote",
+    )
+    parser.add_argument(
+        "--load_run", default=None, help="go2stand: run under logs/go2stand (latest)"
+    )
+    parser.add_argument(
+        "--checkpoint", type=int, default=-1, help="go2stand: checkpoint (latest)"
+    )
     args = parser.parse_args()
+    # Before anything imports go2_deploy.deploy_config, which reads these.
+    os.environ["GO2_DEPLOY_TASK"] = args.task
+    if args.load_run is not None:
+        os.environ["GO2STAND_LOAD_RUN"] = args.load_run
+    os.environ["GO2STAND_CHECKPOINT"] = str(args.checkpoint)
     if sys.platform != "linux":
         parser.error("Go2 deployment requires Linux (timerfd).")
 

@@ -1,3 +1,4 @@
+import os
 from gym.envs.go2.go2trot_config import Go2TrotCfg
 import torch
 
@@ -78,3 +79,11 @@ class DeployConfig:
         for obs in self.obs_vector:
             if obs not in self.obs_sizes:
                 raise KeyError("observation " + obs + " not supported")
+
+
+# ``python -m go2_deploy.deploy <iface> --task go2stand`` sets this before any
+# go2_deploy module imports DeployConfig, so every importer gets the same one.
+if os.environ.get("GO2_DEPLOY_TASK", "go2trot") == "go2stand":
+    from go2_deploy.go2stand.config import (  # noqa: E402, F401, F811
+        Go2StandDeployConfig as DeployConfig,
+    )

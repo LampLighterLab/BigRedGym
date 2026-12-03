@@ -13,6 +13,9 @@ class KeyboardHandler:
         key = input()
         if key == "":
             self.controller.request_emergency_stop()
+        elif getattr(self.controller, "go2stand", None) is not None:
+            # go2stand runs from the remote; the laptop is only a backup e-stop.
+            print("go2stand: use the remote (A / B / X); <enter> here is e-stop")
         # elif key == "r":
         #     self.controller.request_recovery()
         elif key == "q":
