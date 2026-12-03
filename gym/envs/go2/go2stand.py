@@ -646,13 +646,20 @@ class Go2Stand(Go2):
         limits, and the reset path zeroes it with the target, so the limit
         always works from what was actually commanded. Clip first, then slew:
         both endpoints lie within the clip, so the result does too.
+
+        Between the two, a first-order low-pass toward the previous target
+        (cfg.control.target_filter_alpha) -- see the config for why. A convex
+        combination of two clipped targets, so it stays inside the clip too.
         """
         super()._pre_decimation_step()
         limit = self.cfg.control.max_dof_pos_target
         self.dof_pos_target.clamp_(-limit, limit)
+        previous = self.dof_pos_history[:, : self.num_actuators]
+        alpha = self.cfg.control.target_filter_alpha
+        if alpha is not None and alpha < 1.0:
+            self.dof_pos_target.mul_(alpha).add_((1.0 - alpha) * previous)
         fraction = self.cfg.control.target_slew_fraction
         if fraction is not None:
-            previous = self.dof_pos_history[:, : self.num_actuators]
             step = (
                 fraction
                 * self.dof_vel_limits.index_select(0, self.actuated_dof_indices)

@@ -856,14 +856,17 @@ def test_drift_past_the_limit_is_charged_and_the_limit_separates_the_two_policie
 GO2_RATINGS = torch.tensor(4 * [30.1, 30.1, 15.7])
 
 
-def _target_task(target, previous=None):
+def _target_task(target, previous=None, alpha=None):
     """A Go2Stand carrying just what _pre_decimation_step reads.
 
-    ``previous`` is last control step's commanded target, which the slew
-    limit works from; it defaults to zero, the posture a reset leaves.
+    ``previous`` is last control step's commanded target, which the filter
+    and the slew limit work from; it defaults to zero, the posture a reset
+    leaves. ``alpha`` is the low-pass coefficient, off by default so each
+    test isolates one mechanism; pass the config's to test the filter.
     """
     task = Go2Stand.__new__(Go2Stand)
     task.cfg = Go2StandCfg()
+    task.cfg.control.target_filter_alpha = alpha
     task.num_envs = 1
     task.device = "cpu"
     task.num_actuators = 12
@@ -946,6 +949,44 @@ def test_the_clip_survives_the_slew_limit():
     """Clip first, then slew: both endpoints are inside the clip."""
     limit = Go2StandCfg.control.max_dof_pos_target
     task = _target_task([100.0] * 12, previous=[limit - 0.01] * 12)
+    task._pre_decimation_step()
+    assert task.dof_pos_target.max().item() <= limit + 1e-6
+
+
+def test_the_low_pass_shrinks_step_to_step_dithering():
+    """The Dec03 policy reversed its targets on 77% of steps, and each flip
+    unloaded a front foot for about one control step. A +/-a alternation
+    must come out at alpha / (2 - alpha) of its amplitude in steady state."""
+    alpha = Go2StandCfg.control.target_filter_alpha
+    a = 0.05
+    task = _target_task([a] * 12, alpha=alpha)
+    out = []
+    for k in range(40):
+        task.dof_pos_target[:] = a * (-1) ** k
+        task._pre_decimation_step()
+        out.append(task.dof_pos_target[0, 0].item())
+        task.dof_pos_history[:, :12] = task.dof_pos_target
+    steady = max(abs(x) for x in out[-10:])
+    assert steady == pytest.approx(a * alpha / (2 - alpha), rel=1e-3)
+    assert steady < 0.4 * a
+
+
+def test_the_low_pass_passes_a_held_command_within_a_few_steps():
+    """Balance needs the correction to arrive: a held command reaches 90%
+    within 4 steps (100 ms at 40 Hz) against a 0.26 s pendulum time constant."""
+    alpha = Go2StandCfg.control.target_filter_alpha
+    task = _target_task([0.1] * 12, alpha=alpha)
+    for _ in range(4):
+        task.dof_pos_target[:] = 0.1
+        task._pre_decimation_step()
+        task.dof_pos_history[:, :12] = task.dof_pos_target
+    assert task.dof_pos_target[0, 0].item() > 0.09
+
+
+def test_the_low_pass_stays_inside_the_clip():
+    limit = Go2StandCfg.control.max_dof_pos_target
+    alpha = Go2StandCfg.control.target_filter_alpha
+    task = _target_task([100.0] * 12, previous=[limit] * 12, alpha=alpha)
     task._pre_decimation_step()
     assert task.dof_pos_target.max().item() <= limit + 1e-6
 

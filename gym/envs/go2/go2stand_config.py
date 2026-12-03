@@ -278,6 +278,23 @@ class Go2StandCfg(Go2Cfg):
         # worst per-step jumps were 0.47 rad (p99), the steps that set off
         # front-foot slip. None disables it.
         target_slew_fraction = 0.7
+        # First-order low-pass on the PD target, applied after the clip and
+        # before the slew limit:
+        #     target = alpha * action + (1 - alpha) * previous target.
+        # The Dec03_03-00-41_ policy, trained with the slew limit and the
+        # raised action_rate weights, STILL reversed its targets on 77% of
+        # control steps -- dithering at the 20 Hz Nyquist rate -- and each
+        # flip kicked a front foot off the ground for about one control step
+        # (30 ms, 1.2 times a second per foot, both feet at once 1.2% of the
+        # time). That was nearly all of its remaining gate breaks.
+        #
+        # At 0.5 a step-to-step alternation comes out at a third of its
+        # amplitude (alpha / (2 - alpha)), while a balance correction lags by
+        # one 25 ms step, against the pendulum's 0.26 s time constant. The
+        # filter state is the previous target, which the actor already
+        # observes, so the policy stays Markov. DEPLOY: apply the same filter
+        # at 40 Hz. None (or 1.0) disables it.
+        target_filter_alpha = 0.5
 
         # Radians the PD target may sit from the default pose, clipped in
         # Go2Stand._pre_decimation_step. The actor is an UNSQUASHED Gaussian
