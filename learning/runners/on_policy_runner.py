@@ -49,7 +49,7 @@ class OnPolicyRunner(BaseRunner):
             }
         )
         if hasattr(self.alg.actor, "estimate"):
-            transition["velocity_target"] = self.env.base_lin_vel[:, :2].clone()
+            transition["velocity_target"] = self.env.base_lin_vel[:, :2].clone().clamp(-5.0, 5.0)
             transition["grf_target"] = self.env.measured_grf.clone()
         storage.initialize(
             transition,
@@ -94,7 +94,7 @@ class OnPolicyRunner(BaseRunner):
                     )
                     if hasattr(self.alg.actor, "estimate"):
                         transition["velocity_target"] = (
-                            self.env.base_lin_vel[:, :2].clone()
+                            self.env.base_lin_vel[:, :2].clone().clamp(-5.0, 5.0)
                         )
                         transition["grf_target"] = self.env.measured_grf.clone()
                     for step in range(n_policy_steps):

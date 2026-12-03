@@ -68,7 +68,9 @@ class Go2Osc(Go2):
 
         forces = self.contact_forces[:, self.feet_indices, 2]
 
-        return forces.clamp_min(0.0) / weight
+        # Rare contact impulses should not dominate the force reward, critic,
+        # or supervised force-estimator target with an unbounded square.
+        return (forces / weight).clamp(0.0, 3.0)
 
     def _update_oscillator_observations(self):
             
@@ -196,12 +198,16 @@ class Go2Osc(Go2):
     def _reward_force_vector_tracking(self):
         """Track feasible stance force directions using simulator force only."""
         weight = 9.81 * self._backend.link_mass.sum(dim=1, keepdim=True)
-        world_force = self.contact_forces[:, self.feet_indices, :] / weight[:, None, :]
+        world_force = (
+            self.contact_forces[:, self.feet_indices, :] / weight[:, None, :]
+        ).clamp(-3.0, 3.0)
         body_force = quat_rotate_inverse(
             self.base_quat[:, None, :].expand(-1, 4, -1).reshape(-1, 4),
             world_force.reshape(-1, 3),
-        ).reshape(-1, 4, 3)
-        velocity_error = self.commands[:, :2] - self.base_lin_vel[:, :2]
+        ).reshape(-1, 4, 3).clamp(-3.0, 3.0)
+        velocity_error = (
+            self.commands[:, :2] - self.base_lin_vel[:, :2]
+        ).clamp(-5.0, 5.0)
         desired_horizontal = (
             self.target_grf[:, :, None]
             * self.cfg.reward_settings.horizontal_force_gain

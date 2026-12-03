@@ -69,10 +69,17 @@ class PPO2:
         return self.actor.act(obs).detach()
 
     def update(self, data):
+        for name in ("actor_obs", "critic_obs", "rewards", "velocity_target", "grf_target"):
+            if name in data and not torch.isfinite(data[name]).all():
+                raise FloatingPointError(f"Nonfinite rollout tensor: {name}")
         data["values"] = self.critic.evaluate(data["critic_obs"])
+        if not torch.isfinite(data["values"]).all():
+            raise FloatingPointError("Nonfinite critic values before PPO update")
         data["advantages"] = compute_generalized_advantages(
             data, self.gamma, self.lam, self.critic
         )
+        if not torch.isfinite(data["advantages"]).all():
+            raise FloatingPointError("Nonfinite advantages before PPO update")
         data["returns"] = data["advantages"] + data["values"]
         self.update_critic(data)
         data["advantages"] = normalize(data["advantages"])
@@ -102,8 +109,12 @@ class PPO2:
                 value_loss = self.critic.loss_fn(batch["critic_obs"], batch["returns"])
 
             self.critic_optimizer.zero_grad()
+            if not torch.isfinite(value_loss):
+                raise FloatingPointError("Nonfinite PPO critic loss")
             value_loss.backward()
-            nn.utils.clip_grad_norm_(self.critic.parameters(), self.max_grad_norm)
+            nn.utils.clip_grad_norm_(
+                self.critic.parameters(), self.max_grad_norm, error_if_nonfinite=True
+            )
             self.critic_optimizer.step()
             self.mean_value_loss += value_loss.item()
             counter += 1
@@ -164,10 +175,10 @@ class PPO2:
                         param_group["lr"] = self.learning_rate
 
             # * Surrogate loss
-            ratio = torch.exp(
+            ratio = torch.exp((
                 actions_log_prob_batch
                 - torch.squeeze(batch["old_actions_log_prob_batch"])
-            )
+            ).clamp(-20.0, 20.0))
             surrogate = -torch.squeeze(batch["advantages"]) * ratio
             surrogate_clipped = -torch.squeeze(batch["advantages"]) * torch.clamp(
                 ratio, 1.0 - self.clip_param, 1.0 + self.clip_param
@@ -177,8 +188,8 @@ class PPO2:
             loss = surrogate_loss - self.entropy_coef * entropy_batch.mean()
             if self.velocity_loss_coef or self.grf_loss_coef:
                 velocity, grf = self.actor.estimate(batch["actor_obs"])
-                velocity_loss = F.mse_loss(velocity, batch["velocity_target"])
-                grf_loss = F.mse_loss(grf, batch["grf_target"])
+                velocity_loss = F.smooth_l1_loss(velocity, batch["velocity_target"])
+                grf_loss = F.smooth_l1_loss(grf, batch["grf_target"])
                 loss = (
                     loss
                     + self.velocity_loss_coef * velocity_loss
@@ -189,8 +200,17 @@ class PPO2:
 
             # * Gradient step
             self.optimizer.zero_grad()
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    "Nonfinite PPO actor loss: "
+                    f"surrogate={surrogate_loss.item()}, "
+                    f"velocity={velocity_loss.item() if self.velocity_loss_coef or self.grf_loss_coef else 'off'}, "
+                    f"grf={grf_loss.item() if self.velocity_loss_coef or self.grf_loss_coef else 'off'}"
+                )
             loss.backward()
-            nn.utils.clip_grad_norm_(self.actor.parameters(), self.max_grad_norm)
+            nn.utils.clip_grad_norm_(
+                self.actor.parameters(), self.max_grad_norm, error_if_nonfinite=True
+            )
             self.optimizer.step()
             self.mean_surrogate_loss += surrogate_loss.item()
             counter += 1

@@ -57,6 +57,23 @@ def test_supported_phase_samples_and_mpc_rate_cadence():
     assert controller.mpc_rate_delta.abs().max() <= 0.1
 
 
+def test_force_reward_remains_finite_under_contact_impulse():
+    cfg = Go2OscCfg()
+    task = SimpleNamespace(
+        _backend=SimpleNamespace(link_mass=torch.ones(1, 1)),
+        contact_forces=torch.full((1, 4, 3), 1e30),
+        feet_indices=torch.arange(4),
+        base_quat=torch.tensor([[0.0, 0.0, 0.0, 1.0]]),
+        base_lin_vel=torch.tensor([[1e30, -1e30, 0.0]]),
+        commands=torch.zeros(1, 3),
+        target_grf=torch.full((1, 4), 0.5),
+        cfg=cfg,
+    )
+    task.measured_grf = Go2Osc._vertical_grndforce(task)
+    assert torch.isfinite(task.measured_grf).all()
+    assert torch.isfinite(Go2Osc._reward_force_vector_tracking(task)).all()
+
+
 def test_oscillator_integration():
 
     cfg = Go2OscCfg()
