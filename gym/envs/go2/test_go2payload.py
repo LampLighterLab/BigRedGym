@@ -150,6 +150,39 @@ def test_swing_height_penalizes_dragging_swing_feet_only():
     torch.testing.assert_close(lifted._reward_swing_height(), torch.tensor([0.0]))
 
 
+def test_swing_height_target_is_a_half_sine_over_swing():
+    task = _foot_task([0.022] * 4)
+    # FL leg phase over its swing (pi, 2 pi): liftoff, quarter, mid-swing.
+    phases = torch.tensor([1.0, 1.25, 1.5]) * torch.pi
+    height = []
+    for phase in phases:
+        task.phase = phase.reshape(1, 1)
+        height.append(task._swing_height_target()[0, 0])
+    height = torch.stack(height)
+    torch.testing.assert_close(height, torch.tensor([0.0, 0.08 * 0.5**0.5, 0.08]))
+
+    task.phase = torch.full((1, 1), 0.5 * torch.pi)  # FL mid-stance
+    assert task._swing_height_target()[0, 0] == 0.0
+
+
+def test_contact_strength_normalizes_by_weight_with_payload():
+    task = _foot_task([0.022] * 4)
+    # link_mass holds the payload folded into the base: 10 kg robot + 5 kg.
+    task._backend = SimpleNamespace(link_mass=torch.tensor([[10.0, 5.0]]))
+    # Half the total weight reads 0.5, so weight carried on the knees isn't free.
+    task.contact_forces[..., 2] = torch.tensor([0.5, 1.0, 0.0, 2.0]) * 9.81 * 15.0
+    torch.testing.assert_close(
+        task._foot_contact_strength(), torch.tensor([[0.5, 1.0, 0.0, 1.0]])
+    )
+
+
+def test_collision_counts_thigh_and_calf_contacts():
+    from gym.envs.go2.go2payload_config import Go2PayloadCfg, Go2PayloadRunnerCfg
+
+    assert Go2PayloadCfg.asset.penalize_contacts_on == ["thigh", "calf"]
+    assert Go2PayloadRunnerCfg.critic.reward.weights.collision > 0.0
+
+
 def test_feet_slip_counts_light_contact_but_not_airborne_feet():
     # FL drags under light load, FR is a planted stance foot, RR moves in air.
     task = _foot_task(
@@ -196,6 +229,7 @@ def test_action_delay_is_off_in_saved_configs_and_capped_at_one_policy_step():
 def test_reset_resamples_delay_within_bounds_only_for_resetting_envs():
     task = _delay_task([0.005, 0.015])
     task.action_delay[:] = 7
+    task.phase_frequency = task._gait_frequency = torch.zeros(3, 1)
     mask = torch.tensor([True, False, True])
     # Skip Go2Trot's phase sampling; only the delay matters here.
     with pytest.MonkeyPatch.context() as patch:
@@ -240,3 +274,97 @@ def test_every_sensed_actor_observation_is_noisy():
     }
     for name in sensed:
         assert getattr(actor.noise, name, 0.0) > 0.0, name
+
+
+def test_gyro_and_joint_velocity_noise_sit_above_rl_gym_levels():
+    from gym.envs.go2.go2payload_config import Go2PayloadRunnerCfg
+
+    noise = Go2PayloadRunnerCfg.actor.noise
+    # rl_gym's levels (0.115, 0.87) under-cover the 11/30 hardware log; full
+    # coverage (0.3, 1.5) trained poorly, so stay in between.
+    assert 0.115 < noise.base_ang_vel < 0.3
+    assert 0.87 < noise.dof_vel < 1.5
+
+
+def _stand_task(commands, standing_probability=0.0, num_envs=None):
+    commands = torch.tensor(commands, dtype=torch.float)
+    n = commands.shape[0] if num_envs is None else num_envs
+    task = Go2Payload.__new__(Go2Payload)
+    task.cfg = SimpleNamespace(
+        commands=SimpleNamespace(
+            stand_when_idle=True,
+            stand_threshold=0.1,
+            stand_probability=standing_probability,
+        ),
+        control=SimpleNamespace(decimation=4),
+    )
+    task.num_envs, task.device, task.dt = n, "cpu", 0.02
+    task.commands = commands.clone()
+    task.phase = torch.zeros(n, 1)
+    task.phase_frequency = torch.full((n, 1), 2.0)
+    task._init_stand_mode()
+    return task
+
+
+def test_idle_commands_zero_and_report_zero_gait_frequency():
+    task = _stand_task([[0.05, 0.0, 0.03], [0.5, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    task._resample_standing(torch.tensor([True, True, False]))
+    # Env 2 was not resampled, so it keeps its previous (walking) state.
+    assert task.standing.flatten().tolist() == [True, False, False]
+    torch.testing.assert_close(task.commands[0], torch.zeros(3))
+    torch.testing.assert_close(task.commands[1], torch.tensor([0.5, 0.0, 0.0]))
+    assert task.phase_frequency.flatten().tolist() == [0.0, 2.0, 2.0]
+
+
+def test_idle_clock_parks_at_the_next_multiple_of_pi_and_restarts():
+    task = _stand_task([[0.0, 0.0, 0.0]])
+    task.phase[:] = 0.4 * torch.pi
+    task._resample_standing(torch.tensor([True]))
+    phases = []
+    for _ in range(4 * 20):  # 20 policy steps of 4 substeps
+        task._advance_phase()
+        phases.append(task.phase.item())
+    # 0.6 pi left at 2 Hz takes 0.15 s; then it holds exactly at pi.
+    assert task.parked.item()
+    assert phases[-1] == pytest.approx(math.pi, abs=1e-6)
+    assert max(phases) <= math.pi + 1e-6
+    for leg_offset in (0.0, math.pi):
+        assert abs(math.sin(phases[-1] + leg_offset)) < 1e-6
+
+    task.commands[:] = torch.tensor([0.5, 0.0, 0.0])
+    task._resample_standing(torch.tensor([True]))
+    assert not task.parked.item() and task.phase_frequency.item() == 2.0
+    task._advance_phase()
+    assert task.phase.item() == pytest.approx(math.pi + 2 * math.pi * 2.0 * 0.005)
+
+
+def test_parked_clock_stays_put_at_zero_and_stride_stays_finite():
+    task = _stand_task([[0.0, 0.0, 0.0]])
+    task._resample_standing(torch.tensor([True]))
+    task._advance_phase()
+    assert task.parked.item() and task.phase.item() == 0.0
+
+    stride = _stride_task(0.0, 0.0)
+    stride.phase = torch.zeros(1, 1)
+    assert torch.isfinite(stride._stride_offset()).all()
+    assert not stride._stride_offset().any()
+
+
+def test_stand_still_penalizes_joint_motion_only_once_parked():
+    task = _stand_task([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    task.parked = torch.tensor([[True], [False]])
+    task.dof_vel = torch.full((2, 12), 2.0)
+    torch.testing.assert_close(task._reward_stand_still(), torch.tensor([-4.0, 0.0]))
+
+
+def test_configs_saved_before_stand_mode_keep_the_clock_running():
+    task = _stand_task([[0.0, 0.0, 0.0]])
+    task.cfg.commands = SimpleNamespace()
+    task._init_stand_mode()
+    task.phase[:] = 0.9 * torch.pi
+    with pytest.MonkeyPatch.context() as patch:
+        calls = []
+        trot = Go2Payload.__mro__[1]
+        patch.setattr(trot, "_advance_phase", lambda self: calls.append(1))
+        task._advance_phase()
+    assert calls == [1]

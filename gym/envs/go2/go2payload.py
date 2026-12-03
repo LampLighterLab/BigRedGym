@@ -37,6 +37,23 @@ class Go2Payload(Go2Trot):
         self.raw_action = torch.zeros_like(self.dof_pos_target)
         self.last_raw_action = torch.zeros_like(self.dof_pos_target)
         self._init_action_delay()
+        self._init_stand_mode()
+
+    def _init_stand_mode(self):
+        """Stand still on idle commands: the gait clock parks, as on deploy.
+
+        An idle env reports phase_frequency 0 and runs its clock on to the next
+        multiple of pi, where every leg's sin(phase) is 0: no scheduled swing,
+        and the reference gait is the standing pose.
+        """
+        # Configs saved before stand mode existed trot in place at zero command.
+        self._stand_when_idle = getattr(self.cfg.commands, "stand_when_idle", False)
+        self.standing = torch.zeros(
+            self.num_envs, 1, dtype=torch.bool, device=self.device
+        )
+        self.parked = torch.zeros_like(self.standing)
+        # Gait clock rate that runs while walking and during the wind-down.
+        self._gait_frequency = self.phase_frequency.clone()
 
     def _init_action_delay(self):
         """Per-env actuation latency in physics substeps, resampled at reset."""
@@ -91,6 +108,7 @@ class Go2Payload(Go2Trot):
             low, high + 1, self.action_delay.shape, device=self.device
         )
         masked_update(self.action_delay, delay, reset_mask)
+        masked_update(self._gait_frequency, self.phase_frequency, reset_mask)
 
     def _reset_idx(self, reset_mask):
         super()._reset_idx(reset_mask)
@@ -106,6 +124,45 @@ class Go2Payload(Go2Trot):
         )
         masked_update(self.base_height_target, height, command_mask)
         masked_update(self.commands, self.commands * self._speed_scale(), command_mask)
+        if self._stand_when_idle:
+            self._resample_standing(command_mask)
+
+    def _resample_standing(self, command_mask):
+        """Zero idle commands (as deploy's deadband does) and add stand examples."""
+        cfg = self.cfg.commands
+        idle = torch.rand(self.num_envs, 1, device=self.device) < cfg.stand_probability
+        idle |= self.commands.norm(dim=1, keepdim=True) < cfg.stand_threshold
+        idle &= command_mask.unsqueeze(1)
+        self.commands.masked_fill_(idle, 0.0)
+        self.standing[:] = torch.where(command_mask.unsqueeze(1), idle, self.standing)
+        self.parked &= self.standing
+        self.phase_frequency[:] = torch.where(
+            self.standing, torch.zeros_like(self._gait_frequency), self._gait_frequency
+        )
+
+    def update_standing_from_commands(self):
+        """Teleop: apply deploy's idle deadband to commands set outside resampling."""
+        if not self._stand_when_idle:
+            return
+        all_envs = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        stand_probability = self.cfg.commands.stand_probability
+        self.cfg.commands.stand_probability = 0.0  # deterministic: idle only
+        try:
+            self._resample_standing(all_envs)
+        finally:
+            self.cfg.commands.stand_probability = stand_probability
+
+    def _advance_phase(self):
+        if not self._stand_when_idle:
+            return super()._advance_phase()
+        step = (
+            2 * torch.pi * self.dt * self._gait_frequency / self.cfg.control.decimation
+        )
+        advanced = self.phase + step
+        # Next multiple of pi at or after the current phase; stays put once there.
+        stop = torch.ceil(self.phase / torch.pi) * torch.pi
+        self.parked[:] = self.standing & (advanced >= stop)
+        self.phase[:] = torch.where(self.parked, stop, advanced).remainder(2 * torch.pi)
 
     def _speed_scale(self):
         """Limit speed for tall poses. The trained 0.30 m pose uses full speed."""
@@ -142,8 +199,9 @@ class Go2Payload(Go2Trot):
         limit = getattr(self.cfg.control, "stride_amplitude_max", 0.0)
         if limit <= 0.0:
             return offset
+        # Idle envs report frequency 0 with a zero command; the clamp keeps 0/0 out.
         amplitude = self.commands[:, :1] / (
-            4 * self.phase_frequency * self._leg_depth()
+            4 * self.phase_frequency.clamp(min=0.5) * self._leg_depth()
         )
         amplitude = amplitude.clamp(-limit, limit)
         offset[:, 1::3] = -amplitude * torch.cos(self._leg_phases())
@@ -177,6 +235,10 @@ class Go2Payload(Go2Trot):
         # is what the reference gait's swing flexion gives at 0.30 m.
         apex = getattr(self.cfg.reward_settings, "swing_height", 0.08)
         return apex * torch.relu(-torch.sin(self._leg_phases()))
+
+    def _reward_stand_still(self):
+        """Penalize joint motion once an idle env's gait clock has parked."""
+        return -(self.parked.flatten() * self.dof_vel.square().mean(dim=1))
 
     def _foot_clearance(self):
         """Bottom of the 22 mm foot sphere above the flat ground plane."""
