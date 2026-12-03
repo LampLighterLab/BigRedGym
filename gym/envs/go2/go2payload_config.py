@@ -34,7 +34,7 @@ class Go2PayloadCfg(Go2TrotCfg):
         # on top of the zero commands Go2Trot already draws.
         stand_when_idle = True
         stand_threshold = 0.1
-        stand_probability = 0.1
+        stand_probability = 0.05
 
     class domain_randomization(Go2TrotCfg.domain_randomization):
         class startup(Go2TrotCfg.domain_randomization.startup):
@@ -50,7 +50,7 @@ class Go2PayloadCfg(Go2TrotCfg):
             }
 
         class payload(Go2TrotCfg.domain_randomization.payload):
-            mass_range = [0.0, 15.0]
+            mass_range = [0.0, 12.0]
             # Base collision box top is z=0.057; box center sits half its
             # height above that. Re-measure against the hardware mount.
             mount_pos = [0.0, 0.0, 0.097]
@@ -66,7 +66,7 @@ class Go2PayloadCfg(Go2TrotCfg):
         dof_pos_target = 4 * [0.2, 0.5, 0.5]
         base_height_target = 0.3
         # [mass kg, COM offset x, y, z m], matching domain_randomization.payload.
-        payload_obs = [15.0, 0.05, 0.02, 0.02]
+        payload_obs = [12.0, 0.05, 0.02, 0.02]
 
 
 class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
