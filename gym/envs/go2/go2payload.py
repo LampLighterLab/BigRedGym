@@ -230,14 +230,21 @@ class Go2Payload(Go2Trot):
         return -(self.raw_action - self.last_raw_action).square().mean(dim=1)
 
     def _swing_height_target(self):
-        """Squared half-sine foot clearance over each scheduled swing, zero in
-        stance. Unlike a plain half-sine, it asks for zero vertical speed at
-        liftoff and touchdown, so it doesn't reward slamming the foot down.
-        """
+        """Half-sine foot clearance over each scheduled swing, zero in stance."""
         # Configs saved before the swing-height reward existed use 8 cm, which
         # is what the reference gait's swing flexion gives at 0.30 m.
         apex = getattr(self.cfg.reward_settings, "swing_height", 0.08)
-        return apex * torch.relu(-torch.sin(self._leg_phases())).square()
+        return apex * torch.relu(-torch.sin(self._leg_phases()))
+
+    def _support_mass(self):
+        """Robot mass without the payload, which model_1750 trained with: a
+        payload then makes swing-foot load cost more and stance load count
+        sooner, so carrying it doesn't weaken the anti-drag terms.
+        """
+        mass = super()._support_mass()
+        if self._payload_enabled:
+            mass = mass - self.domain_randomizer.payload_mass.unsqueeze(1)
+        return mass
 
     def _reward_stand_still(self):
         """Penalize joint motion once an idle env's gait clock has parked."""

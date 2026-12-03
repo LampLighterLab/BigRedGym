@@ -50,7 +50,7 @@ class Go2PayloadCfg(Go2TrotCfg):
             }
 
         class payload(Go2TrotCfg.domain_randomization.payload):
-            mass_range = [0.0, 12.0]
+            mass_range = [0.0, 9.0]
             # Base collision box top is z=0.057; box center sits half its
             # height above that. Re-measure against the hardware mount.
             mount_pos = [0.0, 0.0, 0.097]
@@ -66,7 +66,7 @@ class Go2PayloadCfg(Go2TrotCfg):
         dof_pos_target = 4 * [0.2, 0.5, 0.5]
         base_height_target = 0.3
         # [mass kg, COM offset x, y, z m], matching domain_randomization.payload.
-        payload_obs = [12.0, 0.05, 0.02, 0.02]
+        payload_obs = [9.0, 0.05, 0.02, 0.02]
 
 
 class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
@@ -90,10 +90,12 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
             # except gyro and joint velocity: the 11/30 hardware log had
             # 0.22-0.36 rad/s gyro roll/pitch and 0.9-2.0 rad/s joint velocity
             # above 10 Hz while standing, 2-4x what those levels put there.
-            base_ang_vel = 0.3  # rad/s
+            # Full coverage (0.3, 1.5) trained poorly alongside other changes,
+            # so these sit a quarter of the way from rl_gym's 0.115 and 0.87.
+            base_ang_vel = 0.161  # rad/s
             projected_gravity = 0.029
             dof_pos_obs = 0.006  # rad
-            dof_vel = 1.5  # rad/s
+            dof_vel = 1.03  # rad/s
 
     class critic(Go2TrotRunnerCfg.critic):
         obs = [

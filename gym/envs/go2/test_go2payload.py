@@ -150,23 +150,31 @@ def test_swing_height_penalizes_dragging_swing_feet_only():
     torch.testing.assert_close(lifted._reward_swing_height(), torch.tensor([0.0]))
 
 
-def test_swing_height_target_lands_softly():
+def test_swing_height_target_is_a_half_sine_over_swing():
     task = _foot_task([0.022] * 4)
-    # FL leg phase over its swing (pi, 2 pi): liftoff, mid-swing, touchdown.
-    phases = torch.tensor([1.0, 1.25, 1.5, 1.9375, 2.0 - 1e-4]) * torch.pi
+    # FL leg phase over its swing (pi, 2 pi): liftoff, quarter, mid-swing.
+    phases = torch.tensor([1.0, 1.25, 1.5]) * torch.pi
     height = []
     for phase in phases:
         task.phase = phase.reshape(1, 1)
         height.append(task._swing_height_target()[0, 0])
     height = torch.stack(height)
-    torch.testing.assert_close(height[2], torch.tensor(0.08))
-    torch.testing.assert_close(height[1], torch.tensor(0.04))
-    # A plain half-sine still asks for 1.6 cm here and lands at 1 m/s at 2 Hz.
-    assert height[3] < 0.004
-    assert height[[0, 4]].abs().max() < 1e-6
+    torch.testing.assert_close(height, torch.tensor([0.0, 0.08 * 0.5**0.5, 0.08]))
 
     task.phase = torch.full((1, 1), 0.5 * torch.pi)  # FL mid-stance
     assert task._swing_height_target()[0, 0] == 0.0
+
+
+def test_contact_strength_normalizes_by_robot_weight_without_payload():
+    task = _foot_task([0.022] * 4)
+    task._payload_enabled = True
+    task._backend = SimpleNamespace(link_mass=torch.tensor([[10.0, 5.0]]))
+    task.domain_randomizer = SimpleNamespace(payload_mass=torch.tensor([5.0]))
+    # 10 kg robot + 5 kg payload: half the robot's own weight reads 0.5.
+    task.contact_forces[..., 2] = torch.tensor([0.5, 1.0, 0.0, 2.0]) * 9.81 * 10.0
+    torch.testing.assert_close(
+        task._foot_contact_strength(), torch.tensor([[0.5, 1.0, 0.0, 1.0]])
+    )
 
 
 def test_feet_slip_counts_light_contact_but_not_airborne_feet():
@@ -262,15 +270,14 @@ def test_every_sensed_actor_observation_is_noisy():
         assert getattr(actor.noise, name, 0.0) > 0.0, name
 
 
-def test_gyro_and_joint_velocity_noise_cover_hardware():
+def test_gyro_and_joint_velocity_noise_sit_above_rl_gym_levels():
     from gym.envs.go2.go2payload_config import Go2PayloadRunnerCfg
 
     noise = Go2PayloadRunnerCfg.actor.noise
-    # White noise puts sqrt(0.6) of its std above 10 Hz at 50 Hz sampling;
-    # the 11/30 hardware log had ~0.2 rad/s gyro and ~1.1 rad/s joint
-    # velocity there beyond what the robot's motion explains.
-    assert noise.base_ang_vel * 0.6**0.5 >= 0.2
-    assert noise.dof_vel * 0.6**0.5 >= 1.1
+    # rl_gym's levels (0.115, 0.87) under-cover the 11/30 hardware log; full
+    # coverage (0.3, 1.5) trained poorly, so stay in between.
+    assert 0.115 < noise.base_ang_vel < 0.3
+    assert 0.87 < noise.dof_vel < 1.5
 
 
 def _stand_task(commands, standing_probability=0.0, num_envs=None):
