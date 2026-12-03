@@ -16,7 +16,10 @@ class DeployConfig:
 
         self.task_name = custom_impl.task_name
 
-        self.ctrl_freq = 100  # Hz
+        # A task may set the control rate it was trained at (CustomConfig
+        # attribute ctrl_freq); the control-loop timer is built from this
+        # value before any task callback runs. Default 100 Hz.
+        self.ctrl_freq = getattr(custom_impl, "ctrl_freq", 100)  # Hz
 
         self.kp = 30.0  # Default stiffness constant
         self.kd = 2.0  # Default damping constant
@@ -63,6 +66,7 @@ class DeployConfig:
         )
         # Training run the policy came from; set by setup_actor()
         self.run_dir = None
+        self.checkpoint_path = None
 
         # s: how often terminal should print ctrl freq, instructions
         self.terminal_log_period = 2.0
