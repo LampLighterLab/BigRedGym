@@ -125,6 +125,12 @@ class Go2JumpAlignedCfg(Go2JumpCfg):
 
 
 class Go2JumpAlignedRunnerCfg(Go2JumpRunnerCfg):
+    class submission:
+        seed = 17
+        total_updates = 4000
+        block_updates = 1000
+        save_interval = 100
+
     class actor(Go2JumpRunnerCfg.actor):
         frequency = 100
 

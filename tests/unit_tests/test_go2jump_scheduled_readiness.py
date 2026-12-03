@@ -361,3 +361,13 @@ def test_native_warp_unready_command_terminates_without_bootstrap():
         assert not env.outcome.any()
     finally:
         env._backend.close()
+
+
+def test_submission_plan_keeps_default_and_smoke_budgets_separate():
+    from start_from_scratch_train import TrainingPlan, training_plan
+
+    expected = TrainingPlan("cuda:0", 2048, 4000, 1000, 100, 17)
+    assert training_plan() == expected
+    assert training_plan("cpu") == TrainingPlan("cpu", 4, 10, 5, 5, 17)
+    assert training_plan("cuda:0") == TrainingPlan("cuda:0", 4, 10, 5, 5, 17)
+    assert training_plan() == expected
