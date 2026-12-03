@@ -1,88 +1,75 @@
 import torch
 import numpy as np
-from gym.envs.go2.go2trot_config import Go2TrotCfg
-from go2_deploy.utility.import_custom_impl import custom_impl
-
-_custom_cfg = custom_impl.CustomDeployConfig
+from go2_deploy.custom_implementation.custom_config import CustomConfig
 
 
 class DeployConfig:
-    task_name = getattr(_custom_cfg, "task_name", "go2trot")
+    # custom_impl: CustomConfig instance, from load_custom_impl(task_name)
+    def __init__(self, custom_impl):
+        if not isinstance(custom_impl, CustomConfig):
+            raise TypeError(
+                f"custom_impl must be a CustomConfig instance, got {custom_impl!r}"
+            )
+        self.custom_impl = custom_impl
 
-    ctrl_freq = getattr(_custom_cfg, "ctrl_freq", 100)  # Hz
+        # Default parameters
 
-    kp = getattr(_custom_cfg, "kp", 30.0)  # Default stiffness constant
-    kd = getattr(_custom_cfg, "kd", 2.0)  # Default damping constant
+        self.task_name = custom_impl.task_name
 
-    phase_frequency = getattr(_custom_cfg, "phase_frequency", 2.0)
-    experiment_name = getattr(_custom_cfg, "experiment_name", None)
-    load_run = getattr(_custom_cfg, "load_run", None)
-    checkpoint = getattr(_custom_cfg, "checkpoint", -1)
+        self.ctrl_freq = 100  # Hz
 
-    # Apply exponential moving average to actions
-    exp_moving_avg = getattr(_custom_cfg, "exp_moving_avg", True)
-    ema_time_const = 0.095      # seconds
-    ema_smoothing_factor = -np.expm1(-(1/ctrl_freq)/ema_time_const)     # alpha in EMA
+        self.kp = 30.0  # Default stiffness constant
+        self.kd = 2.0  # Default damping constant
 
-    obs_vector = custom_impl.CustomDeployConfig.obs_vector
+        # Apply exponential moving average to actions
+        self.exp_moving_avg = True
+        self.ema_time_const = 0.095  # seconds
+        self.ema_smoothing_factor = -np.expm1(
+            -(1 / self.ctrl_freq) / self.ema_time_const
+        )  # alpha in EMA
 
-    # Scale observations
-    class DeployScaling(custom_impl.CustomDeployConfig.DeployScaling):
-        pass
+        self.obs_vector = list(self.custom_impl.obs_vector)
 
-    # Set ranges of joystick commands
-    command_limits = getattr(
-        _custom_cfg,
-        "command_limits",
-        {
+        # Scale observations
+        class DeployScaling(self.custom_impl.DeployScaling):
+            pass
+
+        self.DeployScaling = DeployScaling
+
+        # Set ranges of joystick commands
+        self.command_limits = {
             "lin_vel_x": 2.0,  # m/s
             "lin_vel_y": 1.0,  # m/s
             "yaw_vel": 3.0,  # rad/s
-        },
-    )
+        }
 
-    # Specify size of observation vector pieces
-    obs_sizes = {
-        "base_ang_vel": 3,
-        "projected_gravity": 3,
-        "commands": 3,
-        "dof_pos_obs": 12,
-        "dof_vel": 12,
-        "dof_accel": 12,
-        "dof_pos_target": 12,
-    }
-    obs_sizes.update(custom_impl.CustomDeployConfig.custom_obs_sizes)
+        # Specify size of observation vector pieces
+        self.obs_sizes = {
+            "base_ang_vel": 3,
+            "projected_gravity": 3,
+            "commands": 3,
+            "dof_pos_obs": 12,
+            "dof_vel": 12,
+            "dof_accel": 12,
+            "dof_pos_target": 12,
+        }
 
-    # Canonical FL, FR, RL, RR order; hip, thigh, calf within each leg.
-    default_dof_pos = getattr(
-        _custom_cfg,
-        "default_dof_pos",
-        torch.tensor(
-            [
-                angle
-                for leg in ("FL", "FR", "RL", "RR")
-                for angle in (
-                    Go2TrotCfg.init_state.default_joint_angles["hip_joint"],
-                    Go2TrotCfg.init_state.default_joint_angles[f"{leg}_thigh_joint"],
-                    Go2TrotCfg.init_state.default_joint_angles["calf_joint"],
-                )
-            ]
-        ),
-    )
+        self.obs_sizes.update(self.custom_impl.custom_obs_sizes)
 
-    # s: how often terminal should print ctrl freq, instructions
-    terminal_log_period = 2.0
+        # Static default posture the actions are offsets from (canonical
+        # FL, FR, RL, RR order; hip, thigh, calf within each leg)
+        self.default_dof_pos = torch.tensor(
+            self.custom_impl.default_dof_pos, dtype=torch.float
+        )
+        # Training run the policy came from; set by setup_actor()
+        self.run_dir = None
 
-    # Set by policy_bundle.load_bundle(): the bundle's deploy_meta.json
-    bundle_meta = None
+        # s: how often terminal should print ctrl freq, instructions
+        self.terminal_log_period = 2.0
 
-    def __init__(self):
-        self.obs_vector = list(self.obs_vector)
-        self.obs_sizes = dict(self.obs_sizes)
-        self.command_limits = dict(self.command_limits)
-        self.default_dof_pos = torch.as_tensor(
-            self.default_dof_pos, dtype=torch.float32
-        ).clone()
+        # Set by policy_bundle.load_bundle(): the bundle's deploy_meta.json
+        self.bundle_meta = None
+
         self.validate()
 
     def obs_dim(self):
@@ -99,3 +86,8 @@ class DeployConfig:
         for obs in self.obs_vector:
             if obs not in self.obs_sizes:
                 raise KeyError("observation " + obs + " not supported")
+        if self.default_dof_pos.shape != (12,):
+            raise ValueError(
+                f"default_dof_pos should have 12 joint angles, "
+                f"got shape {tuple(self.default_dof_pos.shape)}"
+            )
