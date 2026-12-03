@@ -10,6 +10,12 @@ speed < 0.25 m/s, body rate < 0.5 rad/s, COM within 4 cm of the front-foot
 segment, front-foot slip < 5 cm/s, front force < 4 x weight, no contact but
 feet, joints within speed and range. Success: 5 s unbroken.
 
+--stepping scores a policy that balances by stepping in place: a front foot
+may lift and slide, as long as at least one front foot carries the robot;
+everything else is unchanged. It also reports how far the front feet wander
+from where they started, which is what separates stepping in place from
+walking off.
+
 Usage (one or more runs; the reproducibility check is that EVERY seed passes):
 
     python scripts/go2stand_strict_gate.py --runs <run> [<run> ...] \\
@@ -36,7 +42,7 @@ from play import get_play_args, setup  # noqa: E402
 from gym.envs.go2.go2stand_config import Go2StandCfg  # noqa: E402
 
 
-def score(run, checkpoint, stage, n, seconds):
+def score(run, checkpoint, stage, n, seconds, stepping=False):
     args = get_play_args(
         ["--task", "go2stand", "--headless", "--num_envs", str(n), "--seed", "1",
          "--load_run", run, "--checkpoint", str(checkpoint),
@@ -68,6 +74,8 @@ def score(run, checkpoint, stage, n, seconds):
     fails = collections.Counter()
     hold, best, inside = np.zeros(n), np.zeros(n), np.zeros(n)
     safe = np.ones(n, bool)
+    home = [None] * n  # front-foot midpoint (x, y) at the first sample
+    wander = np.zeros(n)
     samples = [0]
 
     def check(i):
@@ -106,6 +114,10 @@ def score(run, checkpoint, stage, n, seconds):
         for g in foot_geom[:2]:
             mujoco.mj_jacGeom(m, d, jac, None, g)
             slip = max(slip, np.linalg.norm((jac @ d.qvel)[:2]))
+        mid = fpos[:2, :2].mean(axis=0)
+        if home[i] is None:
+            home[i] = mid.copy()
+        wander[i] = max(wander[i], np.linalg.norm(mid - home[i]))
         R = d.xmat[1].reshape(3, 3)
         rotation = math.acos(np.clip((np.trace(R_target.T @ R) - 1) / 2, -1, 1))
         conds = dict(
@@ -122,6 +134,9 @@ def score(run, checkpoint, stage, n, seconds):
             slip=slip < 0.05,
             force_ratio=loads[:2].sum() / W < 4.0,
         )
+        if stepping:
+            conds["front_support"] = (loads[:2] > 0.05 * W).any()
+            del conds["slip"]
         for k, ok in conds.items():
             if not ok and safe[i]:
                 fails[k] += 1
@@ -154,6 +169,11 @@ def score(run, checkpoint, stage, n, seconds):
         f"{run} @ {checkpoint}, stage {stage}: 5 s unbroken {passed}/{n}, "
         f"longest unbroken median {np.median(best):.2f} s (min {best.min():.2f}), "
         f"in gate {inside.sum() / total:.1%}, stayed safe {int(safe.sum())}/{n}"
+        + (" [stepping allowed]" if stepping else "")
+    )
+    print(
+        f"  front feet wandered: median {100 * np.median(wander):.1f} cm, "
+        f"max {100 * wander.max():.1f} cm"
     )
     print(
         "  failing (share of samples):",
@@ -175,12 +195,19 @@ def main():
         help="Disable the sim-to-real errors (nominal robot). Default: on, "
         "since the real robot has them.",
     )
+    parser.add_argument(
+        "--stepping",
+        action="store_true",
+        help="Allow balancing by stepping in place: a front foot may lift and "
+        "slide while the other carries the robot.",
+    )
     args = parser.parse_args()
     Go2StandCfg.sim2real.enabled = not args.no_s2r
     results = [
-        score(run, args.checkpoint, args.stage, args.num_envs, args.seconds)
+        score(run, args.checkpoint, args.stage, args.num_envs, args.seconds,
+              args.stepping)
         for run in args.runs
-    ]
+    ]  # fmt: skip
     if len(results) > 1:
         worst = min(p / n for p, n in results)
         print(f"worst run: {worst:.0%} of robots held 5 s unbroken")

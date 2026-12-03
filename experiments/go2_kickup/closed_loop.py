@@ -1,0 +1,245 @@
+"""The whole deploy controller on the simulated Go2: stance -> kick-up -> balance.
+
+Go2StandController -- the object go2_deploy runs on the robot, with the
+trained actor and the shipped kick-up plan -- is fed the observation the robot
+would send (gyro, gravity from the IMU quaternion, joint angles and speeds,
+last target; the same pieces as go2_deploy.utility.deploy_utility) at the
+deploy rate, and its target and feedforward are tracked by the motor PD law
+the training env uses. The script presses A (engage) at t = 0 and B once the
+stance has settled, then lets the policy hold.
+
+    .venv/bin/python -m experiments.go2_kickup.closed_loop --load_run <run> \\
+        --checkpoints 1000 1250 1500 [--video out.mp4] [--balance_s 10]
+
+Without --video it scores each checkpoint: whether it is still up, how long
+it stayed in a loose handstand (within 10 deg of the trained attitude, rear
+feet clear) and how far the front feet wandered.
+"""
+
+import argparse
+import math
+import os
+
+import mujoco
+import numpy as np
+import torch
+
+from experiments.go2_kickup.model import build_mujoco
+from experiments.go2_kickup.replay import LEGS, Joints
+from experiments.go2_kickup.validate import mujoco_state
+from gym.utils.torch_quat import quat_rotate_inverse
+
+UP_TOLERANCE = math.radians(10.0)
+
+
+def _controller(load_run, checkpoint):
+    os.environ["GO2_DEPLOY_TASK"] = "go2stand"
+    from go2_deploy.go2stand.config import Go2StandDeployConfig
+    from go2_deploy.go2stand.controller import build_controller
+
+    cfg = Go2StandDeployConfig()
+    cfg.load_run, cfg.checkpoint = load_run, checkpoint
+    return cfg, build_controller(cfg)
+
+
+class Sim:
+    def __init__(self, cfg, ctl, visual=False):
+        self.cfg, self.ctl = cfg, ctl
+        self.model = build_mujoco(visual=visual)
+        self.data = mujoco.MjData(self.model)
+        self.J = Joints(self.model)
+        self.feet = [self.model.body(f"{leg}_foot").id for leg in LEGS]
+        self.n_sub = round(1.0 / (cfg.ctrl_freq * self.model.opt.timestep))
+        self.default = cfg.default_dof_pos.numpy()
+        self.last_target = torch.zeros(12)
+        q0 = ctl.kickup.stance_command() if ctl.kickup is not None else None
+        stance = q0.q.numpy() if q0 is not None else cfg.stance_dof_pos.numpy()
+        # Standing on four feet in the stance pose, as Unitree's sport mode
+        # leaves it when A is pressed.
+        with np.load(cfg.kickup_plan) as plan:
+            qpos, _, _ = mujoco_state(self.model, plan["q0"], np.zeros(7))
+        self.data.qpos[:] = qpos
+        self.data.qpos[self.J.qpos] = stance
+        self.data.qpos[2] += 0.002
+        mujoco.mj_forward(self.model, self.data)
+        self.scale = {
+            name: torch.as_tensor(getattr(cfg.DeployScaling, name, 1.0))
+            for name in cfg.obs_vector
+        }
+
+    def obs(self):
+        d = self.data
+        quat_xyzw = torch.tensor(d.qpos[[4, 5, 6, 3]], dtype=torch.float)
+        pieces = {
+            "base_ang_vel": torch.tensor(d.qvel[3:6], dtype=torch.float),
+            "projected_gravity": quat_rotate_inverse(
+                quat_xyzw.unsqueeze(0), torch.tensor([[0.0, 0.0, -1.0]])
+            )[0],
+            "dof_pos_obs": torch.tensor(
+                d.qpos[self.J.qpos] - self.default, dtype=torch.float
+            ),
+            "dof_vel": torch.tensor(d.qvel[self.J.dof], dtype=torch.float),
+            "dof_pos_target": self.last_target,
+        }
+        return torch.cat([pieces[n] / self.scale[n] for n in self.cfg.obs_vector])
+
+    def tick(self, on_substep=None):
+        """One control period. Returns ``fallen`` (the controller's e-stop)."""
+        target, fallen = self.ctl.act(self.obs())
+        self.last_target = target.clone()
+        q_des = target.numpy() + self.default
+        dq_des, ff = np.zeros(12), np.zeros(12)
+        if self.ctl.feedforward is not None:
+            dq_des, ff = (v.numpy() for v in self.ctl.feedforward)
+        kp, kd = self.cfg.kp, self.cfg.kd
+        for _ in range(self.n_sub):
+            d = self.data
+            q, qd = d.qpos[self.J.qpos], d.qvel[self.J.dof]
+            tau = kp * (q_des - q) + kd * (dq_des - qd) + ff
+            d.qfrc_applied[:] = 0.0
+            d.qfrc_applied[self.J.dof] = np.clip(tau, -self.J.effort, self.J.effort)
+            mujoco.mj_step(self.model, d)
+            if on_substep is not None:
+                on_substep(self)
+        return fallen
+
+    def pitch(self):
+        R = self.data.xmat[1].reshape(3, 3)
+        return math.atan2(R[0, 2], R[2, 2])
+
+    def handstand_error(self):
+        """Angle between the body and the trained handstand attitude."""
+        p = self.ctl.kickup.stages.base_pitch
+        target = np.array(
+            [[math.cos(p), 0, math.sin(p)], [0, 1, 0], [-math.sin(p), 0, math.cos(p)]]
+        )
+        R = self.data.xmat[1].reshape(3, 3)
+        return math.acos(np.clip((np.trace(target.T @ R) - 1) / 2, -1, 1))
+
+    def rear_clear(self):
+        return min(self.data.xpos[f][2] for f in self.feet[2:]) > 0.10 + 0.022
+
+    def front_mid(self):
+        return np.mean([self.data.xpos[f][:2] for f in self.feet[:2]], axis=0)
+
+
+def run(cfg, ctl, balance_s=10.0, settle_extra_s=0.3, visual=False, on_substep=None):
+    """A -> stance -> B -> kick-up -> balance. Returns a summary dict."""
+    from go2_deploy.go2stand.controller import Phase
+
+    sim = Sim(cfg, ctl, visual=visual)
+    ctl.engage()
+    dt = 1.0 / cfg.ctrl_freq
+    out = dict(handover_t=None, handover_stage=None, fell_t=None, up_s=0.0)
+    t, pressed, home = 0.0, False, None
+    end = None
+    while end is None or t < end:
+        if (
+            not pressed
+            and ctl.stance_settled
+            and t >= cfg.stance_ramp_s + settle_extra_s
+        ):
+            ctl.request_kickup()
+            pressed, out["b_t"] = True, t
+        phase_before = ctl.phase
+        fallen = sim.tick(on_substep)
+        t += dt
+        if phase_before == Phase.KICKUP and ctl.phase == Phase.BALANCE:
+            out["handover_t"] = t - out["b_t"]
+            out["handover_stage"] = ctl.kickup.stages.needed(
+                sim.pitch(), sim.data.qvel[4]
+            )
+            end = t + balance_s
+            home = sim.front_mid()
+            out["wander"] = 0.0
+        if ctl.phase == Phase.BALANCE:
+            if sim.handstand_error() < UP_TOLERANCE and sim.rear_clear():
+                out["up_s"] += dt
+            out["wander"] = max(out["wander"], np.linalg.norm(sim.front_mid() - home))
+        if fallen or (ctl.phase == Phase.BALANCE and sim.handstand_error() > 1.0):
+            out["fell_t"] = t - (out["b_t"] + out["handover_t"])
+            # keep rendering a moment so the fall is visible
+            end = min(end, t + 1.0) if end is not None else t + 1.0
+            if fallen:
+                break
+        if t > 60:
+            break
+    return out
+
+
+def score(load_run, checkpoints, balance_s):
+    for ck in checkpoints:
+        cfg, ctl = _controller(load_run, ck)
+        r = run(cfg, ctl, balance_s)
+        stage = r["handover_stage"]
+        fell = "stayed up" if r["fell_t"] is None else f"FELL after {r['fell_t']:.1f} s"
+        print(
+            f"{load_run} @ {ck}: hand-over {r['handover_t']:.2f} s after B "
+            f"(stage {stage}), {fell}; in a handstand "
+            f"{r['up_s']:.1f} of {balance_s:.0f} s, "
+            f"front feet wandered {100 * r.get('wander', 0.0):.1f} cm",
+            flush=True,
+        )
+
+
+def video(load_run, checkpoint, path, balance_s, fps=30, size=(720, 1280)):
+    import imageio.v2 as imageio
+    from PIL import Image, ImageDraw
+
+    cfg, ctl = _controller(load_run, checkpoint)
+    frames = []
+    state = {"n": 0}
+    every = None
+
+    renderer = None
+    cam = mujoco.MjvCamera()
+    cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+    cam.distance, cam.elevation, cam.azimuth = 1.9, -12.0, 120.0
+
+    def grab(sim):
+        nonlocal renderer, every
+        if renderer is None:
+            sim.model.vis.global_.offwidth = max(
+                sim.model.vis.global_.offwidth, size[1]
+            )
+            sim.model.vis.global_.offheight = max(
+                sim.model.vis.global_.offheight, size[0]
+            )
+            renderer = mujoco.Renderer(sim.model, size[0], size[1])
+            every = round(1.0 / (fps * sim.model.opt.timestep))
+        state["n"] += 1
+        if state["n"] % every:
+            return
+        cam.lookat[:] = [sim.data.qpos[0], sim.data.qpos[1], 0.3]
+        renderer.update_scene(sim.data, cam)
+        img = Image.fromarray(renderer.render())
+        t = state["n"] * sim.model.opt.timestep
+        label = f"{load_run} @ {checkpoint}   t = {t:5.2f} s   {sim.ctl.phase.name}"
+        ImageDraw.Draw(img).text((20, 20), label, fill=(255, 255, 255))
+        frames.append(np.asarray(img))
+
+    r = run(cfg, ctl, balance_s, visual=True, on_substep=grab)
+    imageio.mimwrite(
+        path, frames, fps=fps, codec="libx264", quality=8, macro_block_size=8
+    )
+    print(f"wrote {path}: {len(frames)} frames, {len(frames) / fps:.1f} s; {r}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--load_run", required=True)
+    parser.add_argument("--checkpoints", type=int, nargs="+", default=[-1])
+    parser.add_argument("--balance_s", type=float, default=10.0)
+    parser.add_argument(
+        "--video", default=None, help="write an mp4 of the first checkpoint"
+    )
+    args = parser.parse_args()
+    with torch.no_grad():
+        if args.video:
+            video(args.load_run, args.checkpoints[0], args.video, args.balance_s)
+        else:
+            score(args.load_run, args.checkpoints, args.balance_s)
+
+
+if __name__ == "__main__":
+    main()
