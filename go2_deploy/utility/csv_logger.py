@@ -2,12 +2,12 @@ import csv
 import json
 import os
 import queue
+from threading import Thread
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
-from go2_deploy.utility.thread import RecurrentThread
+from go2_deploy.research_trial import MAX_LOWSTATE_AGE_S, PROTOCOL
 
-# Buttons parsed by UnitreeRemoteController, logged as one column each
 REMOTE_BUTTONS = [
     "L1",
     "L2",
@@ -27,101 +27,128 @@ REMOTE_BUTTONS = [
     "F3",
 ]
 
-# Rows are dropped rather than blocking a real-time thread. 20k rows is ~30 s of
-# lowstate at 500 Hz, far more headroom than the writer thread should ever need.
+# Producers drop rows rather than waiting for disk or for queue capacity.
 QUEUE_MAXSIZE = 20000
-
+EVENT_QUEUE_MAXSIZE = 256
 FLUSH_INTERVAL = 1.0
+EVENT_COLUMNS = ("t", "event", "reason", "state")
+
+RESEARCH_CONTROL_COLUMNS = (
+    "t_publish",
+    "publish_seq",
+    "publish_interval_s",
+    "publish_ok",
+    "policy_step",
+    "new_policy_target",
+    "policy_interval_s",
+    "lowstate_sample_id",
+    "lowstate_t",
+    "lowstate_tick",
+    "lowstate_progress_t",
+    "command_vx_m_s",
+    "command_vy_m_s",
+    "command_yaw_rate_rad_s",
+    "command_source",
+    "trial_status",
+    "stage_index",
+    "phase_used_rad",
+    "gait_frequency_hz",
+    "gait_reference_blend",
+)
 
 
 def _numbered(prefix, count):
     return [f"{prefix}_{i}" for i in range(count)]
 
 
+def _values(obj, name, count):
+    values = getattr(obj, name, None)
+    return values if values is not None and len(values) == count else (None,) * count
+
+
 def new_run_dir(log_root="logs/deploy"):
-    """Create and return logs/deploy/<YYYY-mm-dd_HH-MM-SS>."""
-    run_dir = os.path.join(log_root, datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
-    os.makedirs(run_dir, exist_ok=True)
-    return run_dir
+    """Create a unique timestamped capture directory."""
+    directory = os.path.join(log_root, datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f"))
+    os.makedirs(directory, exist_ok=False)
+    return directory
 
 
 class _Stream:
-    """One open CSV file plus its writer."""
-
     def __init__(self, path, header):
-        self.file = open(path, "w", newline="")
+        self.file = open(path, "w", newline="", encoding="utf-8")
         self.writer = csv.writer(self.file)
         self.writer.writerow(header)
-        self.width = len(header)
 
 
 class CSVLogger:
-    """Streams Unitree SDK messages, observations, and policy actions to CSV.
+    """Queue numeric snapshots for the background CSV writer."""
 
-    Producers (the DDS callbacks and the control loop) only extract plain floats
-    and hand a row to a queue; a single background thread does all file I/O.
-    """
-
-    def __init__(self, main_controller, log_root="logs/deploy", run_dir=None):
+    def __init__(
+        self, main_controller, log_root="logs/deploy", run_dir=None, plan=None
+    ):
         self.main_controller = main_controller
         cfg = main_controller.cfg
-
-        start_wall = datetime.now()
+        self.plan = plan
         self.start_monotonic = time.monotonic()
-        # deploy.py creates the run dir up front so terminal.log covers startup
+        start_wall = datetime.now(timezone.utc)
         self.run_dir = run_dir if run_dir is not None else new_run_dir(log_root)
-
-        # Observation columns follow cfg.obs_vector so the header tracks any
-        # config change instead of going stale.
-        self.obs_columns = []
-        for obs in cfg.obs_vector:
-            self.obs_columns += _numbered("obs_" + obs, cfg.obs_sizes[obs])
-
-        self.streams = {
-            "lowstate": _Stream(
-                os.path.join(self.run_dir, "lowstate.csv"), self._lowstate_header()
-            ),
-            "sportmodestate": _Stream(
-                os.path.join(self.run_dir, "sportmodestate.csv"),
-                self._sportmodestate_header(),
-            ),
-            "control": _Stream(
-                os.path.join(self.run_dir, "control.csv"), self._control_header()
-            ),
+        self.obs_columns = [
+            column
+            for obs in cfg.obs_vector
+            for column in _numbered("obs_" + obs, cfg.obs_sizes[obs])
+        ]
+        headers = {
+            "lowstate": self._lowstate_header(),
+            "sportmodestate": self._sportmodestate_header(),
+            "control": self._control_header(),
         }
+        if plan is not None:
+            headers["events"] = EVENT_COLUMNS
+        self.streams = {
+            key: _Stream(os.path.join(self.run_dir, f"{key}.csv"), header)
+            for key, header in headers.items()
+        }
+        self._last_times = {}
+        self._publish_seq = 0
 
-        # Monotonic timestamps are only meaningful next to their wall-clock origin
-        with open(os.path.join(self.run_dir, "meta.json"), "w") as f:
-            json.dump(
-                {
-                    "start_wall_clock": start_wall.isoformat(),
-                    "start_monotonic": self.start_monotonic,
-                    "task_name": cfg.task_name,
-                    "ctrl_freq": cfg.ctrl_freq,
-                    "kp": cfg.kp,
-                    "kd": cfg.kd,
-                    "exp_moving_avg": cfg.exp_moving_avg,
-                    "ema_smoothing_factor": cfg.ema_smoothing_factor,
-                    "obs_vector": list(cfg.obs_vector),
-                    # Full policy bundle metadata (scaling, hash, provenance),
-                    # or None when the actor was built from training logs.
-                    "policy_bundle": cfg.bundle_meta,
-                    # Training run of a tethered actor (None for a bundle)
-                    "policy_run_dir": cfg.run_dir,
-                },
-                f,
-                indent=2,
+        metadata = {
+            "start_wall_clock": start_wall.isoformat(),
+            "start_monotonic": self.start_monotonic,
+            "task_name": cfg.task_name,
+            "ctrl_freq": cfg.ctrl_freq,
+            "kp": cfg.kp,
+            "kd": cfg.kd,
+            "exp_moving_avg": cfg.exp_moving_avg,
+            "ema_smoothing_factor": cfg.ema_smoothing_factor,
+            "obs_vector": list(cfg.obs_vector),
+            "policy_bundle": cfg.bundle_meta,
+            "policy_run_dir": cfg.run_dir,
+        }
+        if plan is not None:
+            metadata.update(
+                protocol=PROTOCOL,
+                recording_domain="hardware",
+                trial_id=os.path.basename(self.run_dir),
+                trial=plan.metadata(),
+                policy_sha256=(cfg.bundle_meta or {}).get("policy_sha256"),
+                max_lowstate_age_s=MAX_LOWSTATE_AGE_S,
             )
+        self._write_json("meta.json", metadata)
 
         self.queue = queue.Queue(maxsize=QUEUE_MAXSIZE)
-        self.dropped_rows = 0
+        self.event_queue = queue.Queue(maxsize=EVENT_QUEUE_MAXSIZE)
+        self.dropped_by_stream = dict.fromkeys(self.streams, 0)
         self._last_flush_time = time.monotonic()
         self._closed = False
+        self.writer_error = None
+        self.writer_thread = Thread(
+            target=self._writer_loop, name="go2-csv-writer", daemon=True
+        )
+        self.writer_thread.start()
 
-        self.writer_thread = RecurrentThread(interval=0.0, target=self._writer_loop)
-        self.writer_thread.Start()
-
-    # Headers
+    def _write_json(self, name, metadata):
+        with open(os.path.join(self.run_dir, name), "w", encoding="utf-8") as file:
+            json.dump(metadata, file, indent=2)
 
     def _lowstate_header(self):
         header = [
@@ -155,10 +182,12 @@ class CSVLogger:
         header += ["power_v", "power_a"]
         header += ["Lx", "Ly", "Rx", "Ry", "lin_vel_x", "lin_vel_y", "yaw_vel"]
         header += REMOTE_BUTTONS
+        if self.plan is not None:
+            header += ["sample_id", "host_interval_s"] + _numbered("foot_force_est", 4)
         return header
 
     def _sportmodestate_header(self):
-        return (
+        header = (
             [
                 "t",
                 "state",
@@ -183,13 +212,13 @@ class CSVLogger:
             + _numbered("foot_position_body", 12)
             + _numbered("foot_speed_body", 12)
         )
+        if self.plan is not None:
+            header += ["host_interval_s"]
+        return header
 
     def _control_header(self):
-        # action_* is the raw actor output for this step; smoothed_action_* is
-        # last_action[0] after the exponential moving average, i.e. what
-        # actually became the lowcmd. The two are equal when
-        # cfg.exp_moving_avg is off.
-        return (
+        # action_* is the scaled residual. The staged policy bypasses the EMA.
+        header = (
             ["t", "state", "phase"]
             + self.obs_columns
             + _numbered("action", 12)
@@ -197,26 +226,31 @@ class CSVLogger:
             + _numbered("lowcmd_q", 12)
             + ["kp", "kd", "kp_mult", "kd_mult"]
         )
+        if self.plan is not None:
+            header += list(RESEARCH_CONTROL_COLUMNS) + _numbered("raw_action", 12)
+        return header
 
-    # Producers -- called from the DDS callbacks and the control loop
-
-    def log_lowstate(self, t, msg, remote_controller):
-        imu = msg.imu_state
+    def log_lowstate(self, t, msg, remote_controller, sample_id=None):
+        imu = getattr(msg, "imu_state", None)
         row = [
             t,
             self.main_controller._state.name,
-            msg.tick,
-            msg.crc,
-            *imu.quaternion,
-            *imu.gyroscope,
-            *imu.accelerometer,
-            *imu.rpy,
+            getattr(msg, "tick", None),
+            getattr(msg, "crc", None),
+            *_values(imu, "quaternion", 4),
+            *_values(imu, "gyroscope", 3),
+            *_values(imu, "accelerometer", 3),
+            *_values(imu, "rpy", 3),
         ]
+        motors = getattr(msg, "motor_state", None)
         for i in range(12):
-            motor = msg.motor_state[i]
-            row += [motor.q, motor.dq, motor.ddq, motor.tau_est, motor.temperature]
-        row += list(msg.foot_force)
-        row += [msg.power_v, msg.power_a]
+            motor = motors[i] if motors is not None and len(motors) > i else None
+            row += [
+                getattr(motor, name, None)
+                for name in ("q", "dq", "ddq", "tau_est", "temperature")
+            ]
+        row += list(_values(msg, "foot_force", 4))
+        row += [getattr(msg, "power_v", None), getattr(msg, "power_a", None)]
         row += [
             remote_controller.Lx,
             remote_controller.Ly,
@@ -226,48 +260,49 @@ class CSVLogger:
             remote_controller.lin_vel_y,
             remote_controller.yaw_vel,
         ]
-        row += [getattr(remote_controller, button) for button in REMOTE_BUTTONS]
+        # The remote decoder reuses these lists for the next packet.
+        row += [list(getattr(remote_controller, button)) for button in REMOTE_BUTTONS]
+        if self.plan is not None:
+            row += [sample_id, self._interval("lowstate", t)]
+            row += list(_values(msg, "foot_force_est", 4))
         self._enqueue("lowstate", row)
 
     def log_sportmodestate(self, t, msg):
+        stamp = getattr(msg, "stamp", None)
         row = [
             t,
             self.main_controller._state.name,
-            msg.stamp.sec,
-            msg.stamp.nanosec,
-            msg.error_code,
-            msg.mode,
-            msg.progress,
-            msg.gait_type,
-            msg.body_height,
-            msg.foot_raise_height,
-            *msg.position,
-            *msg.velocity,
-            msg.yaw_speed,
-            *msg.foot_force,
-            *msg.imu_state.rpy,
-            *msg.foot_position_body,
-            *msg.foot_speed_body,
+            getattr(stamp, "sec", None),
+            getattr(stamp, "nanosec", None),
+            getattr(msg, "error_code", None),
+            getattr(msg, "mode", None),
+            getattr(msg, "progress", None),
+            getattr(msg, "gait_type", None),
+            getattr(msg, "body_height", None),
+            getattr(msg, "foot_raise_height", None),
+            *_values(msg, "position", 3),
+            *_values(msg, "velocity", 3),
+            getattr(msg, "yaw_speed", None),
+            *_values(msg, "foot_force", 4),
+            *_values(getattr(msg, "imu_state", None), "rpy", 3),
+            *_values(msg, "foot_position_body", 12),
+            *_values(msg, "foot_speed_body", 12),
         ]
+        if self.plan is not None:
+            row.append(self._interval("sportmodestate", t))
         self._enqueue("sportmodestate", row)
 
-    def log_control(self, t, obs, action, smoothed_action, lowcmd):
-        """Log one control step.
-
-        `action` is the raw actor output; `smoothed_action` is last_action[0]
-        after the exponential moving average over the 2x12 action buffer, which
-        is the vector the lowcmd was built from.
-        """
+    def log_control(self, t, obs, action, smoothed_action, lowcmd, *, research=None):
         cfg = self.main_controller.cfg
+        sample = research or {}
         row = [
             t,
-            self.main_controller._state.name,
+            sample.get("state", self.main_controller._state.name),
             getattr(self.main_controller, "phase", ""),
         ]
-        row += obs.tolist() if obs is not None else [""] * len(self.obs_columns)
-        # _act() returns None on the emergency path; leave those columns blank
-        row += action.tolist() if action is not None else [""] * 12
-        row += smoothed_action.tolist() if smoothed_action is not None else [""] * 12
+        row += obs.tolist() if obs is not None else [None] * len(self.obs_columns)
+        row += action.tolist() if action is not None else [None] * 12
+        row += smoothed_action.tolist() if smoothed_action is not None else [None] * 12
         row += [lowcmd.motor_cmd[i].q for i in range(12)]
         row += [
             cfg.kp,
@@ -275,26 +310,77 @@ class CSVLogger:
             self.main_controller.kp_mult,
             self.main_controller.kd_mult,
         ]
+        if self.plan is not None:
+            if "t_publish" in sample:
+                t_publish = sample["t_publish"]
+                self._publish_seq += 1
+                sample["publish_seq"] = self._publish_seq
+                sample["publish_interval_s"] = self._interval("publish", t_publish)
+                if sample.get("new_policy_target"):
+                    sample["policy_interval_s"] = self._interval("policy", t_publish)
+            row += [sample.get(key) for key in RESEARCH_CONTROL_COLUMNS]
+            raw = sample.get("raw_action")
+            row += raw.tolist() if raw is not None else [None] * 12
         self._enqueue("control", row)
 
-    def _enqueue(self, stream_name, row):
-        if self._closed:
-            return
-        try:
-            self.queue.put_nowait((stream_name, row))
-        except queue.Full:
-            self.dropped_rows += 1
+    def log_event(self, t, event, reason=""):
+        if self.plan is not None:
+            self._enqueue(
+                "events", (t, event, reason, self.main_controller._state.name)
+            )
 
-    # Consumer
+    def _interval(self, stream, t):
+        last = self._last_times.get(stream)
+        self._last_times[stream] = t
+        return None if last is None else t - last
+
+    @property
+    def dropped_rows(self):
+        return sum(self.dropped_by_stream.values())
+
+    def _enqueue(self, stream, row):
+        if self._closed or self.writer_error is not None:
+            return
+        target = self.event_queue if stream == "events" else self.queue
+        try:
+            target.put_nowait((stream, row))
+        except queue.Full:
+            self.dropped_by_stream[stream] += 1
 
     def _writer_loop(self):
         try:
-            stream_name, row = self.queue.get(timeout=0.1)
-        except queue.Empty:
-            self._flush_if_due()
-            return
-        self.streams[stream_name].writer.writerow(row)
-        self._flush_if_due()
+            while not self._closed or not (
+                self.queue.empty() and self.event_queue.empty()
+            ):
+                try:
+                    stream, row = self.event_queue.get_nowait()
+                except queue.Empty:
+                    try:
+                        stream, row = self.queue.get(timeout=0.05)
+                    except queue.Empty:
+                        self._flush_if_due()
+                        continue
+                self.streams[stream].writer.writerow(row)
+                self._flush_if_due()
+        except OSError as exc:
+            self.writer_error = str(exc)
+        finally:
+            for stream in self.streams.values():
+                try:
+                    stream.file.close()
+                except OSError as exc:
+                    self.writer_error = str(exc)
+            if self.plan is not None:
+                try:
+                    self._write_json(
+                        "logging_status.json",
+                        {
+                            "dropped_rows_by_stream": self.dropped_by_stream,
+                            "writer_error": self.writer_error,
+                        },
+                    )
+                except OSError as exc:
+                    self.writer_error = str(exc)
 
     def _flush_if_due(self):
         t = time.monotonic()
@@ -305,17 +391,7 @@ class CSVLogger:
         self._last_flush_time = t
 
     def close(self):
-        if self._closed:
-            return
+        # Called at shutdown. Only the writer owns the open streams.
         self._closed = True
-        self.writer_thread.Wait(timeout=1.0)
-        # Drain whatever the writer thread did not get to
-        while True:
-            try:
-                stream_name, row = self.queue.get_nowait()
-            except queue.Empty:
-                break
-            self.streams[stream_name].writer.writerow(row)
-        for stream in self.streams.values():
-            stream.file.flush()
-            stream.file.close()
+        self.writer_thread.join(timeout=1.0)
+        return not self.writer_thread.is_alive()

@@ -19,6 +19,18 @@ class KeyboardHandler:
         #    self.controller.request_intermediate()
         elif key == "c":
             self.controller.request_custom_ctrl()
+        elif key == "t":
+            if not self.controller.request_trial_start():
+                print("Trial start rejected. Check the trial state and controls.")
+        elif key == "e":
+            if not self.controller.complete_trial():
+                print("No running manual trial to complete.")
+        elif key == "x":
+            if not self.controller.cancel_trial():
+                print("No active trial to cancel.")
+        elif key == "f":
+            if not self.controller.report_fall():
+                print("No active research trial for a fall annotation.")
         elif key == "i":
             self.controller.kp_mult += 0.1
             print(

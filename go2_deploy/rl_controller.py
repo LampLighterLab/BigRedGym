@@ -4,9 +4,6 @@ import random
 import torch
 
 from gym import GYM_ROOT_DIR
-from gym.utils.helpers import select_model, set_seed
-from gym.utils.original_cfg import original_cfg_source_dir, original_task_from_run
-from gym.utils.task_registry import select_backend, task_registry
 
 LOG_ROOT = Path(GYM_ROOT_DIR) / "logs"
 
@@ -27,14 +24,38 @@ def resolve_run_dir(task_name, run_name=None):
     return max(runs, key=lambda d: d.stat().st_ctime)
 
 
-# Returns the Actor of a run in logs/<task_name>/ (default: most recent), where
-# task_name comes from deploy_cfg.custom_impl. The task class, env and train
-# configs all come from that run's saved source, not from the repo's gym.envs;
-# the only code taken from outside the log is the CustomConfig extension.
-# Builds the training env, so only use this on the PC; the robot loads bundles.
-def setup_actor(run_name=None, deploy_cfg=None):
+def setup_actor(run_name=None, deploy_cfg=None, *, checkpoint_path=None):
+    """Load an actor from an explicit checkpoint or from a saved training run."""
     if deploy_cfg is None:
         raise ValueError("Must pass the DeployConfig built from the task's custom_impl")
+    impl = deploy_cfg.custom_impl
+    if checkpoint_path is not None:
+        if run_name is not None:
+            raise ValueError(
+                "Choose a training run name or an explicit checkpoint path"
+            )
+        if not impl.standalone_checkpoint:
+            raise ValueError(f"{impl.task_name} uses the saved training-run loader")
+        checkpoint_path = Path(checkpoint_path).resolve(strict=True)
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+        actor = impl.load_checkpoint_actor(checkpoint)
+        deploy_cfg.run_dir = str(checkpoint_path.parent)
+        return actor
+
+    if impl.standalone_checkpoint:
+        raise ValueError(
+            f"{impl.task_name} needs an explicit --checkpoint-path for export. "
+            "Use the exported policy bundle for deployment."
+        )
+    return _setup_actor_from_run(run_name, deploy_cfg)
+
+
+def _setup_actor_from_run(run_name, deploy_cfg):
+    # Legacy PC export builds the training environment from its archived source.
+    from gym.utils.helpers import select_model, set_seed
+    from gym.utils.original_cfg import original_cfg_source_dir, original_task_from_run
+    from gym.utils.task_registry import select_backend, task_registry
+
     task_name = deploy_cfg.task_name
     run_dir = resolve_run_dir(task_name, run_name)
     if not any(run_dir.glob("model_*.pt")):
@@ -104,7 +125,12 @@ class RLController:
             getattr(cfg.DeployScaling, "dof_pos_target", 1.0)
         )
 
-    # Returns torch.tensor(12): offsets from the static default posture in radians.
+    # Returns the scaled residual in radians. Custom target processing follows.
     def act(self, obs_vector):
         with torch.no_grad():
             return self.policy(obs_vector) * self.action_scale
+
+    def act_with_raw(self, obs_vector):
+        with torch.no_grad():
+            raw = self.policy(obs_vector)
+            return raw, raw * self.action_scale

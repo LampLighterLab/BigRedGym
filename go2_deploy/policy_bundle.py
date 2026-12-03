@@ -28,7 +28,7 @@ ACTION_SCALE_KEY = "dof_pos_target"
 
 def _sha256(path):
     with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _as_number_or_list(value):
@@ -58,6 +58,7 @@ def _save_torchscript(actor, path):
 
 def export_bundle(actor, cfg, out_dir, provenance=None):
     """Write actor + cfg as a bundle. Returns the path to deploy_meta.json."""
+    cfg.validate()
     if actor.num_obs != cfg.obs_dim():
         raise ValueError(
             f"actor takes {actor.num_obs} obs, but cfg.obs_vector gives {cfg.obs_dim()}"
@@ -82,6 +83,9 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
             **(provenance or {}),
         },
     }
+    policy_control = cfg.custom_impl.policy_metadata()
+    if policy_control is not None:
+        meta["policy_control"] = policy_control
     meta_path = os.path.join(out_dir, META_FILE)
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
@@ -117,6 +121,10 @@ def config_from_meta(meta, custom_impl=None):
             raise KeyError(f"bundle has no scaling for '{key}'")
     cfg.DeployScaling = type("DeployScaling", (), dict(scaling))
 
+    if meta.get("policy_control") != custom_impl.policy_metadata():
+        raise ValueError(
+            "Bundle policy_control does not match the custom implementation"
+        )
     cfg.bundle_meta = meta
     cfg.validate()
     return cfg

@@ -149,10 +149,12 @@ class RCHandler:
                 return
             # if self.rc.Y == [1, 0]:
             #     self.controller.request_recovery()
-            # elif self.rc.B == [1, 0]:
-            #    self.controller.request_intermediate()
             elif self.rc.A == [1, 0]:
                 self.controller.request_custom_ctrl()
+            elif self.rc.B == [1, 0]:
+                trial = self.controller.research_trial
+                if trial is not None and trial.plan.automated and not self.rc.X[0]:
+                    self.controller.request_trial_start()
 
         if self.rc.Up == [1, 0]:
             self.controller.kp_mult += 0.1
