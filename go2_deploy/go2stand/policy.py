@@ -29,4 +29,8 @@ def load_policy(load_run=None, checkpoint=-1):
     )
     runner = task_registry.make_alg_runner(env, train_cfg)
     runner.switch_to_eval()  # make_alg_runner printed which checkpoint
+    # The curriculum stage the run reached, so env.curriculum_stage_max says
+    # which start states the policy has practised catching (the kick-up's
+    # hand-over test). Checkpoints from before it was saved read as stage 0.
+    env.load_checkpoint_state(getattr(runner, "loaded_env_state", {}) or {})
     return runner.alg.actor, env

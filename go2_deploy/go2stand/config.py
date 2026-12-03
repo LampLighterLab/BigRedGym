@@ -107,6 +107,12 @@ class Go2StandDeployConfig:
     load_run = os.environ.get("GO2STAND_LOAD_RUN") or None
     checkpoint = int(os.environ.get("GO2STAND_CHECKPOINT", "-1"))
 
+    # The kick-up plan B plays (experiments/go2_kickup/optimize.py writes
+    # it). Missing file: B is refused.
+    kickup_plan = os.environ.get("GO2STAND_KICKUP_PLAN") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "kickup_plan.npz"
+    )
+
     terminal_log_period = 2.0
 
     def __init__(self):

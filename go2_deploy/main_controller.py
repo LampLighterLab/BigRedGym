@@ -138,8 +138,13 @@ class MainController:
 
     # torch.tensor(12) -> LowCmd_
     def action_to_lowcmd(self, action):
+        dq = tau = None
+        # go2stand's stance and kick-up feed joint speeds and torques forward.
+        if self.go2stand is not None and self._state == State.CUSTOM_CTRL:
+            if self.go2stand.feedforward is not None:
+                dq, tau = self.go2stand.feedforward
         return deploy_utility.action_to_lowcmd(
-            self, action, kp_mult=self.kp_mult, kd_mult=self.kd_mult
+            self, action, kp_mult=self.kp_mult, kd_mult=self.kd_mult, dq=dq, tau=tau
         )
 
     # LowState_ -> torch tensor
