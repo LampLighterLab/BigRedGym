@@ -1,4 +1,4 @@
-"""Deploy the saved ORC111 forward4096 policy through the custom hooks.
+"""Deploy the saved Go2 OSC multispeed model_2000.pt through custom hooks.
 
 Select with GO2_CUSTOM_IMPLEMENTATION=pd_emergent.py before starting deployment.
 The TA must supply GO2_FORCE_SENSOR_ORDER (comma-separated leg names) and
@@ -6,9 +6,13 @@ GO2_FORCE_NEWTONS_PER_UNIT (one value or four comma-separated values).
 GO2_FORCE_ZERO_OFFSET optionally supplies offsets in the same sensor order.
 Those calibration values can also be set on CustomDeployConfig below.
 
-Oscillators use FR, FL, RR, RL order; joint vectors use FL, FR, RL, RR order.
+Oscillators and joint vectors use FL, FR, RL, RR order.
 Scalar hardware force approximates the full 3D force norm used in simulation.
-Training commands were [1, 0, 0]; the joystick remains under operator control.
+Training covered forward speeds from 0 to 1.25 m/s, with zero lateral/yaw
+commands. Deployment conservatively restricts forward speed to 0--1.0 m/s.
+Select this implementation for both PC export and the robot process. Supply
+force calibration wherever the controller runs; SSH does not automatically
+forward these environment variables to the robot.
 """
 
 import math
@@ -19,13 +23,14 @@ import torch
 
 class CustomDeployConfig:
     task_name = "go2_osc"
+    experiment_name = "go2_osc_multispeed"
     ctrl_freq = 100
     kp = 20.0
     kd = 0.5
     default_dof_pos = torch.tensor([0.0, 0.66, -1.36] * 4)
     exp_moving_avg = False
     command_limits = {"lin_vel_x": 1.0, "lin_vel_y": 0.0, "yaw_vel": 0.0}
-    load_run = "Nov16_06-26-08_ORC111_forward4096_reference_smoothness"
+    load_run = "Dec02_06-31-55_ORC111_forward4096_reference_smoothness"
     checkpoint = 2000
 
     obs_vector = [
@@ -60,17 +65,19 @@ class CustomDeployConfig:
     # This denominator matches simulated robot weight, not per-leg weight.
     training_weight_newtons = 16.087 * 9.81
 
-    # Saved training configuration: parameter noise per control tick and
-    # independent process noise per leg at each 500 Hz integration substep.
-    omega_var = 0.25
-    coupling_var = 0.25
-    process_noise_std = 0.25
+    # Match the deterministic oscillator dynamics used during training.
+    omega_var = 0.0
+    coupling_var = 0.0
+    process_noise_std = 0.0
+    # Hold the latest calibrated force sample over five 2 ms Euler steps.
+    # This approximates, rather than reproduces, fresh 500 Hz simulator forces.
+    oscillator_substeps = 5
 
 
 def _force_calibration():
     """Resolve explicit calibration before the controller opens robot clients."""
     cfg = CustomDeployConfig
-    expected_legs = ("FR", "FL", "RR", "RL")
+    expected_legs = ("FL", "FR", "RL", "RR")
     sensor_order = os.environ.get("GO2_FORCE_SENSOR_ORDER", cfg.force_sensor_order)
     if isinstance(sensor_order, str):
         sensor_order = tuple(leg.strip().upper() for leg in sensor_order.split(","))
@@ -155,22 +162,32 @@ def update_custom_buffers(main_controller, t):
     ordered_force = force_newtons.index_select(0, mc.osc_force_indices)
     mc.grf.copy_((ordered_force / mc.osc_training_weight).clamp(0.0, 1.0))
 
-    with mc.last_command_lock:
-        speed = abs(float(mc.last_command[0]))
+    speed = float(_policy_commands(mc)[0])
 
     stopped = speed <= 0.5
-    omega = 1.0 if stopped else min(4.0, 2.0 + speed - 0.5)
+    omega = 1.0 if stopped else min(4.0, 1.5 + speed)
     coupling = 4.0 if stopped else 1.0
     cfg = CustomDeployConfig
-    mc.osc_omega.copy_((omega + cfg.omega_var * torch.randn(1)).clamp_min(0.1))
-    mc.osc_coupling.copy_((coupling + cfg.coupling_var * torch.randn(1)).clamp_min(0.0))
+    mc.osc_omega.fill_(omega)
+    mc.osc_coupling.fill_(coupling)
+    if cfg.omega_var > 0:
+        mc.osc_omega.add_(
+            cfg.omega_var * torch.randn_like(mc.osc_omega)
+        ).clamp_min_(0.1)
+    if cfg.coupling_var > 0:
+        mc.osc_coupling.add_(
+            cfg.coupling_var * torch.randn_like(mc.osc_coupling)
+        ).clamp_min_(0.0)
     mc.osc_offset.fill_(1.0 if stopped else 0.0)
 
-    substep_dt = (1.0 / mc.cfg.ctrl_freq) / 5
-    for _ in range(5):
+    substep_dt = (1.0 / mc.cfg.ctrl_freq) / cfg.oscillator_substeps
+    for _ in range(cfg.oscillator_substeps):
         feedback = mc.osc_coupling * mc.grf * (mc.oscillators.cos() + mc.osc_offset)
         velocity = 2 * math.pi * (mc.osc_omega - feedback)
-        velocity += 2 * math.pi * cfg.process_noise_std * torch.randn_like(velocity)
+        if cfg.process_noise_std > 0:
+            velocity += (
+                2 * math.pi * cfg.process_noise_std * torch.randn_like(velocity)
+            )
         mc.oscillators_vel.copy_(velocity)
         mc.oscillators.add_(velocity * substep_dt).remainder_(2 * math.pi)
 
@@ -178,10 +195,26 @@ def update_custom_buffers(main_controller, t):
 
 
 def get_custom_obs_pieces():
-    return {"oscillator_obs": _get_obs_oscillator_obs}
+    return {
+        "commands": _get_obs_commands,
+        "oscillator_obs": _get_obs_oscillator_obs,
+    }
+
+
+def _policy_commands(main_controller):
+    """Use the same forward-only command bounds for actor and force feedback."""
+    with main_controller.last_command_lock:
+        commands = main_controller.last_command.clone()
+    commands[0].clamp_(0.0, CustomDeployConfig.command_limits["lin_vel_x"])
+    commands[1:] = 0.0
+    return commands
+
+
+def _get_obs_commands(main_controller, lowstate_msg):
+    return _policy_commands(main_controller)
 
 
 def _get_obs_oscillator_obs(main_controller, lowstate_msg):
-    # Raw values: cos(FR, FL, RR, RL), then sin(FR, FL, RR, RL).
+    # Raw values: cos(FL, FR, RL, RR), then sin(FL, FR, RL, RR).
     # The host applies DeployScaling when it assembles all 53 observations.
     return main_controller.oscillator_obs

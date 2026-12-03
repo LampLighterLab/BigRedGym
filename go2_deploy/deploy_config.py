@@ -15,6 +15,7 @@ class DeployConfig:
     kd = getattr(_custom_cfg, "kd", 2.0)  # Default damping constant
 
     phase_frequency = getattr(_custom_cfg, "phase_frequency", 2.0)
+    experiment_name = getattr(_custom_cfg, "experiment_name", None)
     load_run = getattr(_custom_cfg, "load_run", None)
     checkpoint = getattr(_custom_cfg, "checkpoint", -1)
 

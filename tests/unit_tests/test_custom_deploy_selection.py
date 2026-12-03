@@ -39,6 +39,7 @@ def test_default_adapter_preserves_go2trot_settings():
         assert cfg.kp == 30.0 and cfg.kd == 2.0
         assert cfg.exp_moving_avg is True
         assert cfg.phase_frequency == 2.0
+        assert cfg.experiment_name is None
         assert cfg.load_run is None and cfg.checkpoint == -1
         assert cfg.obs_dim() == 48
         other = DeployConfig()
@@ -60,13 +61,14 @@ def test_selected_adapter_provides_effective_controller_settings(name):
         cfg = DeployConfig()
         assert custom_impl.__name__ == "pd_emergent"
         assert cfg.task_name == "go2_osc"
+        assert cfg.experiment_name == "go2_osc_multispeed"
         assert cfg.ctrl_freq == 100
         assert cfg.kp == 20.0 and cfg.kd == 0.5
         assert cfg.exp_moving_avg is False
         assert cfg.obs_dim() == 53
         assert cfg.obs_vector[-2:] == ["oscillator_obs", "dof_pos_target"]
         assert cfg.load_run == (
-            "Nov16_06-26-08_ORC111_forward4096_reference_smoothness"
+            "Dec02_06-31-55_ORC111_forward4096_reference_smoothness"
         )
         assert cfg.checkpoint == 2000
         torch.testing.assert_close(
@@ -86,10 +88,15 @@ def test_adapter_selection_rejects_paths(name):
 
 
 @pytest.mark.parametrize("explicit_run", [None, "explicit_run"])
-def test_pc_loader_uses_selected_run_and_checkpoint(monkeypatch, explicit_run):
+@pytest.mark.parametrize("experiment_name", [None, "go2_osc_multispeed"])
+def test_pc_loader_uses_selected_run_and_checkpoint(
+    monkeypatch, explicit_run, experiment_name
+):
     from go2_deploy import rl_controller
 
-    runner_cfg = SimpleNamespace(load_run="from_saved_cfg")
+    runner_cfg = SimpleNamespace(
+        experiment_name="from_saved_cfg", load_run="from_saved_cfg"
+    )
     env_cfg = SimpleNamespace(env=SimpleNamespace())
     train_cfg = SimpleNamespace(
         runner=runner_cfg, logging=SimpleNamespace(enable_local_saving=True)
@@ -112,13 +119,16 @@ def test_pc_loader_uses_selected_run_and_checkpoint(monkeypatch, explicit_run):
     monkeypatch.setattr(registry, "make_alg_runner", lambda *args: runner)
     monkeypatch.setattr(rl_controller, "set_seed", lambda *args: None)
     cfg = SimpleNamespace(
-        task_name="go2_osc", load_run="pinned_run", checkpoint=2000
+        task_name="go2_osc", experiment_name=experiment_name,
+        load_run="pinned_run", checkpoint=2000
     )
 
     assert rl_controller.setup_actor(explicit_run, cfg) is actor
     expected_run = explicit_run or "pinned_run"
     assert calls == {
-        "name": "go2_osc", "original_cfg": True, "load_run": expected_run
+        "name": "go2_osc", "original_cfg": True,
+        "experiment_name": experiment_name, "load_run": expected_run
     }
+    assert runner_cfg.experiment_name == (experiment_name or "from_saved_cfg")
     assert runner_cfg.load_run == expected_run
     assert runner_cfg.checkpoint == 2000

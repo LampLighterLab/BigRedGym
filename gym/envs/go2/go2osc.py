@@ -8,11 +8,11 @@ from gym.utils.sampling import masked_update
 class Go2Osc(Go2):
     """
     Go2Osc implemented based on the Emergent Gaits paper
-    
+
     ORC(111) oscillator dynamics and phase rewards for Go2
 
-        for mental sanity: 
-            paper leg naming convention vs code (from URDF): 
+        for mental sanity:
+            paper leg naming convention vs code (from URDF):
             "RF" = "FR", "LF" = "FL", "RH" = "RR", "LH" = "RL"
 
 
@@ -24,7 +24,7 @@ class Go2Osc(Go2):
 
     def _init_buffers(self):
         super()._init_buffers()
-        
+
         self._gravity_magnitude = 9.81  # m/s^2
 
         # phi : each leg's phase angle [rad]
@@ -55,9 +55,9 @@ class Go2Osc(Go2):
         self._update_oscillator_observations()
 
     # _____________________ About the reset_mask: __________________
-    # reset_mask : tells which simulated robots need episodes reset 
-    # [True, False, ... True] etc. : True resets all four oscillators of the robot 
-    # reset_mask shape: (num_envs) = number of robots training in parallel 
+    # reset_mask : tells which simulated robots need episodes reset
+    # [True, False, ... True] etc. : True resets all four oscillators of the robot
+    # reset_mask shape: (num_envs) = number of robots training in parallel
 
     def _reset_idx(self, reset_mask):
         if not reset_mask.any():
@@ -86,8 +86,8 @@ class Go2Osc(Go2):
         magnitudes = torch.linalg.vector_norm(forces, dim=-1)
         if not grf_norm:
             return magnitudes
-        # each robot's weight 
-        # weight of Go2 with mass randomization applied to individual robots 
+        # each robot's weight
+        # weight of Go2 with mass randomization applied to individual robots
         weight = self._backend.link_mass.sum(dim=1, keepdim=True)
         weight = weight * self._gravity_magnitude
         # F_GRF is between [0,1] in paper
@@ -95,7 +95,7 @@ class Go2Osc(Go2):
 
 
     # omega = nominal oscillator frequency [Hz]
-    # sigma = coupling -- strength of feedback from foot's GRF 
+    # sigma = coupling -- strength of feedback from foot's GRF
     # xi = used to enable stnding
     def _update_oscillator_parameters(self, reset_mask=None):
         """Set omega, sigma, and xi from commanded forward speed, Eq. (5)."""
@@ -155,7 +155,7 @@ class Go2Osc(Go2):
 
         phi_dot = 2 * math.pi * (omega - sigma * F_grf * (torch.cos(phi) + xi))
         return phi_dot
-    
+
 
     def _step_oscillators(self, dt=None):
         """Advance oscillator phases using Eq. (4)."""
@@ -172,7 +172,7 @@ class Go2Osc(Go2):
         self._update_oscillator_observations()
 
     def _update_oscillator_observations(self, reset_mask=None):
-        """ convert four phase angles into observations for the policy: 
+        """ convert four phase angles into observations for the policy:
         [cos_FL, cos_FR, cos_RL, cos_RR, sin_FL, sin_FR, sin_RL, sin_RR]"""
         phi = self.oscillators
         observations = torch.cat((phi.cos(), phi.sin()), dim=1)
@@ -192,7 +192,7 @@ class Go2Osc(Go2):
         ranges = self.command_ranges
         new_commands = torch.empty_like(self.commands)
 
-        # Forward velocity: 
+        # Forward velocity:
         # choose a center + add Gaussian noise (based on MIT cheetah)
         centers = self.commands.new_tensor(ranges["lin_vel_x"])
         choice = torch.randint(len(centers), (self.num_envs,), device=self.device)
@@ -235,19 +235,19 @@ class Go2Osc(Go2):
         )
 
 
-    ## ______________________ REWARDS ________________________ ## 
+    ## ______________________ REWARDS ________________________ ##
 
     """
-    Inherited rewards from Go2: 
+    Inherited rewards from Go2:
         - linear command tracking
-        - angular command tracking 
-        - orientation 
-        - min base height 
+        - angular command tracking
+        - orientation
+        - min base height
 
-    Inherited rewards from LeggedRobot: 
+    Inherited rewards from LeggedRobot:
         - squared torques
         - body-contact termination penalty
-    
+
     """
 
     def _reward_swing_grf(self):

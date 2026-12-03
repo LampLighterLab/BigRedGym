@@ -15,8 +15,12 @@ def setup_actor(run_name=None, deploy_cfg=None):
     selected_run = (
         run_name if run_name is not None else getattr(deploy_cfg, "load_run", None)
     )
+    selected_experiment = getattr(deploy_cfg, "experiment_name", None)
     env_cfg, train_cfg = task_registry.get_cfgs(
-        name=deploy_cfg.task_name, original_cfg=True, load_run=selected_run
+        name=deploy_cfg.task_name,
+        original_cfg=True,
+        experiment_name=selected_experiment,
+        load_run=selected_run,
     )
 
     env_cfg.env.num_envs = 1
@@ -33,6 +37,8 @@ def setup_actor(run_name=None, deploy_cfg=None):
 
     train_cfg.runner.device = "cpu"
     train_cfg.runner.resume = True
+    if selected_experiment is not None:
+        train_cfg.runner.experiment_name = selected_experiment
     if selected_run is not None:
         train_cfg.runner.load_run = selected_run
     train_cfg.runner.checkpoint = getattr(deploy_cfg, "checkpoint", -1)

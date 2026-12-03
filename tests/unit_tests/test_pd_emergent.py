@@ -72,8 +72,36 @@ def test_force_conversion_preserves_per_sensor_sign_offsets_and_leg_mapping(
 
     adapter.update_custom_buffers(controller, 0.0)
 
-    expected = torch.tensor([30.0, 40.0, 50.0, 60.0]) / (16.087 * 9.81)
+    # Named hardware channels are converted into FL, FR, RL, RR policy order.
+    expected = torch.tensor([40.0, 30.0, 60.0, 50.0]) / (16.087 * 9.81)
     torch.testing.assert_close(controller.grf, expected)
+
+
+@pytest.mark.parametrize("leg", ("FL", "FR", "RL", "RR"))
+def test_named_foot_load_updates_the_matching_phase_observation(monkeypatch, leg):
+    controller = _controller(monkeypatch, speed=0.0)
+    sensor_order = ("RL", "FR", "RR", "FL")
+    policy_order = ("FL", "FR", "RL", "RR")
+    controller.last_lowstate_msg.foot_force = [0.0] * 4
+    controller.last_lowstate_msg.foot_force[sensor_order.index(leg)] = (
+        16.087 * 9.81 / 4
+    )
+    controller.oscillators.zero_()
+
+    adapter.update_custom_buffers(controller, 0.0)
+
+    index = policy_order.index(leg)
+    expected_grf = torch.zeros(4)
+    expected_grf[index] = 0.25
+    torch.testing.assert_close(controller.grf, expected_grf)
+    other_legs = torch.arange(4) != index
+    torch.testing.assert_close(
+        controller.oscillators[other_legs], torch.full((3,), 2 * math.pi * 0.01)
+    )
+    # At zero phase a quarter-weight load reverses only the loaded leg.
+    assert controller.oscillators[index] > 2 * math.pi - 0.1
+    assert controller.oscillator_obs[4 + index] < 0
+    assert torch.all(controller.oscillator_obs[4:][other_legs] > 0)
 
 
 @pytest.mark.parametrize("speed", [0.0, 0.5, 1.0, -1.0, 1.23, 2.0, 5.0])
@@ -82,7 +110,7 @@ def test_phase_dynamics_match_training_under_identical_held_forces(monkeypatch, 
     # Exercise training equations without constructing a simulator or SDK client.
     reference = Go2Osc.__new__(Go2Osc)
     reference.cfg = SimpleNamespace(osc=Go2OscCfg.osc)
-    reference.commands = controller.last_command.reshape(1, 3)
+    reference.commands = torch.tensor([[min(max(speed, 0.0), 1.0), 0.0, 0.0]])
     state_names = (
         "oscillators",
         "oscillators_vel",
@@ -94,7 +122,7 @@ def test_phase_dynamics_match_training_under_identical_held_forces(monkeypatch, 
     )
     for name in state_names:
         setattr(reference, name, getattr(controller, name).clone().unsqueeze(0))
-    normalized_force = torch.tensor([[30.0, 40.0, 50.0, 60.0]]) / (16.087 * 9.81)
+    normalized_force = torch.tensor([[40.0, 30.0, 60.0, 50.0]]) / (16.087 * 9.81)
     reference._compute_grf = lambda: normalized_force.clone()
 
     with torch.random.fork_rng(devices=[]):
@@ -114,8 +142,20 @@ def test_phase_dynamics_match_training_under_identical_held_forces(monkeypatch, 
         )
 
 
-def test_actor_observation_layout_scaling_and_previous_action(monkeypatch):
+@pytest.mark.parametrize(
+    ("command", "expected_command"),
+    [
+        ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        ([-1.0, 0.5, -1.0], [0.0, 0.0, 0.0]),
+        ([2.0, -0.5, 1.0], [1.0, 0.0, 0.0]),
+        ([0.75, 0.5, 1.0], [0.75, 0.0, 0.0]),
+    ],
+)
+def test_actor_observation_layout_scaling_and_previous_action(
+    monkeypatch, command, expected_command
+):
     controller = _controller(monkeypatch)
+    controller.last_command = torch.tensor(command)
     custom = adapter.CustomDeployConfig
     controller.cfg = SimpleNamespace(
         ctrl_freq=100,
@@ -157,7 +197,7 @@ def test_actor_observation_layout_scaling_and_previous_action(monkeypatch):
         (
             torch.tensor([1.0, 2.0, 3.0]),
             torch.tensor([0.0, 0.0, -1.0]),
-            torch.tensor([1.0 / 3, 0.0, 0.0]),
+            torch.tensor(expected_command) / torch.tensor([3.0, 1.0, 3.0]),
             torch.tensor([0.05 / 0.2, 0.05 / 0.3, 0.05 / 0.3] * 4),
             torch.ones(12),
             torch.tensor([1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, -1.0]),
