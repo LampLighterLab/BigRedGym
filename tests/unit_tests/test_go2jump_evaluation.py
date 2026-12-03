@@ -8,14 +8,371 @@ import pytest
 import torch
 
 from docs.plans.supplements.jump_controller.evaluate_checkpoint import (
+    FAMILIES,
     LaunchDiagnostics,
+    TouchdownDiagnostics,
+    evaluate_case,
     restore_launch_runtime,
+    reward_families,
     select_landing_qualification,
     select_launch_exit_mode,
     select_launch_score_form,
     select_launch_reward_accounting,
+    select_scheduled_training_trigger,
     velocity_sampling_masks,
 )
+
+
+@pytest.mark.parametrize("settling", [False, True])
+def test_reward_families_preserve_legacy_and_include_touchdown_stability(settling):
+    terms = {term for names in FAMILIES.values() for term in names}
+    cfg = {"weights": dict.fromkeys(terms, 1.0), "termination_weight": {}}
+    if settling:
+        cfg["weights"]["jump_touchdown_stability"] = 5.0
+    actual = reward_families(cfg)
+    assert ("touchdown_stability" in actual) == settling
+    assert {term for names in actual.values() for term in names} == set(cfg["weights"])
+    assert all(actual[name] == names for name, names in FAMILIES.items())
+    cfg["weights"]["unknown_reward"] = 1.0
+    with pytest.raises(ValueError, match="Study reward terms differ"):
+        reward_families(cfg)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        None,
+        "launch_score_form",
+        "launch_exit_mode",
+        "landing_qualification",
+        "launch_reward_accounting",
+    ],
+)
+@pytest.mark.parametrize(
+    "study_kind",
+    [
+        "fresh_touchdown_stability",
+        "settling_all_reward_plateau",
+        "scheduled_trigger_readiness_fresh",
+        "scheduled_trigger_readiness_plateau",
+    ],
+)
+def test_fresh_touchdown_metadata_requires_all_runtime_selectors(
+    tmp_path, missing, study_kind
+):
+    metadata = {
+        "study_kind": study_kind,
+        "branch": "concave_launch",
+        "launch_score_form": "concave",
+        "launch_exit_mode": "contact_and_velocity",
+        "landing_qualification": "valid_launch",
+        "launch_reward_accounting": "best_progress",
+    }
+    if missing is not None:
+        del metadata[missing]
+    (tmp_path / "branch_metadata.json").write_text(json.dumps(metadata))
+    if missing is None:
+        assert (
+            select_launch_reward_accounting(tmp_path)["launch_reward_accounting"]
+            == "best_progress"
+        )
+    else:
+        with pytest.raises(ValueError, match=missing):
+            select_launch_reward_accounting(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("branch", "concave_control"),
+        ("launch_score_form", "quadratic"),
+        ("launch_exit_mode", "contact"),
+        ("landing_qualification", "legacy"),
+        ("launch_reward_accounting", "integrated"),
+    ],
+)
+def test_settling_plateau_metadata_rejects_selector_disagreement(tmp_path, key, value):
+    metadata = {
+        "study_kind": "settling_all_reward_plateau",
+        "branch": "concave_launch",
+        "launch_score_form": "concave",
+        "launch_exit_mode": "contact_and_velocity",
+        "landing_qualification": "valid_launch",
+        "launch_reward_accounting": "best_progress",
+    }
+    metadata[key] = value
+    (tmp_path / "branch_metadata.json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError):
+        select_launch_reward_accounting(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "metadata,expected",
+    [
+        (None, "permissive"),
+        ({"study_kind": "fresh_touchdown_stability"}, "permissive"),
+        (
+            {
+                "study_kind": "scheduled_trigger_readiness_fresh",
+                "scheduled_training_trigger": "ready_or_terminate",
+            },
+            "ready_or_terminate",
+        ),
+        (
+            {
+                "study_kind": "scheduled_trigger_readiness_plateau",
+                "scheduled_training_trigger": "ready_or_terminate",
+            },
+            "ready_or_terminate",
+        ),
+    ],
+)
+def test_training_trigger_selector_legacy_and_v36(tmp_path, metadata, expected):
+    if metadata is not None:
+        (tmp_path / "branch_metadata.json").write_text(json.dumps(metadata))
+    assert (
+        select_scheduled_training_trigger(tmp_path)["scheduled_training_trigger"]
+        == expected
+    )
+
+
+@pytest.mark.parametrize("mode", [None, "permissive", "unknown"])
+@pytest.mark.parametrize(
+    "kind",
+    ["scheduled_trigger_readiness_fresh", "scheduled_trigger_readiness_plateau"],
+)
+def test_v36_requires_matching_training_trigger_selector(tmp_path, mode, kind):
+    metadata = {"study_kind": kind}
+    if mode is not None:
+        metadata["scheduled_training_trigger"] = mode
+    (tmp_path / "branch_metadata.json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="scheduled_training_trigger"):
+        select_scheduled_training_trigger(tmp_path)
+
+
+def test_physics_diagnostics_hold_cap_support_loss_and_finished_mask():
+    stable = torch.ones(2, dtype=torch.bool)
+    env = SimpleNamespace(
+        root_states=torch.zeros(2, 13),
+        contact_forces=torch.full((2, 4, 3), 6.0),
+        feet_indices=torch.arange(4),
+        touchdown=torch.ones(2, dtype=torch.bool),
+        _touchdown_stability_best=torch.ones(2),
+        _touchdown_stability_pulse=torch.zeros(2),
+        _jump_measurements=lambda: (None, None, None, None, None, stable),
+    )
+    diagnostics = TouchdownDiagnostics(torch.zeros(2), 0.005)
+    for _ in range(60):
+        diagnostics.observe(env)
+    first = diagnostics.summary(0)
+    assert first["max_stability_hold_s"] == pytest.approx(0.2)
+    assert first["max_physical_post_touchdown_stable_hold_s"] == pytest.approx(0.3)
+    diagnostics.live[0] = False
+    env.root_states[0] = float("nan")
+    env.contact_forces[0] = float("nan")
+    env._touchdown_stability_best[0] = float("nan")
+    stable[1] = False
+    env.contact_forces[1, :, 2] = 5.0
+    env.root_states[1, 9] = 2.0
+    for _ in range(5):
+        diagnostics.observe(env)
+    assert diagnostics.summary(0) == first
+    assert diagnostics.summary(1)["post_touchdown_support_loss_episodes"] == 1
+    env.contact_forces[1, 0, 2] = 5.01
+    diagnostics.observe(env)
+    env.contact_forces[1, 0, 2] = 0.0
+    diagnostics.observe(env)
+    assert diagnostics.summary(1)["post_touchdown_support_loss_episodes"] == 1
+    diagnostics.observe(env)
+    row = diagnostics.summary(1)
+    assert row["post_touchdown_support_loss_episodes"] == 2
+    assert row["max_post_touchdown_upward_world_velocity_m_s"] == 2.0
+    assert "NOT proof" in row["support_loss_interpretation"]
+    env.root_states[1, 9] = float("nan")
+    with pytest.raises(RuntimeError, match="physics root state"):
+        diagnostics.observe(env)
+
+
+@pytest.fixture
+def evaluation_env():
+    from gym.envs.base.domain_randomization import apply_domain_randomization_override
+    from gym.envs.go2.go2jump import Go2Jump
+    from gym.envs.go2.go2jump_config import Go2JumpAlignedCfg, Go2JumpAlignedRunnerCfg
+    from gym.utils.helpers import class_to_dict
+    from gym.utils.task_registry import select_backend, task_registry
+
+    cfg, train = Go2JumpAlignedCfg(), Go2JumpAlignedRunnerCfg()
+    cfg.env.num_envs = 2
+    cfg.seed = 123
+    cfg.jump.settle_time = 10.0  # Deliberately never physically ready at trigger.
+    cfg.push_robots.toggle = False
+    apply_domain_randomization_override(cfg, "off")
+    task_registry.convert_frequencies_to_params(cfg, train)
+    env = Go2Jump(cfg, "cpu", True, select_backend(cfg, "cpu"))
+    runner = _zero_action_runner(env, class_to_dict(train.critic.reward))
+    try:
+        yield env, runner
+    finally:
+        env._backend.close()
+
+
+def _zero_action_runner(env, reward_cfg):
+
+    def rewards(weights, modifier, mask):
+        return {
+            name: getattr(env, f"_reward_{name}")() * weight * modifier * mask
+            for name, weight in weights.items()
+        }
+
+    return SimpleNamespace(
+        critic_cfg={"reward": reward_cfg},
+        actor_cfg={"actions": ["dof_pos_target"]},
+        get_inference_actions=lambda: torch.zeros(env.num_envs, 12),
+        set_actions=lambda names, actions: env.set_state(names[0], actions),
+        get_rewards=rewards,
+    )
+
+
+def test_legacy_evaluation_keeps_readiness_gate_and_visible_requested_goal(monkeypatch):
+    from gym.envs.base.domain_randomization import apply_domain_randomization_override
+    from gym.envs.go2.go2jump import Go2Jump
+    from gym.envs.go2.go2jump_config import Go2JumpCfg, Go2JumpRunnerCfg
+    from gym.utils.helpers import class_to_dict
+    from gym.utils.task_registry import select_backend, task_registry
+
+    cfg, train = Go2JumpCfg(), Go2JumpRunnerCfg()
+    cfg.env.num_envs = 1
+    cfg.seed = 17
+    cfg.jump.settle_time = 10.0
+    cfg.push_robots.toggle = False
+    apply_domain_randomization_override(cfg, "off")
+    task_registry.convert_frequencies_to_params(cfg, train)
+    env = Go2Jump(cfg, "cpu", True, select_backend(cfg, "cpu"))
+    runner = _zero_action_runner(env, class_to_dict(train.critic.reward))
+    requests, goals = [], []
+    original = env.trigger
+
+    def trigger(mask, heights):
+        requests.append(mask.clone())
+        goals.append(env.goal_height.clone())
+        return original(mask, heights)
+
+    monkeypatch.setattr(env, "trigger", trigger)
+    try:
+        case = evaluate_case(env, runner, 0.65, 0.6)
+        assert not any(mask.any() for mask in requests)
+        assert all(float(goal[0, 0]) == pytest.approx(0.65) for goal in goals)
+        assert case["counts"]["readiness_failure"] == 1
+        assert case["counts"]["trigger_failure"] == 0
+        assert case["readiness_failure_denominator"] == 1
+        assert case["rates_all_replicas"]["readiness_failure"] == 1.0
+        assert case["trigger_protocol"]["selection"] == "immediately_when_ready"
+    finally:
+        env._backend.close()
+
+
+def test_aligned_rejected_trigger_is_not_retried(evaluation_env, monkeypatch):
+    env, runner = evaluation_env
+    requests = []
+
+    def reject(mask, heights):
+        if mask.any():
+            requests.append(mask.clone())
+        return torch.zeros_like(mask)
+
+    monkeypatch.setattr(env, "trigger", reject)
+    case = evaluate_case(env, runner, 0.65, 0.6)
+    assert len(requests) == 1
+    assert requests[0].all()
+    assert case["counts"]["trigger_failure"] == 2
+    assert case["counts"]["readiness_failure"] == 0
+
+
+def test_aligned_evaluation_fixed_delay_once_goal_latch_and_warmup_done(
+    evaluation_env, monkeypatch
+):
+    env, runner = evaluation_env
+    original_reset, original_rearm, original_trigger = env.reset, env.rearm, env.trigger
+    rearms, triggers, goals = [], [], []
+
+    def reset():
+        original_reset()
+        env.to_be_reset[1] = True
+        env.terminated[1] = True
+        env.outcome[1] = 2
+
+    def rearm(mask):
+        rearms.append(mask.clone())
+        original_rearm(mask)
+
+    def trigger(mask, heights):
+        if mask.any():
+            assert not env.ready.any()
+            assert env.goal_height[0, 0] == pytest.approx(0.55)
+            assert env.pending_goal_height[0, 0] == pytest.approx(0.65)
+            triggers.append(mask.clone())
+        return original_trigger(mask, heights)
+
+    def actions():
+        goals.append(float(env.goal_height[0, 0]))
+        return torch.zeros(2, 12)
+
+    monkeypatch.setattr(env, "reset", reset)
+    monkeypatch.setattr(env, "rearm", rearm)
+    monkeypatch.setattr(env, "trigger", trigger)
+    runner.get_inference_actions = actions
+    case = evaluate_case(env, runner, 0.65, 0.6, physics_diagnostics=True)
+    assert len(rearms) == len(triggers) == 1
+    assert rearms[0].tolist() == triggers[0].tolist() == [True, False]
+    assert case["replicas"][0]["trigger_time_s"] == pytest.approx(0.3)
+    assert case["replicas"][0]["ready_at_trigger"] is False
+    assert case["replicas"][1]["ready_at_trigger"] is None
+    assert goals[:30] == pytest.approx([0.55] * 30)
+    assert goals[30:] == pytest.approx([0.65] * 30)
+    assert case["replicas"][1]["observed_seconds"] == 0.0
+    assert case["replicas"][1]["physical_failure"]
+    assert (
+        case["replicas"][1]["touchdown_diagnostics"]["post_touchdown_physics_samples"]
+        == 0
+    )
+    assert case["counts"]["trigger_failure"] == 1
+    assert case["counts"]["readiness_failure"] == 0
+    assert case["readiness_failure_denominator"] == 0
+    assert case["counts"]["not_ready_at_trigger_failure"] == 0
+    assert case["rates_all_replicas"]["readiness_failure"] is None
+    assert "_update_jump_state" not in vars(env)
+
+
+def test_physics_observer_does_not_change_trajectory_rewards_or_rng(evaluation_env):
+    env, runner = evaluation_env
+    torch.manual_seed(17)
+    plain = evaluate_case(env, runner, 0.65, 0.6)
+    state = env.root_states.clone()
+    rng = torch.random.get_rng_state().clone()
+    torch.manual_seed(17)
+    observed = evaluate_case(env, runner, 0.65, 0.6, physics_diagnostics=True)
+    # A repeated native MuJoCo reset can differ at roundoff in tiny quaternion
+    # components; observer reads must not produce physically distinct states.
+    torch.testing.assert_close(env.root_states, state, rtol=1e-6, atol=1e-12)
+    assert torch.equal(torch.random.get_rng_state(), rng)
+    for row in observed["replicas"]:
+        del row["touchdown_diagnostics"]
+    assert observed == plain
+    assert "_update_jump_state" not in vars(env)
+
+
+def test_physics_observer_restored_on_policy_failure(evaluation_env):
+    env, runner = evaluation_env
+    original = env._update_jump_state
+
+    def fail():
+        raise RuntimeError("synthetic policy failure")
+
+    runner.get_inference_actions = fail
+    with pytest.raises(RuntimeError, match="synthetic policy failure"):
+        evaluate_case(env, runner, 0.65, 0.6, physics_diagnostics=True)
+    assert env._update_jump_state == original
+    assert "_update_jump_state" not in vars(env)
 
 
 @pytest.mark.parametrize(

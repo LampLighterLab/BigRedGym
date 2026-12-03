@@ -16,6 +16,85 @@ limitations and evidence boundaries are recorded in
 
 ### Triggered Go2 jumps
 
+`test_go2jump_scheduled_readiness.py` protects V36's opt-in training-only
+scheduled-trigger rule: current readiness before rearm, distinct true-terminal
+failure/no timeout bootstrap, mixed-world accounting and unchanged manual
+software arming. `test_go2jump_readiness_fresh.py` protects the fresh1000/no-parent
+budget, same randomized trigger interval, geometry and artifact provenance.
+`test_go2jump_readiness_plateau.py` protects V36's additional3000/total4000
+cap, recursive V36-only lineage, raw-log all-term plateau rule including the
+fresh1000 root, four-state restoration and adaptive-LR alignment. A permit is
+not inferred from cached decisions or aggregate total reward alone.
+Evaluator selector tests preserve historical permissive artifacts and report
+readiness at fixed manual commands without gating them. These contracts do not
+establish learned readiness, single-hop behavior, robust landing or hardware safety.
+
+`test_go2jump_standing_height.py` protects the aligned shared stability height
+band: nominal loaded body-origin reference, strict boundaries, low/high-pose
+rejection, unchanged support/motion conditions, readiness/settling/landing
+integration and explicit legacy semantics. Predicate/nominal-stance checks
+are not evidence of learned posture, landing robustness or hardware safety.
+
+`test_go2jump_height_settling_plateau.py` protects V35's separately authorized
+height-gated parent, exact restored state/configuration and recursive lineage,
+recomputed all-component/total stopping rule and total-10000 ceiling. Synthetic
+wiring tests do not establish maintained standing, launch accuracy or landing
+safety; fixed endpoint probes and checkpoint videos provide separate evidence.
+
+`test_go2jump_settling_plateau.py` protects the V32 aligned continuation's pinned
+fresh parent, exact restoration and configuration/snapshot preservation,
+recomputed complete all-reward gates and checkpoint-4000 hard cap. Evaluator
+metadata tests restore the aligned clock/accounting/qualification contract for
+these resumed artifacts without imposing training world counts on inference.
+These are wiring and artifact contracts, not proof of settling or physical
+convergence when reward rates become flat.
+
+`test_go2jump_fresh_settling.py` protects the V31 aligned fresh-state boundary:
+fixed 1,000-update/no-parent startup, empty optimizers/fresh sigma, explicit
+controller and reward profile, current-source snapshot round-trip and truthful
+prepare-only geometry. The evaluator regressions additionally distinguish
+legacy readiness-gated commands from aligned software rearm/fixed-delay
+commands, and verify read-only physics-rate hold/support-loss diagnostics.
+These are wiring/measurement oracles, not evidence of learned safe recovery.
+
+`test_go2jump_touchdown_stability.py` protects post-flight touchdown shaping:
+readiness-equivalent stability, accepted-event and nonterminal gating without
+ballistic qualification, uninterrupted holds versus historical-best credit,
+no rebound farming, masked world/event resets and same-control earned-pulse
+preservation, pure readers, and physical/control-dt compensation. The aligned
+profile adds weight 5 while legacy reward selections remain unchanged. These
+are reward/lifecycle oracles, not evidence of successful learned landing.
+
+Stage 2 `test_go2jump_training_alignment.py` protects the explicit deploy_v1
+100 Hz/95 ms EMA profile, the explicit 80/2 simulation versus 30/2 deployment
+gain exception, once-per-control filtering, independent raw/applied
+buffers, fixed oscillator and masked reset/constructor warmup semantics. Its
+software-trigger/rearm tests separate actor time from reward-event clocks and
+physical readiness; one automatic command per episode is not a one-hop motion
+constraint. `test_go2jump_deployment_parity.py` compares all 47 actual CPU-task
+inputs and previous applied actions against unchanged SDK-free deployment
+builders over two operator cycles. `test_go2jump_aligned_warp.py` verifies the
+short native-GPU EMA/clock/partial-reset path; CPU assertions or optional skips
+are not substitutes for that execution.
+
+`test_go2jump_scripted_capability.py` checks only the bounded schedule, safe
+joint targets, scaling and frozen selection. Real CPU/Warp results are recorded
+in the deployment-contract plan and its capability report, not inferred from
+those synthetic tests. Historical study snapshot fixtures explicitly select
+legacy_v1 configs; the registered go2jump default is now deploy_v1. Missing
+version fields fail rather than silently reinterpreting archived checkpoints.
+
+`test_go2jump_deployment.py` exercises the custom-only deployment observation,
+configuration, joystick/button and operator-timer contract with synthetic
+messages and no SDK/network connection. It protects exact observation order/scaling, pending
+versus latched goals, explicit reset/rearm and known global-binding exclusions.
+Joystick tests cover dead-zone/rate limits, no catch-up after callback gaps,
+neutral entry, finite normalized raw input and independence from velocity-command
+scaling; no velocity observation is added to the actor.
+Offline guard/mapping tests do not establish live sensor validity, real-time
+safety, firmware shortcut compatibility or suitability of old policy artifacts.
+The deployment contract and its plan record those boundaries separately.
+
 `test_go2jump_all_reward_plateau.py` covers V27 signed per-term/total-reward
 flatness, complete finite keysets, near-zero denominator floor, recomputed child
 gates and bounded new lineage from checkpoint2000. All-flat logs do not mean

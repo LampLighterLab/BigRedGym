@@ -1,8 +1,8 @@
 Goal: A jump controller conditioned on time since an event trigger and goal height.
-Status: Discussion — V29 playback verified; commit approved — 2026-12-02
-Open questions: Robust landing/height tracking; no archive.
+Status: Edit — V36 stopped at4000 cap, not plateau — 2026-12-03
+Open questions: Maintained landing posture; no commit/archive.
 
-Latest actual Exec: [V28 onward](supplements/jump_controller/EXEC_CONTINUED_4.md).
+Latest actual Exec: [V36](supplements/jump_controller/EXEC_CONTINUED_6.md).
 
 This is the authoritative execution copy. Earlier planning blockers below are superseded by the approved parameter sheet in this execution log.
 
@@ -702,13 +702,17 @@ is authorized by this documentation update.
 
 [Approved math and experiment](supplements/jump_controller/EXTRA_LAUNCH_PROGRESS.md).
 
+## Extra 4 — touchdown stability
+
+[Proposed term](supplements/jump_controller/EXTRA_TOUCHDOWN_STABILITY.md).
+
 ## 3. Refined steps
 
 Instructions, not execution; paths are product-relative. Phase approval does not resolve missing settings.
 
 ### Setup
 
-1. Resolve the remaining task-definition gate before implementing dependent behavior: height reference, in-place target, landing support requirement, initial settling and pre-trigger signal, recovery interval, active-event retrigger policy, event deadlines, target range, and reward/physics parameters. Proposed defaults in Phase 2 remain proposals until explicitly confirmed. Use an explicit parameter sheet; do not silently inherit trot values for these choices.
+1. Before dependent edits, confirm height reference, in-place target, landing support, initial settling/pre-trigger signal, recovery, retrigger policy, deadlines, target range, and reward/physics parameters in an explicit parameter sheet. Unconfirmed Phase 2 defaults remain proposals; do not silently inherit trot settings.
 2. Preserve unrelated work and use the existing uv lock/environment. CPU validation precedes GPU training; GPU work requires the locked `gpu` extra. No new dependency is expected. Keep actor/control frequency aligned initially and confirm reward scales against the actual control dt.
 3. Audit the installed MuJoCo 3.11.0 native viewer shortcut handling and the existing keyboard interface before assigning keys. The installed Python wrapper confirms callback support, but neither exclusive key consumption nor conflict-free bindings has been established. Verify candidate bindings with viewer panels shown and hidden; do not promise repeat/release semantics the callback does not expose.
 

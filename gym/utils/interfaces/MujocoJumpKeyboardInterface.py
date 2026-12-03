@@ -18,7 +18,7 @@ import torch
 
 KEYCODE_TO_ACTION = {297: "lower", 298: "raise", 299: "trigger"}
 HELP = "F8/F9: pending height -/+ 0.02 m (0.45--0.65) | F10: jump | close: quit"
-OUTCOMES = ("pending", "success", "fail", "deadline")
+OUTCOMES = ("pending", "success", "fail", "deadline", "not_ready_at_trigger")
 
 
 class MujocoJumpKeyboardInterface:

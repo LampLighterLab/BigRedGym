@@ -1,3 +1,4 @@
+import ast
 import copy
 import importlib.util
 import json
@@ -15,6 +16,8 @@ from gym.utils.original_cfg import (
     original_cfg_source_dir,
 )
 from learning.modules.actor import Actor
+
+from .go2jump_snapshot_fixtures import freeze_legacy_jump_manifest
 
 
 @pytest.fixture(scope="module")
@@ -37,6 +40,7 @@ def saved_parent(tmp_path):
         parent / "files/gym/envs",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
+    freeze_legacy_jump_manifest(parent / "files/gym/envs", tmp_path)
     return parent
 
 
@@ -187,14 +191,27 @@ def test_launch_branch_rejects_invalid_parent_weight(
 ):
     source = original_cfg_source_dir(saved_parent) / "go2/go2jump_config.py"
     if parent_weight is None:
-        source.write_text(
-            "\n".join(
-                line
-                for line in source.read_text().splitlines()
-                if "jump_launch_velocity =" not in line
+        # Corrupt only the historical parent's weight, not the modern subclass.
+        text = source.read_text()
+        body = ast.parse(text).body
+        for name in ("Go2JumpRunnerCfg", "critic", "reward", "weights"):
+            body = next(
+                node
+                for node in body
+                if isinstance(node, ast.ClassDef) and node.name == name
+            ).body
+        assignment = next(
+            node
+            for node in body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "jump_launch_velocity"
+                for target in node.targets
             )
-            + "\n"
         )
+        lines = text.splitlines(keepends=True)
+        del lines[assignment.lineno - 1 : assignment.end_lineno]
+        source.write_text("".join(lines))
     else:
         launcher._rewrite_weights(source, {"jump_launch_velocity": parent_weight})
     with pytest.raises(ValueError, match="Parent launch weight must be"):

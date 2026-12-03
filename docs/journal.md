@@ -1373,3 +1373,86 @@ but misses launch qualification. No training; audit and tests in Exec V29 of the
 Merged local main deployment updates without conflicts; jump/deployment
 regressions passed, incoming deployment code unchanged. Verification and known
 export limitation: [main integration plan](plans/jump_main_integration_plan.md).
+
+## [2026-12-02] Edit — jump custom deployment contract
+
+Guarded jump custom configuration and joystick/Start/Select mapping passed
+offline verification; existing deployment/training sources unchanged. No hardware
+or training use authorized. Details in the
+[deployment contract plan](plans/go2jump_deployment_contract_plan.md).
+
+## [2026-12-02] Edit planning — jump training/deployment alignment
+
+Drafted Stage 2 action/EMA, operator interface and timing parity design; training
+code and simulation remain unchanged pending implementation approval. Details in
+the [deployment contract plan](plans/go2jump_deployment_contract_plan.md).
+
+## [2026-12-02] Edit — deployment-aligned jump controller
+
+Verified aligned action/observation and operator lifecycle; the bounded CPU/Warp
+capability check stopped on rear-calf contact before extension. No PPO training
+or hardware use. Details in the
+[deployment contract plan](plans/go2jump_deployment_contract_plan.md).
+
+## [2026-12-02] Edit — simulation gain exception
+
+Restored simulation gains to 80/2 and documented the temporary difference from
+physical deployment 30/2; regressions passed, with no new capability or training
+run. Details in the [deployment contract plan](plans/go2jump_deployment_contract_plan.md).
+
+## [2026-12-02] Edit — bounded stronger scripted jump
+
+The fixed CPU/Warp timing grid peaked at 0.454 m with EMA, below the 0.65 m
+demonstration target; failures retained, no PPO or hardware use. Results in the
+[deployment contract plan](plans/go2jump_deployment_contract_plan.md), Exec V11–V12.
+
+## [2026-12-02] Edit — larger scripted joint excursion
+
+The fixed larger-crouch/extension test increased airborne peak to 0.519 m on
+CPU/Warp, below 0.65 m; failures and actual joint-band excursions retained.
+No PPO or hardware; results in the [deployment contract plan](plans/go2jump_deployment_contract_plan.md),
+Exec V13.
+
+## [2026-12-02] Edit — touchdown stability progress
+
+Weight-5 settling-progress passed implementation/backend verification, retaining
+the full height-command range; no training started. Results in
+[jump controller plan](plans/jump_controller_plan.md), actual Exec V30.
+
+## [2026-12-02] Edit — fresh aligned jump settling study
+
+Fresh 1,000-update full-height training produced pushes before the command and
+after touchdown, but no final stable hold or qualified recovery. Budget exhausted.
+Details in [jump controller plan](plans/jump_controller_plan.md), actual Exec V31.
+
+## [2026-12-02] Edit — bounded aligned all-reward continuation
+
+Reached checkpoint3000; not every reward term is flat. Paused for the user's
+requested MP4 review before further training. Nominal recovery remains at
+0.45–0.50m but regresses at0.55m; endpoint checks and clip recorded.
+Details in [jump controller plan](plans/jump_controller_plan.md), actual Exec V32.
+
+## [2026-12-03] Edit — standing-height stability predicate
+
+The measured 0.319 m standing-height band passed shared readiness/landing
+regressions and CPU/Warp checks; no retraining. Details in
+[jump controller plan](plans/jump_controller_plan.md), actual Exec V33.
+
+## [2026-12-03] Edit — fresh height-gated jump training
+
+Fresh1000 learned temporary height-inclusive settling, but first-done posture
+remained low; results and motion/video evidence in
+[jump controller plan](plans/jump_controller_plan.md), actual Exec V34.
+
+## [2026-12-03] Edit — height-gated all-term continuation
+
+Stopped at10000total cap, not all-term plateau; checkpoint MP4s recorded.
+Results in
+[jump controller plan](plans/jump_controller_plan.md), actual Exec V35.
+
+## [2026-12-03] Edit — training-only not-ready trigger failure
+
+Stopped at4000total cap, not all-term plateau; checkpoint MP4s recorded,
+training-only readiness failure verified; deployment unchanged during V36.
+Current status recorded for the requested deployment/training commit split in
+[jump controller plan](plans/jump_controller_plan.md), actual Exec V36.

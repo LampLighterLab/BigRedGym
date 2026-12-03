@@ -80,6 +80,28 @@ rolling reward averages to distinguish generated readiness events, credited
 payments and actual trigger exposure. A strict instantaneous predicate can
 still make a progress reward sparse.
 
+For post-touchdown settling progress, keep a separate uninterrupted stable-hold
+timer and per-event historical best; reuse the readiness stability predicate,
+not its pre-trigger eligibility mask. Require an accepted event, confirmed
+flight and touchdown, but not ballistic launch qualification for this shaping.
+Rebounds break the current hold without erasing best progress; operator rearm
+resets the event history but must preserve already-earned control-step pulses.
+Keep successful landing/recovery qualification and safety termination separate.
+Discrete best-hold increments use the same single control-dt compensation as
+other progress payments. A bounded, correct implementation is not evidence of
+learned settling, and zero progress can still reflect the hard predicate's
+sparsity. Report launch, settling and failure outcomes by commanded height.
+
+If quiet crouching satisfies stability but normal standing is required, put an
+explicit measured standing-height band in the shared predicate rather than
+silently treating stillness as posture recovery. Measure the nominal loaded
+standing equilibrium, not only configured reset height; body origin and COM
+are different references. Keep pre-trigger readiness, post-touchdown progress
+and qualified landing consistent, without applying the standing preference to
+launch/flight or leaking privileged height into actor observations. New height
+config requirements and old-artifact compatibility must be explicit. A hard
+band can increase sparsity and does not by itself constrain every joint pose.
+
 For launch-score ablations, keep the product's quadratic default unless the
 experiment explicitly selects another form. Compare policies using physical
 velocity/events and the same physics-integrated diagnostic score: changing
@@ -129,6 +151,30 @@ their round-trip before training. Do not silently promote treatment defaults.
 - Keep termination handling separate from ordinary weighted rewards.
 - When changing reward math, add a small test for its zero point, sign, scale,
   shape, and boundary behavior before training.
+
+## Deployment-aligned action and command timing
+
+- Keep actor raw commands separate from persistent applied residual targets.
+  Apply anisotropic action scaling once, then the deployed EMA exactly once per
+  policy tick before PD and action-change accounting. Observation history must
+  expose the previous applied residual, not a newly rebound raw target.
+- A world reset may clear filter/history/phase; an operator event rearm must
+  preserve them if deployment does. Test nonzero history and multiple event
+  cycles without resetting the physical world. Constructor/public-reset warmup
+  steps and partial resets need separate first-observable-phase tests.
+- Separate software trigger permission and the actor clock from reward-only
+  readiness/contact/landing detectors. If deployment time runs until explicit
+  operator reset, do not freeze it at a simulation deadline or reset at touchdown.
+  Schedule commands at a policy-observation boundary, not halfway through a
+  physics-decimated step; one command per training episode does not enforce one
+  physical hop.
+- Version controller contracts explicitly and fail on unversioned artifacts.
+  Use explicit legacy snapshots in historical regression fixtures rather than
+  silently copying new task defaults into a fake old run. Numerical 47-input
+  parity does not certify actuator limits, hardware timing or safe recovery.
+- A nominal scripted capability failure is not permission to tune gains,
+  preload filter state, inject velocity or ignore forbidden contacts. Retain all
+  failed trials and obtain direction before changing the controller or training.
 
 ## Rollout and optimizer geometry
 

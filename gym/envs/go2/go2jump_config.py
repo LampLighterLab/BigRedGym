@@ -29,6 +29,7 @@ class Go2JumpCfg(Go2TrotCfg):
         toggle = False
 
     class jump:
+        controller_contract = "legacy_v1"
         goal_height_range = [0.45, 0.65]
         auto_wait_range = [0.0, 1.0]
         settle_time = 0.3
@@ -98,3 +99,45 @@ class Go2JumpRunnerCfg(Go2TrotRunnerCfg):
 
     class runner(Go2TrotRunnerCfg.runner):
         experiment_name = "go2jump"
+
+
+class Go2JumpAlignedCfg(Go2JumpCfg):
+    """Deployment interface with an explicit simulation-only 80/2 gain exception."""
+
+    class env(Go2JumpCfg.env):
+        num_envs = 2048
+
+    class control(Go2JumpCfg.control):
+        ctrl_frequency = 100
+        desired_sim_frequency = 200
+        # Simulation gains intentionally differ from deployment's 30/2 default.
+        stiffness = {"hip": 80.0, "thigh": 80.0, "calf": 80.0}
+        damping = {"hip": 2.0, "thigh": 2.0, "calf": 2.0}
+        action_ema_tau = 0.095
+        gait_freq = [2.0, 2.0]
+
+    class jump(Go2JumpCfg.jump):
+        controller_contract = "deploy_v1"
+        auto_trigger_delay = 0.3
+        # Measured zero-residual standing body-origin height, not COM or reset z.
+        standing_height = 0.319
+        stable_height_tolerance = 0.04
+
+
+class Go2JumpAlignedRunnerCfg(Go2JumpRunnerCfg):
+    class actor(Go2JumpRunnerCfg.actor):
+        frequency = 100
+
+    class algorithm(Go2JumpRunnerCfg.algorithm):
+        # The frequency converter overwrites inherited gamma/lam before use.
+        discount_horizon = 2.0
+        GAE_bootstrap_horizon = 0.4
+        rollout_size = 65536
+        batch_size = 32768
+        max_gradient_steps = 24
+
+    class critic(Go2JumpRunnerCfg.critic):
+        class reward(Go2JumpRunnerCfg.critic.reward):
+            class weights(Go2JumpRunnerCfg.critic.reward.weights):
+                jump_launch_velocity = 10.0
+                jump_touchdown_stability = 5.0

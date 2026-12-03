@@ -12,6 +12,7 @@ from docs.plans.supplements.jump_controller import train_fresh_progress as launc
 from gym.utils.helpers import class_to_dict
 
 from . import test_go2jump_followup as fixtures
+from .go2jump_snapshot_fixtures import freeze_legacy_jump_manifest
 
 
 def command():
@@ -24,6 +25,7 @@ def setup_source_snapshot(out):
         out / "files/gym/envs",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
+    freeze_legacy_jump_manifest(out / "files/gym/envs", out)
 
 
 def prepared_runner(options, out):

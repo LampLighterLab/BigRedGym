@@ -17,6 +17,8 @@ from gym.utils.logging_and_saving.local_code_save_helper import (
     save_original_cfg_to_logs,
 )
 
+from .go2jump_snapshot_fixtures import freeze_legacy_jump_manifest
+
 
 def options(branch="fresh_x10", **overrides):
     return SimpleNamespace(
@@ -36,6 +38,7 @@ def options(branch="fresh_x10", **overrides):
 def saved_parent(tmp_path):
     parent = tmp_path / "parent"
     save_original_cfg_to_logs(str(parent), str(launcher.ROOT / "gym/envs"))
+    freeze_legacy_jump_manifest(launcher.original_cfg_source_dir(parent), tmp_path)
     return parent
 
 
@@ -43,6 +46,7 @@ def saved_parent(tmp_path):
 def saved_x10_parent(tmp_path):
     parent = tmp_path / "parent_x10"
     save_original_cfg_to_logs(str(parent), str(launcher.ROOT / "gym/envs"))
+    freeze_legacy_jump_manifest(launcher.original_cfg_source_dir(parent), tmp_path)
     target = launcher.original_cfg_source_dir(parent) / "go2/go2jump_config.py"
     launcher._rewrite_weights(target, {"jump_launch_velocity": 10.0})
     return parent
@@ -217,10 +221,11 @@ def test_snapshot_roundtrip_preserves_sources(tmp_path, branch_parent, branch):
     before_parent = launcher._source_hashes(saved_parent)
     before_defaults = launcher._source_hashes(launcher.ROOT / "gym/envs")
     target = tmp_path / branch
-    # Emulate setup's current source copy (without constructing an environment).
+    # Emulate the historical setup's legacy source copy, not today's registry.
     save_original_cfg_to_logs(str(target), str(launcher.ROOT / "gym/envs"))
     # setup writes files/gym/envs, not files/original_cfg; move this fixture there.
     (target / "files/original_cfg/gym").rename(target / "files/gym")
+    freeze_legacy_jump_manifest(target / "files/gym/envs", tmp_path)
     launcher.save_study_snapshot(target, branch, saved_parent)
     saved_env, saved_cfg = launcher.load_original_cfgs_from_run("go2jump", target)
     expected_env, expected_cfg = launcher.study_configs(branch, saved_parent)

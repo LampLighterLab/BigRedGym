@@ -16,6 +16,7 @@ from gym.utils.logging_and_saving.local_code_save_helper import (
 )
 
 from . import test_go2jump_followup as fixtures
+from .go2jump_snapshot_fixtures import freeze_legacy_jump_manifest
 
 
 def rows(previous=1.0, last=1.1):
@@ -93,6 +94,9 @@ def parent(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "ROOT", tmp_path)
     path = tmp_path / "logs/go2jump" / launcher.PARENT_RUN
     save_original_cfg_to_logs(str(path), str(launcher.followup.ROOT / "gym/envs"))
+    freeze_legacy_jump_manifest(
+        launcher.followup.original_cfg_source_dir(path), tmp_path
+    )
     target = launcher.followup.original_cfg_source_dir(path) / "go2/go2jump_config.py"
     launcher.followup._rewrite_weights(target, {"jump_launch_velocity": 10.0})
     (path / "model_2000.pt").write_bytes(b"checkpoint fixture")

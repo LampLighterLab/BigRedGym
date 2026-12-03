@@ -39,7 +39,8 @@ def test_actor_has_no_base_or_com_linear_velocity_observations():
 
 @pytest.fixture
 def jump_env():
-    cfg, runner_cfg = deepcopy(task_registry.get_cfgs("go2jump"))
+    # These regressions protect the explicitly versioned historical controller.
+    cfg, runner_cfg = deepcopy((Go2JumpCfg(), Go2JumpRunnerCfg()))
     cfg.env.num_envs = 2
     cfg.seed = 17
     runner_cfg.seed = 17
@@ -97,7 +98,8 @@ def test_registry_configs_and_retained_observation_contract():
     assert isinstance(runner_cfg, Go2JumpRunnerCfg)
     assert task_registry.get_task_class("go2jump") is Go2Jump
     assert issubclass(Go2Jump, Go2Trot)
-    assert cfg.control.ctrl_frequency == 50
+    assert cfg.control.ctrl_frequency == 100
+    assert cfg.jump.controller_contract == "deploy_v1"
     assert cfg.control.desired_sim_frequency == 200
     assert cfg.env.randomize_initial_episode_counters is False
     assert runner_cfg.actor.actions == ["dof_pos_target"]

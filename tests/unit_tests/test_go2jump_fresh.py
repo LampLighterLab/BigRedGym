@@ -15,6 +15,8 @@ from gym.utils.logging_and_saving.local_code_save_helper import (
     save_original_cfg_to_logs,
 )
 
+from .go2jump_snapshot_fixtures import freeze_legacy_jump_manifest
+
 
 def options(**overrides):
     return SimpleNamespace(
@@ -81,7 +83,7 @@ def audit_fixture(tmp_path, opts):
     return runner, cfg, expected_env, expected_train
 
 
-def test_current_config_defaults_and_no_resume():
+def test_historical_legacy_config_defaults_and_no_resume():
     env_cfg, cfg = launcher.build_fresh_configs(options())
     assert env_cfg.seed == cfg.seed == 17
     assert env_cfg.env.num_envs == 4096
@@ -221,9 +223,10 @@ def test_existing_label_rejected(tmp_path, monkeypatch):
         launcher.parse_options(["--run_name", "unit-fresh-v19"])
 
 
-def test_current_snapshot_roundtrip_unchanged_defaults(tmp_path):
+def test_historical_legacy_snapshot_roundtrip_unchanged_defaults(tmp_path):
     # Source-copy fixture only: no train.setup, environment build, or learning.
     save_original_cfg_to_logs(str(tmp_path), str(launcher.ROOT / "gym/envs"))
+    freeze_legacy_jump_manifest(launcher.original_cfg_source_dir(tmp_path), tmp_path)
     launcher.audit_current_snapshot(tmp_path)
     saved_env, saved_train = launcher.load_original_cfgs_from_run("go2jump", tmp_path)
     assert class_to_dict(saved_env) == class_to_dict(launcher.Go2JumpCfg())

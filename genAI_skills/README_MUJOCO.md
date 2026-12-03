@@ -583,11 +583,49 @@ uv run --frozen scripts/train.py [OPTIONS]
 
 ## Jump training and interactive playback
 
+**Current registration: deployment-aligned `deploy_v1`, not the historical
+campaign below.** `go2jump` now selects `Go2JumpAlignedCfg` / runner: 100 Hz,
+200 Hz physics, simulation gains **80/2** (explicit exception to deployment
+30/2), 95 ms action EMA, previous-applied-residual input,
+fixed 2 Hz oscillator and explicit operator rearm. A software command is
+scheduled after 0.3 s plus a uniform 0–1 s wait, independently of physical
+readiness; detectors remain reward/evaluation state. The registered geometry
+is 2048 worlds × 32 steps, 65536 transitions; physical horizons 2.0/0.4 s derive
+gamma 0.995/lambda 0.975. The aligned reward defaults are concave best-progress,
+contact-and-velocity exit and valid-launch landing/recovery, launch weight 10.
+
+**V31's fresh 1,000-update aligned PPO experiment is evaluated: takeoff is
+present, but settling and qualified recovery remain unlearned.** Its budget is
+exhausted; no automatic continuation is authorized. Offline interface parity
+passes. The historical
+**30/2** nominal script failed even standing; restored **80/2** maintains stance
+and enables physical hops, but bounded scripts have not demonstrated the
+0.65 m target with this EMA. User separately approved full-range policy learning
+with the new settling objective despite that remaining capability uncertainty.
+See [actual Exec V31](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_4.md),
+the [current alignment plan](../docs/plans/go2jump_deployment_contract_plan.md)
+and [capability report](../docs/plans/supplements/go2jump_deployment_contract/REPORT.md).
+Existing deployment code is unchanged and hardware remains blocked.
+The [gain caution](../docs/notes/go2jump/deployment-contract.md) explicitly allows
+different simulation/physical proportional gains for now: equal gain numbers do
+not guarantee equal joint response time constants, and this exception is not
+hardware validation or a full dynamics-parity claim.
+
+`Go2JumpCfg` / `Go2JumpRunnerCfg` remain explicit `legacy_v1` regression profiles.
+Saved configs missing the controller-contract field are rejected; old policies
+are not certified compatible. The existing generic GUI's readiness-gated
+trigger/world-reset workflow is historical, not a new manual-rearm client.
+Repeated no-world-reset operator cycles are currently verified through the
+task API and unchanged custom implementation, not claimed as GUI validation.
+
+### Historical 50 Hz campaign recipes and evidence
+
 `go2jump` targets peak **base-origin height above flat ground**, not rise from
 stance or whole-body center-of-mass height. Initial targets span 0.45–0.65 m.
 The actor has 47 inputs and the critic 51; the 12 residual joint-position actions
 and independent trot-clock features are retained. Trot checkpoints cannot be
-loaded directly. Use a fresh jump run and a unique name:
+loaded directly. The following command records the original campaign recipe,
+not permission to launch a new aligned run:
 
 ```bash
 uv run --frozen scripts/train.py --task go2jump --device cuda:0 --headless \
@@ -1364,3 +1402,140 @@ unqualified. This intervention is **not implemented in product playback or
 promoted as a default**; it is single-trial evidence, not a training/robustness
 claim. The preceding audit found no positive postqualification payments for
 later pushes, while prequalification retries remain reward-eligible.
+
+### Post-touchdown stability progress
+
+The aligned `go2jump` runner adds `jump_touchdown_stability` at weight 5,
+retaining the full 0.45–0.65 m command range and all existing reward weights.
+After an accepted event's confirmed flight and first touchdown, increments in
+the best uninterrupted stable hold (capped at 0.20 s) earn at most 5 per event.
+Stability uses the exact pre-trigger support/tilt/linear/angular-speed predicate.
+The extra shaping does not require height-based launch qualification; the
+existing landing-completion/recovery qualification remains unchanged. Rebounds
+interrupt the current hold but cannot reset its historical best. Explicit rearm
+starts a new event history without resetting the deployed timer automatically
+at touchdown. Legacy runner profiles do not select the new term.
+
+Reward increments are discrete payments, with one runner control-dt
+compensation; the evaluator reports this optional family separately and still
+accepts legacy reward sets. Hard instantaneous stability thresholds can leave
+the signal sparse. Unit/backend checks verify accounting, not learned landing.
+V31 completed one fresh 1,000-update aligned run. New settling credit became
+rare rather than improving; fixed final CPU/Warp tests at five heights recorded
+no stable-hold progress or qualified recovery. Valid-launch latches occurred at
+0.45–0.55 m, not 0.60–0.65 m, while first scored apices stayed near 0.50 m.
+All 160 nominal replicas reached deadlines without physical failure; that is
+not successful settling. One seed and correlated nominal replicas are not
+robustness evidence or a matched ablation of the new term. No automatic
+extension or hardware authorization.
+
+Read-only 200 Hz CPU joint traces at 0.45/0.55 m show the initial upward push
+already underway before the fixed 0.30 s command, and distinct supported target
+and actual calf extension after touchdown. Eventual 0.55 m launch qualification
+occurs during later motion, not the first push. Tilt stays outside the stability
+threshold in those traces, so settling credit is exactly zero despite a correctly
+implemented bounded-progress reader. This is not a command-conditioned safe
+jump or proof that further training alone resolves the missing behavior.
+Design and execution:
+[Extra 4](../docs/plans/supplements/jump_controller/EXTRA_TOUCHDOWN_STABILITY.md)
+and [Exec V30–V31](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_4.md).
+
+### Aligned all-reward continuation
+
+V32 separately authorizes up to three 1,000-update continuations from the fresh
+V31 checkpoint1000, with unchanged aligned settings and no hardware use. The
+study-local `train_settling_plateau.py` pins that parent, audits four restored
+state trees, preserves sigma and aligns the adaptive LR scalar, carries immutable
+configs/runtime selectors, and recomputes child eligibility from actual vitals.
+One invocation adds 1,000 updates. After each block every configured ordinary,
+termination and total reward must have at most 5% symmetric mean change between
+the final200 and preceding200 updates to stop, using a 1e−5 denominator floor.
+Improvement and deterioration both count as change. Zero landing is flat but
+unlearned; invalid windows fail, not permission to continue. Checkpoint4000 is
+the hard cap even if terms still change. Fixed endpoint CPU/Warp tests retain
+all failure denominators and independently measure physical settling.
+Actual setup and results: [Exec V32](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_4.md).
+
+At checkpoint3000, the fixed nominal CPU/Warp probes recover at0.45–0.50m,
+but0.55m regresses from recovery at2000 to an unqualified launch and later
+physical failure;0.60–0.65m also fail. Not every reward term is flat. The user
+requested an MP4 review gate, so training is paused at3000 regardless of metric
+eligibility; no next block starts without subsequent permission. These are
+one-seed nominal simulation results, not hardware or robustness validation.
+
+### Standing-height stability gate
+
+The current aligned profile additionally requires body-origin standing height
+within a strict0.04m of0.319m for the shared readiness, post-touchdown stability
+progress and qualified landing hold. The0.319m reference is measured loaded
+zero-residual standing on CPU/Warp, not the0.3337m reset height or COM height.
+Explicit legacy profiles retain their historical height-independent predicate.
+No separate standing-height reward, launch/flight height gate, actor input,
+automatic timer reset or weight change is introduced.
+
+Aligned configs now require `jump.standing_height` and
+`jump.stable_height_tolerance`; historical aligned snapshots missing either
+fail before backend setup with an `AttributeError` naming the field. Do not
+silently reinterpret older checkpoints as trained with this new objective.
+Their historical source/config snapshots and previous results remain intact.
+This implementation/test authorization does **not** authorize fresh PPO or
+hardware operation. A hard height gate can increase reward sparsity; matching
+height does not constrain all joint postures, and existing post-latch recovery
+semantics are unchanged. See [Extra4](../docs/plans/supplements/jump_controller/EXTRA_TOUCHDOWN_STABILITY.md)
+and [actual Exec V33](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_4.md).
+
+V34 separately authorizes **one fresh1000-update run** with this verified
+height gate, full0.45–0.65m goals and otherwise unchanged aligned settings.
+Use the existing `train_fresh_settling.py` fresh-state/snapshot audits; do not
+resume old checkpoints or infer unlimited continuation from reward trends.
+Registered configs and saved runtime metadata record both height fields.
+Fixedcheckpoint1000 CPU/Warp height-stratified probes and motion checks are
+specified in [actual Exec V34](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_5.md).
+Completed V34 probes recover nominally at0.45/0.50m but not higher goals.
+All briefly meet the height band, then finish below it: existing recovery
+latches do not require maintained height. Motion replay also shows precommand
+movement, so successful command-initiated jumping is not established.
+V35 separately authorizes unchanged continuation in1000-update blocks until
+all reward components and total are flat, capped at10000total iterations,
+with a fixed0.55m MP4 at each checkpoint. V35 stopped at the10000total cap,
+not all-term plateau. Final CPU/Warp nominal probes still recover only at
+0.45/0.50m;0.55–0.65m hit deadlines without qualified landing. All finish
+inside the height band at10000, but support-loss episodes remain and temporary
+settling payment does not establish maintained standing. No first-flight apex
+is detected in those probes: the video recorder's `first_scored_apex_m` field
+is only the retained task peak here, distinct from the later global peak.
+See actual Exec V35 in the same continuation for evidence and limits.
+This is not proof of safe landing or hardware compatibility;
+simulation80/2 versus deployment30/2 caution remains. No hardware operation
+or commit is authorized.
+
+Saved video traces distinguish event segmentation from missing motion: V34's
+fresh1k video detects the larger hop's apex at.65s after reset; V35's10k video
+confirms the descending tail of a pre-trigger hop at.31s and latches touchdown
+at.32s, excluding the later.71s height maximum. Both commands were at.30s while
+not ready. Two visible hops do not imply identical detected event sequences.
+
+The V36 fresh1000 experiment and bounded continuation to4000 opt into
+`scheduled_training_trigger=ready_or_terminate`: an independently scheduled
+training command checks **current** readiness before rearm and terminates
+unready worlds distinctly (outcome4), without timeout bootstrap, queueing or a
+new penalty coefficient. The trigger window remains uniform.30–1.30s.
+Historical runs/defaults are permissive; explicit/manual/deployment software
+triggers remain readiness-independent. Fixed manual evaluation intentionally
+does not enforce the training rule, so off-ready behavior is not certified by
+training failures. See [actual Exec V36](../docs/plans/supplements/jump_controller/EXEC_CONTINUED_6.md)
+for the verification and bounded-run status; no extra training or hardware
+operation is implied.
+
+V36 stopped at its4000-total cap, **not** all-term plateau. Final drift,
+terminal-unsafe, tilt and unsafe rates remained nonflat; total and bounded
+touchdown stability were flat. Fixed manual CPU/Warp probes recovered at
+goals.45/.50/.55; .60/.65 still reached event deadlines with repeated
+post-touchdown support loss. All160 nominal final heights were inside the
+standing band and all earned full Extra4, neither implying maintained standing
+nor full-range goal tracking. Recovery videos stop physics at first task-done
+(goal.55 at1.65s after reset); the labeled terminal still is not further
+simulated standing. These off-ready manual probes bypass the randomized
+training gate; declining training readiness-failure counts are not matched
+survival rates or a causal/robustness/hardware-safety proof. Deployment remains
+unchanged; no4001+ continuation, completion/archive or commit was authorized.
