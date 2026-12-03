@@ -654,6 +654,18 @@ class Go2Stand(Go2):
         super()._pre_decimation_step()
         limit = self.cfg.control.max_dof_pos_target
         self.dof_pos_target.clamp_(-limit, limit)
+        # ...and keep the ABSOLUTE target off the joint stops. The Dec03_04
+        # policy learned to drive a rear calf into its -0.838 rad stop and
+        # rest it there -- the stop is a free rigid support -- which trips the
+        # strict gate's joint-range check, a latching failure, in every run.
+        margin = self.cfg.control.target_range_margin
+        if margin is not None:
+            limits = self.dof_pos_limits.index_select(0, self.actuated_dof_indices)
+            default = self.default_dof_pos.index_select(1, self.actuated_dof_indices)
+            self.dof_pos_target[:] = torch.maximum(
+                torch.minimum(self.dof_pos_target, limits[:, 1] - margin - default),
+                limits[:, 0] + margin - default,
+            )
         previous = self.dof_pos_history[:, : self.num_actuators]
         alpha = self.cfg.control.target_filter_alpha
         if alpha is not None and alpha < 1.0:
@@ -1445,3 +1457,19 @@ class Go2Stand(Go2):
         """
         limit = self.cfg.strict_gate.min_front_load
         return -(1.0 - self._step_min_front_load / limit).clamp(min=0.0, max=1.0)
+
+    def _reward_gate_joint_range(self):
+        """A joint within cfg.strict_gate.joint_range_margin of its stop.
+
+        Linear from 0 at the margin to -1 at the stop and beyond; the worst
+        joint, because the grader's range check trips on any one -- and it
+        LATCHES, so a single touch fails the whole run. The target clamp in
+        _pre_decimation_step keeps the command off the stop; this charges the
+        joint for getting there anyway, by overshoot or by being pushed.
+        """
+        margin = self.cfg.strict_gate.joint_range_margin
+        clearance = torch.minimum(
+            self.dof_pos - self.dof_pos_limits[:, 0],
+            self.dof_pos_limits[:, 1] - self.dof_pos,
+        ).amin(dim=1)
+        return -(1.0 - clearance / margin).clamp(min=0.0, max=1.0)

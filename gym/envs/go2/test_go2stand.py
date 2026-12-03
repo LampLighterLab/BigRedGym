@@ -475,11 +475,15 @@ def test_dense_rewards_are_bounded_below_so_falling_beats_nothing():
     far._step_max_slip = torch.tensor([100.0])
     far._step_min_front_load = torch.tensor([0.0])
     hinge_floor = -math.log1p(Go2StandCfg.strict_gate.hinge_clamp)
-    gates = ("gate_body_rate", "gate_foot_slip", "gate_front_load")
+    # A calf jammed past its stop.
+    far.dof_pos = torch.tensor([[0.0, 0.0, -0.80]])
+    far.dof_pos_limits = torch.tensor([[-1.0, 1.0], [-1.0, 3.0], [-2.7, -0.838]])
+    gates = ("gate_body_rate", "gate_foot_slip", "gate_front_load", "gate_joint_range")
     gate_floors = {name: getattr(far, f"_reward_{name}")().item() for name in gates}
     assert gate_floors["gate_body_rate"] == pytest.approx(hinge_floor, abs=1e-6)
     assert gate_floors["gate_foot_slip"] == pytest.approx(hinge_floor, abs=1e-6)
     assert gate_floors["gate_front_load"] == pytest.approx(-1.0, abs=1e-6)
+    assert gate_floors["gate_joint_range"] == pytest.approx(-1.0, abs=1e-6)
 
     weights = Go2StandRunnerCfg().critic.reward.weights
     worst = (
@@ -876,6 +880,10 @@ def _target_task(target, previous=None, alpha=None):
     task.dof_pos_target = torch.tensor([list(target)], dtype=torch.float)
     previous = torch.zeros(1, 12) if previous is None else torch.tensor([list(previous)])
     task.dof_pos_history = previous.tile(1, 3)
+    # Joint stops far away unless a test sets real ones, so each test
+    # isolates the mechanism it is about.
+    task.dof_pos_limits = torch.tensor([[-10.0, 10.0]] * 12)
+    task.default_dof_pos = torch.zeros(1, 12)
     task._init_strict_gate_buffers()
     return task
 
@@ -989,6 +997,49 @@ def test_the_low_pass_stays_inside_the_clip():
     task = _target_task([100.0] * 12, previous=[limit] * 12, alpha=alpha)
     task._pre_decimation_step()
     assert task.dof_pos_target.max().item() <= limit + 1e-6
+
+
+def test_the_target_stays_off_the_joint_stops():
+    """The Dec03_04 policy drove a rear calf into its -0.838 rad stop and
+    rested it there; the grader's range check latches on the first touch."""
+    margin = Go2StandCfg.control.target_range_margin
+    # Start from the edge of the legal range, so the slew limit is idle.
+    edge = -0.838 - margin + 1.44
+    task = _target_task([1.4] * 12, previous=[edge] * 12)
+    # A calf posture at -1.44 with its stop at -0.838: 0.60 rad of room.
+    task.dof_pos_limits = torch.tensor([[-2.7, -0.838]] * 12)
+    task.default_dof_pos = torch.full((1, 12), -1.44)
+    task._pre_decimation_step()
+    absolute = task.dof_pos_target + task.default_dof_pos
+    assert absolute.max().item() == pytest.approx(-0.838 - margin, abs=1e-6)
+
+    # Inside the range, untouched.
+    task = _target_task([0.3] * 12, previous=[0.3] * 12)
+    task.dof_pos_limits = torch.tensor([[-2.7, -0.838]] * 12)
+    task.default_dof_pos = torch.full((1, 12), -1.44)
+    task._pre_decimation_step()
+    torch.testing.assert_close(task.dof_pos_target, torch.full((1, 12), 0.3))
+
+
+def _range_task(position, lower=-2.7, upper=-0.838):
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.dof_pos = torch.tensor([[position]])
+    task.dof_pos_limits = torch.tensor([[lower, upper]])
+    return task
+
+
+def test_resting_on_a_stop_is_charged_and_clearance_is_free():
+    margin = Go2StandCfg.strict_gate.joint_range_margin
+    reward = lambda q: _range_task(q)._reward_gate_joint_range().item()  # noqa: E731
+    assert reward(-1.44) == 0.0
+    assert reward(-0.838 - margin) == pytest.approx(0.0, abs=1e-6)
+    assert reward(-0.838 - 0.5 * margin) == pytest.approx(-0.5, abs=1e-4)
+    assert reward(-0.838) == pytest.approx(-1.0, abs=1e-6)
+    # What the exploit actually did: 2-20 mrad PAST the stop.
+    assert reward(-0.827) == pytest.approx(-1.0, abs=1e-6)
+    # Both ends of the range.
+    assert reward(-2.7 + 0.5 * margin) == pytest.approx(-0.5, abs=1e-4)
 
 
 def test_control_runs_at_40_hz_on_2_ms_physics():

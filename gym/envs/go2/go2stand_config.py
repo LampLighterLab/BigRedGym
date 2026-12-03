@@ -295,6 +295,15 @@ class Go2StandCfg(Go2Cfg):
         # observes, so the policy stays Markov. DEPLOY: apply the same filter
         # at 40 Hz. None (or 1.0) disables it.
         target_filter_alpha = 0.5
+        # Radians the ABSOLUTE PD target must stay inside each joint's range,
+        # applied after the clip. The Dec03_04-11-27_ policy drove a rear calf
+        # into its -0.838 rad stop and rested it there (every robot at
+        # checkpoint 2000, half at 900): the stop is a free rigid support, and
+        # touching it trips the grader's latching joint-range check. Nothing
+        # else stops it -- the in-env gate saw it, but the gate feeds only the
+        # curriculum, not the reward. DEPLOY: apply the same clamp. None
+        # disables it.
+        target_range_margin = 0.05
 
         # Radians the PD target may sit from the default pose, clipped in
         # Go2Stand._pre_decimation_step. The actor is an UNSQUASHED Gaussian
@@ -382,6 +391,9 @@ class Go2StandCfg(Go2Cfg):
         # or 0.2 m/s of slip, well into a fall. Bounds each at -1.386, which
         # balance_alive is budgeted against.
         hinge_clamp = 3.0
+        # Radians from a joint stop at which gate_joint_range starts to
+        # charge; -1 at the stop. Matches control.target_range_margin.
+        joint_range_margin = 0.05
 
     class curriculum:
         # Stage energies, from HandstandPendulum.schedule -- see the
@@ -889,6 +901,12 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 gate_body_rate = 1.0
                 gate_foot_slip = 1.0
                 gate_front_load = 1.0
+                # A joint near its stop: the grader's range check latches, so
+                # one touch fails the run. 2.0 so that resting a calf on the
+                # stop (the Dec03_04 exploit) costs more than the whole
+                # attitude term can pay back. Covered by balance_alive: legs
+                # can be thrown into their stops in a fall.
+                gate_joint_range = 2.0
                 # Joint speed past the motor's rating, overridden in
                 # Go2Stand._reward_dof_vel_limits because the inherited
                 # version saturates 1 rad/s past the limit and would be a
@@ -987,7 +1005,10 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 # floor now -0.505 (10 degree tolerance) the shaped floors sum
                 # to 9.60, so the worst case is 14.0 - 13.37 = +0.63, the same
                 # margin as before.
-                balance_alive = 14.0
+                #
+                # Raised 14.0 -> 16.0 for gate_joint_range, floor -1 at
+                # weight 2: same +0.63 margin.
+                balance_alive = 16.0
 
             class termination_weight:
                 # The terminal reward is -weight * dt, so this is tiny by
