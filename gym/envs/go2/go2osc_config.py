@@ -17,7 +17,7 @@ class Go2OscCfg(Go2Cfg):
     class control(Go2Cfg.control):
         stiffness = {"hip": 20.0, "thigh": 20.0, "calf": 20.0}
         damping = {"hip": 0.5, "thigh": 0.5, "calf": 0.5}
-        ctrl_frequency = 100
+        ctrl_frequency = 50
         desired_sim_frequency = 500
 
     class osc:
@@ -46,9 +46,9 @@ class Go2OscCfg(Go2Cfg):
             yaw_vel = 3.0
 
     class push_robots(Go2Cfg.push_robots):
-        toggle = False
-        interval_s = 10.0
-        max_push_vel_xy = 0.2
+        toggle = True
+        interval_s = 5.0
+        max_push_vel_xy = 0.3
 
     class domain_randomization(Go2Cfg.domain_randomization):
         class startup(Go2Cfg.domain_randomization.startup):
@@ -71,7 +71,7 @@ class Go2OscCfg(Go2Cfg):
 
 class Go2OscRunnerCfg(Go2RunnerCfg):
     class actor(Go2RunnerCfg.actor):
-        frequency = 100
+        frequency = 50
         hidden_dims = [256, 256, 128]
         activation = "elu"
         normalize_obs = False
@@ -113,8 +113,8 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
                 ang_vel_xy = 0.0
                 torques = 12 * 5.0e-7  # Local torque reward uses a joint mean.
                 # Keep Go2 smoothing: its formulas differ from ORCAgym's.
-                action_rate = 0.01
-                action_rate2 = 0.001
+                action_rate = 0.1
+                action_rate2 = 0.05
                 swing_grf = 5.0
                 stance_grf = 5.0
                 cursorial = 0.25
@@ -123,21 +123,41 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
                 termination = 0.15
 
     class algorithm(Go2RunnerCfg.algorithm):
-        # Reference collection size; four passes of eight minibatches per update.
-        rollout_size = 4096 * 32
-        batch_size = rollout_size // 8
-        max_gradient_steps = 4 * 8
+        # # Reference collection size; four passes of eight minibatches per update.
+        # rollout_size = 4096 * 32
+        # batch_size = rollout_size // 8
+        # max_gradient_steps = 4 * 8
+        # clip_param = 0.2
+        # entropy_coef = 0.02
+        # learning_rate = 1.0e-5
+        # schedule = "adaptive"
+        # desired_kl = 0.01
+        # lr_range = [1.0e-5, 3.0e-4]
+        # lr_ratio = 1.5
+        # use_clipped_value_loss = True
+        # max_grad_norm = 1.0
+        # discount_horizon = 1.0
+        # GAE_bootstrap_horizon = 2.0
+
+        # both
+        gamma = 0.99
+        lam = 0.95
+        # shared
+        batch_size = 2 ** 15
+        max_gradient_steps = 24
+        # new
         clip_param = 0.2
-        entropy_coef = 0.02
-        learning_rate = 1.0e-5
-        schedule = "adaptive"
-        desired_kl = 0.01
-        lr_range = [1.0e-5, 3.0e-4]
-        lr_ratio = 1.5
-        use_clipped_value_loss = True
+        learning_rate = 1.0e-3
         max_grad_norm = 1.0
-        discount_horizon = 1.0
-        GAE_bootstrap_horizon = 2.0
+        rollout_size = 2 ** 16
+        # Critic
+        use_clipped_value_loss = True
+        # Actor
+        entropy_coef = 0.001
+        schedule = "adaptive"  # could be adaptive, fixed
+        desired_kl = 0.01
+        lr_range = [2e-5, 1e-2]
+        lr_ratio = 1.5
 
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2_osc"
