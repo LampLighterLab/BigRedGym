@@ -25,7 +25,7 @@ import numpy as np
 import torch
 
 from experiments.go2_kickup.model import build_mujoco
-from experiments.go2_kickup.replay import LEGS, Joints
+from experiments.go2_kickup.replay import LEGS, Errors, Joints
 from experiments.go2_kickup.validate import mujoco_state
 from gym.utils.torch_quat import quat_rotate_inverse
 
@@ -43,9 +43,15 @@ def _controller(load_run, checkpoint):
 
 
 class Sim:
-    def __init__(self, cfg, ctl, visual=False):
+    def __init__(self, cfg, ctl, visual=False, errors=None):
         self.cfg, self.ctl = cfg, ctl
+        self.errors = errors or Errors()
         self.model = build_mujoco(visual=visual)
+        if self.errors.friction is not None:
+            self.model.geom_friction[:, 0] = self.errors.friction
+        offsets = self.errors.offsets
+        self.offsets = np.zeros(12) if offsets is None else np.asarray(offsets)
+        self.previous = None  # last command, in force during the latency
         self.data = mujoco.MjData(self.model)
         self.J = Joints(self.model)
         self.feet = [self.model.body(f"{leg}_foot").id for leg in LEGS]
@@ -76,7 +82,7 @@ class Sim:
                 quat_xyzw.unsqueeze(0), torch.tensor([[0.0, 0.0, -1.0]])
             )[0],
             "dof_pos_obs": torch.tensor(
-                d.qpos[self.J.qpos] - self.default, dtype=torch.float
+                d.qpos[self.J.qpos] + self.offsets - self.default, dtype=torch.float
             ),
             "dof_vel": torch.tensor(d.qvel[self.J.dof], dtype=torch.float),
             "dof_pos_target": self.last_target,
@@ -91,13 +97,23 @@ class Sim:
         dq_des, ff = np.zeros(12), np.zeros(12)
         if self.ctl.feedforward is not None:
             dq_des, ff = (v.numpy() for v in self.ctl.feedforward)
-        kp, kd = self.cfg.kp, self.cfg.kd
-        for _ in range(self.n_sub):
+        # The training env's motor model (Go2Stand._compute_torques): the
+        # previous command stays in force for the latency, the motor tracks
+        # its MEASURED angle, and strength scales the torque after the limit.
+        e = self.errors
+        kp, kd = self.cfg.kp * e.kp_scale, self.cfg.kd * e.kp_scale
+        command = (q_des, dq_des, ff)
+        previous = self.previous or command
+        self.previous = command
+        delay = round(e.latency_s / self.model.opt.timestep)
+        for sub in range(self.n_sub):
             d = self.data
-            q, qd = d.qpos[self.J.qpos], d.qvel[self.J.dof]
+            q_des, dq_des, ff = previous if sub < delay else command
+            q, qd = d.qpos[self.J.qpos] + self.offsets, d.qvel[self.J.dof]
             tau = kp * (q_des - q) + kd * (dq_des - qd) + ff
+            tau = np.clip(tau, -self.J.effort, self.J.effort) * e.motor_strength
             d.qfrc_applied[:] = 0.0
-            d.qfrc_applied[self.J.dof] = np.clip(tau, -self.J.effort, self.J.effort)
+            d.qfrc_applied[self.J.dof] = tau
             mujoco.mj_step(self.model, d)
             if on_substep is not None:
                 on_substep(self)
@@ -123,11 +139,19 @@ class Sim:
         return np.mean([self.data.xpos[f][:2] for f in self.feet[:2]], axis=0)
 
 
-def run(cfg, ctl, balance_s=10.0, settle_extra_s=0.3, visual=False, on_substep=None):
+def run(
+    cfg,
+    ctl,
+    balance_s=10.0,
+    settle_extra_s=0.3,
+    visual=False,
+    on_substep=None,
+    errors=None,
+):
     """A -> stance -> B -> kick-up -> balance. Returns a summary dict."""
     from go2_deploy.go2stand.controller import Phase
 
-    sim = Sim(cfg, ctl, visual=visual)
+    sim = Sim(cfg, ctl, visual=visual, errors=errors)
     ctl.engage()
     dt = 1.0 / cfg.ctrl_freq
     out = dict(handover_t=None, handover_stage=None, fell_t=None, up_s=0.0)
@@ -167,7 +191,9 @@ def run(cfg, ctl, balance_s=10.0, settle_extra_s=0.3, visual=False, on_substep=N
     return out
 
 
-def score(load_run, checkpoints, balance_s):
+def score(load_run, checkpoints, balance_s, draws=0, seed=0):
+    """Nominal robot, then ``draws`` random draws of the training's
+    sim-to-real errors (replay.Errors.draw) per checkpoint."""
     for ck in checkpoints:
         cfg, ctl = _controller(load_run, ck)
         r = run(cfg, ctl, balance_s)
@@ -180,6 +206,18 @@ def score(load_run, checkpoints, balance_s):
             f"front feet wandered {100 * r.get('wander', 0.0):.1f} cm",
             flush=True,
         )
+        rng = np.random.default_rng(seed)
+        held, ups = 0, []
+        for _ in range(draws):
+            r = run(cfg, ctl, balance_s, errors=Errors.draw(rng))
+            held += r["fell_t"] is None
+            ups.append(r["up_s"])
+        if draws:
+            print(
+                f"  with sim-to-real errors: stayed up {held}/{draws}, in a handstand "
+                f"median {np.median(ups):.1f} s, worst {min(ups):.1f} s",
+                flush=True,
+            )
 
 
 def video(load_run, checkpoint, path, balance_s, fps=30, size=(720, 1280)):
@@ -231,6 +269,9 @@ def main():
     parser.add_argument("--checkpoints", type=int, nargs="+", default=[-1])
     parser.add_argument("--balance_s", type=float, default=10.0)
     parser.add_argument(
+        "--draws", type=int, default=0, help="random sim-to-real draws per checkpoint"
+    )
+    parser.add_argument(
         "--video", default=None, help="write an mp4 of the first checkpoint"
     )
     args = parser.parse_args()
@@ -238,7 +279,7 @@ def main():
         if args.video:
             video(args.load_run, args.checkpoints[0], args.video, args.balance_s)
         else:
-            score(args.load_run, args.checkpoints, args.balance_s)
+            score(args.load_run, args.checkpoints, args.balance_s, args.draws)
 
 
 if __name__ == "__main__":
