@@ -50,7 +50,7 @@ class Go2PayloadCfg(Go2TrotCfg):
             }
 
         class payload(Go2TrotCfg.domain_randomization.payload):
-            mass_range = [0.0, 9.0]
+            mass_range = [0.0, 0.0]
             # Base collision box top is z=0.057; box center sits half its
             # height above that. Re-measure against the hardware mount.
             mount_pos = [0.0, 0.0, 0.097]
