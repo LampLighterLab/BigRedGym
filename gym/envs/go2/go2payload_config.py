@@ -57,6 +57,10 @@ class Go2PayloadCfg(Go2TrotCfg):
             com_offset_range = [[-0.05, 0.05], [-0.02, 0.02], [-0.01, 0.02]]
             size = [0.2, 0.12, 0.08]
 
+    class asset(Go2TrotCfg.asset):
+        # Bodies the collision reward counts on the ground; feet are separate.
+        penalize_contacts_on = ["thigh", "calf"]
+
     class reward_settings(Go2TrotCfg.reward_settings):
         # Swing-foot apex clearance [m] for swing_height; the reference gait's
         # swing flexion lifts the foot about this much at 0.30 m.
@@ -128,6 +132,9 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
                 feet_slip = 1.0
                 # Joint velocity once parked, so standing doesn't fidget.
                 stand_still = 0.2
+                # The Dec03 9 kg policy walked with hind thighs/calves touching
+                # the ground 6-25% of the time; nothing else penalized it.
+                collision = 1.0
 
     class runner(Go2TrotRunnerCfg.runner):
         experiment_name = "go2payload"

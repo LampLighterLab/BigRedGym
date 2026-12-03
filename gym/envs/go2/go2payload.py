@@ -236,16 +236,6 @@ class Go2Payload(Go2Trot):
         apex = getattr(self.cfg.reward_settings, "swing_height", 0.08)
         return apex * torch.relu(-torch.sin(self._leg_phases()))
 
-    def _support_mass(self):
-        """Robot mass without the payload, which model_1750 trained with: a
-        payload then makes swing-foot load cost more and stance load count
-        sooner, so carrying it doesn't weaken the anti-drag terms.
-        """
-        mass = super()._support_mass()
-        if self._payload_enabled:
-            mass = mass - self.domain_randomizer.payload_mass.unsqueeze(1)
-        return mass
-
     def _reward_stand_still(self):
         """Penalize joint motion once an idle env's gait clock has parked."""
         return -(self.parked.flatten() * self.dof_vel.square().mean(dim=1))

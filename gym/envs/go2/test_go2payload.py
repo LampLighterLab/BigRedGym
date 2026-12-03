@@ -165,16 +165,22 @@ def test_swing_height_target_is_a_half_sine_over_swing():
     assert task._swing_height_target()[0, 0] == 0.0
 
 
-def test_contact_strength_normalizes_by_robot_weight_without_payload():
+def test_contact_strength_normalizes_by_weight_with_payload():
     task = _foot_task([0.022] * 4)
-    task._payload_enabled = True
+    # link_mass holds the payload folded into the base: 10 kg robot + 5 kg.
     task._backend = SimpleNamespace(link_mass=torch.tensor([[10.0, 5.0]]))
-    task.domain_randomizer = SimpleNamespace(payload_mass=torch.tensor([5.0]))
-    # 10 kg robot + 5 kg payload: half the robot's own weight reads 0.5.
-    task.contact_forces[..., 2] = torch.tensor([0.5, 1.0, 0.0, 2.0]) * 9.81 * 10.0
+    # Half the total weight reads 0.5, so weight carried on the knees isn't free.
+    task.contact_forces[..., 2] = torch.tensor([0.5, 1.0, 0.0, 2.0]) * 9.81 * 15.0
     torch.testing.assert_close(
         task._foot_contact_strength(), torch.tensor([[0.5, 1.0, 0.0, 1.0]])
     )
+
+
+def test_collision_counts_thigh_and_calf_contacts():
+    from gym.envs.go2.go2payload_config import Go2PayloadCfg, Go2PayloadRunnerCfg
+
+    assert Go2PayloadCfg.asset.penalize_contacts_on == ["thigh", "calf"]
+    assert Go2PayloadRunnerCfg.critic.reward.weights.collision > 0.0
 
 
 def test_feet_slip_counts_light_contact_but_not_airborne_feet():

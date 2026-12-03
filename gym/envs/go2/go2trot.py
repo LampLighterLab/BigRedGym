@@ -145,18 +145,14 @@ class Go2Trot(LeggedRobot):
         self._update_phase_observation()
         self._update_gait_reference()
 
-    def _support_mass(self):
-        """[num_envs, 1] mass whose weight saturates foot contact strength.
+    def _foot_contact_strength(self):
+        """Map upward foot load smoothly from zero to applied body weight.
 
         ``link_mass`` holds each world's randomized masses, payload included.
         """
-        return self._backend.link_mass.sum(dim=1, keepdim=True)
-
-    def _foot_contact_strength(self):
-        """Map upward foot load smoothly from zero to the support weight."""
         load = torch.clamp(
             self.contact_forces[:, self.feet_indices, 2]
-            / (9.81 * self._support_mass()),
+            / (9.81 * self._backend.link_mass.sum(dim=1, keepdim=True)),
             min=0.0,
             max=1.0,
         )
