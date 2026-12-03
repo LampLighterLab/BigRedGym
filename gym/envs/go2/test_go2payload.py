@@ -215,6 +215,7 @@ def test_action_delay_is_off_in_saved_configs_and_capped_at_one_policy_step():
 def test_reset_resamples_delay_within_bounds_only_for_resetting_envs():
     task = _delay_task([0.005, 0.015])
     task.action_delay[:] = 7
+    task.phase_frequency = task._gait_frequency = torch.zeros(3, 1)
     mask = torch.tensor([True, False, True])
     # Skip Go2Trot's phase sampling; only the delay matters here.
     with pytest.MonkeyPatch.context() as patch:
@@ -270,3 +271,87 @@ def test_gyro_and_joint_velocity_noise_cover_hardware():
     # velocity there beyond what the robot's motion explains.
     assert noise.base_ang_vel * 0.6**0.5 >= 0.2
     assert noise.dof_vel * 0.6**0.5 >= 1.1
+
+
+def _stand_task(commands, standing_probability=0.0, num_envs=None):
+    commands = torch.tensor(commands, dtype=torch.float)
+    n = commands.shape[0] if num_envs is None else num_envs
+    task = Go2Payload.__new__(Go2Payload)
+    task.cfg = SimpleNamespace(
+        commands=SimpleNamespace(
+            stand_when_idle=True,
+            stand_threshold=0.1,
+            stand_probability=standing_probability,
+        ),
+        control=SimpleNamespace(decimation=4),
+    )
+    task.num_envs, task.device, task.dt = n, "cpu", 0.02
+    task.commands = commands.clone()
+    task.phase = torch.zeros(n, 1)
+    task.phase_frequency = torch.full((n, 1), 2.0)
+    task._init_stand_mode()
+    return task
+
+
+def test_idle_commands_zero_and_report_zero_gait_frequency():
+    task = _stand_task([[0.05, 0.0, 0.03], [0.5, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    task._resample_standing(torch.tensor([True, True, False]))
+    # Env 2 was not resampled, so it keeps its previous (walking) state.
+    assert task.standing.flatten().tolist() == [True, False, False]
+    torch.testing.assert_close(task.commands[0], torch.zeros(3))
+    torch.testing.assert_close(task.commands[1], torch.tensor([0.5, 0.0, 0.0]))
+    assert task.phase_frequency.flatten().tolist() == [0.0, 2.0, 2.0]
+
+
+def test_idle_clock_parks_at_the_next_multiple_of_pi_and_restarts():
+    task = _stand_task([[0.0, 0.0, 0.0]])
+    task.phase[:] = 0.4 * torch.pi
+    task._resample_standing(torch.tensor([True]))
+    phases = []
+    for _ in range(4 * 20):  # 20 policy steps of 4 substeps
+        task._advance_phase()
+        phases.append(task.phase.item())
+    # 0.6 pi left at 2 Hz takes 0.15 s; then it holds exactly at pi.
+    assert task.parked.item()
+    assert phases[-1] == pytest.approx(math.pi, abs=1e-6)
+    assert max(phases) <= math.pi + 1e-6
+    for leg_offset in (0.0, math.pi):
+        assert abs(math.sin(phases[-1] + leg_offset)) < 1e-6
+
+    task.commands[:] = torch.tensor([0.5, 0.0, 0.0])
+    task._resample_standing(torch.tensor([True]))
+    assert not task.parked.item() and task.phase_frequency.item() == 2.0
+    task._advance_phase()
+    assert task.phase.item() == pytest.approx(math.pi + 2 * math.pi * 2.0 * 0.005)
+
+
+def test_parked_clock_stays_put_at_zero_and_stride_stays_finite():
+    task = _stand_task([[0.0, 0.0, 0.0]])
+    task._resample_standing(torch.tensor([True]))
+    task._advance_phase()
+    assert task.parked.item() and task.phase.item() == 0.0
+
+    stride = _stride_task(0.0, 0.0)
+    stride.phase = torch.zeros(1, 1)
+    assert torch.isfinite(stride._stride_offset()).all()
+    assert not stride._stride_offset().any()
+
+
+def test_stand_still_penalizes_joint_motion_only_once_parked():
+    task = _stand_task([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    task.parked = torch.tensor([[True], [False]])
+    task.dof_vel = torch.full((2, 12), 2.0)
+    torch.testing.assert_close(task._reward_stand_still(), torch.tensor([-4.0, 0.0]))
+
+
+def test_configs_saved_before_stand_mode_keep_the_clock_running():
+    task = _stand_task([[0.0, 0.0, 0.0]])
+    task.cfg.commands = SimpleNamespace()
+    task._init_stand_mode()
+    task.phase[:] = 0.9 * torch.pi
+    with pytest.MonkeyPatch.context() as patch:
+        calls = []
+        trot = Go2Payload.__mro__[1]
+        patch.setattr(trot, "_advance_phase", lambda self: calls.append(1))
+        task._advance_phase()
+    assert calls == [1]

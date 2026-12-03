@@ -13,6 +13,17 @@ import torch
 
 from go2_deploy.custom_implementation.custom_config import CustomConfig
 
+# Gait clock rate [Hz]; training samples gait_freq = [1.75, 2.25] around it.
+GAIT_FREQUENCY = 2.0
+# Joystick commands with norm([vx, vy, yaw]) below this are idle: the policy
+# sees a zero command and phase_frequency 0, and the robot stands still.
+# Matches Go2PayloadCfg.commands.stand_threshold.
+STAND_THRESHOLD = 0.1
+
+
+def _is_idle(command):
+    return float(torch.linalg.norm(command)) < STAND_THRESHOLD
+
 
 class Go2PayloadDeployConfig(CustomConfig):
     task_name = "go2payload"
@@ -31,7 +42,9 @@ class Go2PayloadDeployConfig(CustomConfig):
     ]
 
     # Length of observation vector piece
+    # "commands" is the standard piece, overridden to add the idle deadband.
     custom_obs_sizes = {
+        "commands": 3,
         "phase_obs": 2,
         "phase_frequency": 1,
     }
@@ -52,18 +65,37 @@ class Go2PayloadDeployConfig(CustomConfig):
     default_dof_pos = 4 * [0.0, 0.96, -1.36]
 
     def get_custom_buffers_dict(self):
-        return {"phase_frequency": 2.0, "phase": 0.0}
+        return {"phase_frequency": GAIT_FREQUENCY, "phase": 0.0, "phase_time": None}
 
     def update_custom_buffers(self, main_controller, t):
-        main_controller.phase = (
-            2 * math.pi * main_controller.phase_frequency * t % (2 * math.pi)
-        )
+        """Advance the gait clock; on an idle command, park it at the next
+        multiple of pi (every leg's sin(phase) = 0), as training does.
+
+        Runs before the runner reads the joystick, so the clock advances under
+        the previous step's command, like training's substeps.
+        """
+        last_t = main_controller.phase_time
+        main_controller.phase_time = t
+        dt = 0.0 if last_t is None else t - last_t
+        phase = main_controller.phase
+        advanced = phase + 2 * math.pi * main_controller.phase_frequency * dt
+        command = getattr(main_controller, "last_command", torch.zeros(3))
+        if _is_idle(command):
+            advanced = min(advanced, math.ceil(phase / math.pi) * math.pi)
+        main_controller.phase = advanced % (2 * math.pi)
 
     def get_custom_obs_pieces(self):
         return {
+            "commands": self._get_obs_commands,
             "phase_obs": self._get_obs_phase_obs,
             "phase_frequency": self._get_obs_phase_frequency,
         }
+
+    @staticmethod
+    def _get_obs_commands(main_controller, lowstate_msg):
+        """Joystick command with training's idle deadband applied."""
+        command = main_controller.last_command
+        return torch.zeros(3) if _is_idle(command) else command
 
     @staticmethod
     def _get_obs_phase_obs(main_controller, lowstate_msg):
@@ -72,4 +104,6 @@ class Go2PayloadDeployConfig(CustomConfig):
 
     @staticmethod
     def _get_obs_phase_frequency(main_controller, lowstate_msg):
+        if _is_idle(main_controller.last_command):
+            return torch.tensor([0.0])
         return torch.tensor([main_controller.phase_frequency])

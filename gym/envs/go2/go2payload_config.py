@@ -28,6 +28,14 @@ class Go2PayloadCfg(Go2TrotCfg):
             # Fixed height: the actor doesn't observe it, matching deploy.
             base_height = [0.30, 0.30]
 
+        # Idle commands park the gait clock and the robot stands still. Commands
+        # with norm([vx, vy, yaw]) below stand_threshold are zeroed, as the
+        # deploy deadband does, and stand_probability adds more stand examples
+        # on top of the zero commands Go2Trot already draws.
+        stand_when_idle = True
+        stand_threshold = 0.1
+        stand_probability = 0.1
+
     class domain_randomization(Go2TrotCfg.domain_randomization):
         class startup(Go2TrotCfg.domain_randomization.startup):
             # Rubber feet on lab floors likely grip above 1.0, where a foot
@@ -42,7 +50,7 @@ class Go2PayloadCfg(Go2TrotCfg):
             }
 
         class payload(Go2TrotCfg.domain_randomization.payload):
-            mass_range = [0.0, 10.0]
+            mass_range = [0.0, 15.0]
             # Base collision box top is z=0.057; box center sits half its
             # height above that. Re-measure against the hardware mount.
             mount_pos = [0.0, 0.0, 0.097]
@@ -58,7 +66,7 @@ class Go2PayloadCfg(Go2TrotCfg):
         dof_pos_target = 4 * [0.2, 0.5, 0.5]
         base_height_target = 0.3
         # [mass kg, COM offset x, y, z m], matching domain_randomization.payload.
-        payload_obs = [10.0, 0.05, 0.02, 0.02]
+        payload_obs = [15.0, 0.05, 0.02, 0.02]
 
 
 class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
@@ -116,6 +124,8 @@ class Go2PayloadRunnerCfg(Go2TrotRunnerCfg):
                 # scheduled swing below 2 cm and ~20% of it in contact.
                 swing_height = 3.0
                 feet_slip = 1.0
+                # Joint velocity once parked, so standing doesn't fidget.
+                stand_still = 0.2
 
     class runner(Go2TrotRunnerCfg.runner):
         experiment_name = "go2payload"

@@ -177,6 +177,9 @@ def play(env, runner, keyboard=None):
         if keyboard is not None:
             # Key presses arrive on the viewer thread; apply them between steps.
             keyboard.apply_pending()
+            if hasattr(env, "update_standing_from_commands"):
+                # Near-zero teleop command -> stand mode, as on the robot.
+                env.update_standing_from_commands()
         runner.set_actions(
             runner.actor_cfg["actions"],
             runner.get_inference_actions(),

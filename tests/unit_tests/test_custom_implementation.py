@@ -75,11 +75,14 @@ def test_listed_training_settings_match_the_task(impl):
 
 
 def test_phase_buffers_and_observation_pieces(impl):
-    controller = SimpleNamespace(**impl.get_custom_buffers_dict())
+    controller = SimpleNamespace(
+        **impl.get_custom_buffers_dict(), last_command=torch.tensor([0.5, 0.0, 0.0])
+    )
     pieces = impl.get_custom_obs_pieces()
     assert set(pieces) == set(impl.custom_obs_sizes)
 
-    # A quarter of a 2 Hz cycle is 0.125 s.
+    # The clock starts on the first update; a quarter 2 Hz cycle is 0.125 s.
+    impl.update_custom_buffers(controller, 10.0)
     impl.update_custom_buffers(controller, 10.125)
     assert controller.phase == pytest.approx(math.pi / 2)
     torch.testing.assert_close(
@@ -115,3 +118,69 @@ def test_stock_bundle_preserves_payload_observations_and_supported_settings(
     torch.testing.assert_close(reloaded.default_dof_pos, cfg.default_dof_pos)
     obs = torch.linspace(-1, 1, 48)
     torch.testing.assert_close(policy(obs), actor(obs))
+
+
+def test_idle_deadband_and_stand_settings_match_training(impl):
+    from go2_deploy.custom_implementation import heavy_weights
+
+    commands = Go2PayloadCfg.commands
+    assert commands.stand_when_idle
+    assert heavy_weights.STAND_THRESHOLD == commands.stand_threshold
+    controller = SimpleNamespace(
+        **impl.get_custom_buffers_dict(), last_command=torch.tensor([0.06, 0.0, 0.05])
+    )
+    pieces = impl.get_custom_obs_pieces()
+    torch.testing.assert_close(pieces["commands"](controller, None), torch.zeros(3))
+    torch.testing.assert_close(
+        pieces["phase_frequency"](controller, None), torch.tensor([0.0])
+    )
+    controller.last_command = torch.tensor([0.3, 0.0, 0.0])
+    torch.testing.assert_close(
+        pieces["commands"](controller, None), torch.tensor([0.3, 0.0, 0.0])
+    )
+
+
+def test_deploy_gait_clock_matches_training_through_stop_and_restart(impl):
+    """Same command sequence through the training env's clock and deploy's."""
+    from gym.envs.go2.go2payload import Go2Payload
+
+    task = Go2Payload.__new__(Go2Payload)
+    task.cfg = SimpleNamespace(
+        commands=Go2PayloadCfg.commands, control=SimpleNamespace(decimation=4)
+    )
+    task.num_envs, task.device, task.dt = 1, "cpu", 0.02
+    task.commands = torch.zeros(1, 3)
+    task.phase = torch.zeros(1, 1)
+    task.phase_frequency = torch.full((1, 1), 2.0)
+    task._init_stand_mode()
+    task.cfg.commands = SimpleNamespace(
+        stand_threshold=Go2PayloadCfg.commands.stand_threshold, stand_probability=0.0
+    )
+    task._resample_standing(torch.tensor([True]))  # reset draws a zero command
+
+    controller = SimpleNamespace(
+        **impl.get_custom_buffers_dict(), last_command=torch.zeros(3)
+    )
+    impl.update_custom_buffers(controller, 0.0)
+    walk, idle = torch.tensor([0.5, 0.0, 0.0]), torch.tensor([0.0, 0.05, 0.0])
+    schedule = [walk] * 13 + [idle] * 30 + [walk] * 10 + [idle] * 7
+    for step, command in enumerate(schedule):
+        # Deploy: the clock advances under the previous command, then the
+        # runner reads the new one. Training: commands resample after physics.
+        impl.update_custom_buffers(controller, 0.02 * (step + 1))
+        controller.last_command = command
+        for _ in range(4):
+            task._advance_phase()
+        task.commands[:] = command
+        task._resample_standing(torch.tensor([True]))
+
+        assert controller.phase == pytest.approx(task.phase.item(), abs=1e-4), step
+        pieces = impl.get_custom_obs_pieces()
+        deploy_frequency = pieces["phase_frequency"](controller, None).item()
+        assert deploy_frequency == task.phase_frequency.item(), step
+        torch.testing.assert_close(
+            pieces["commands"](controller, None), task.commands[0], msg=str(step)
+        )
+    # The idle stretches parked the clock with every leg at sin(phase) = 0.
+    assert task.parked.item()
+    assert math.sin(controller.phase) == pytest.approx(0.0, abs=1e-4)
