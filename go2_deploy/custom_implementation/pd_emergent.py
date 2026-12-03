@@ -20,18 +20,20 @@ import os
 
 import torch
 
+from go2_deploy.custom_implementation.custom_config import CustomConfig
 
-class CustomDeployConfig:
+
+class Go2Osc(CustomConfig):
     task_name = "go2_osc"
-    experiment_name = "go2_osc_multispeed"
-    ctrl_freq = 100
-    kp = 20.0
-    kd = 0.5
+    # experiment_name = "go2_osc_multispeed"
+    # ctrl_freq = 50
+    # kp = 20.0
+    # kd = 0.5
     default_dof_pos = torch.tensor([0.0, 0.66, -1.36] * 4)
-    exp_moving_avg = False
+    # exp_moving_avg = False
     command_limits = {"lin_vel_x": 1.0, "lin_vel_y": 0.0, "yaw_vel": 0.0}
-    load_run = "Dec02_06-31-55_ORC111_forward4096_reference_smoothness"
-    checkpoint = 2000
+    # load_run = "Dec02_06-31-55_ORC111_forward4096_reference_smoothness"
+    # checkpoint = 2000
 
     obs_vector = [
         "base_ang_vel",
@@ -74,147 +76,145 @@ class CustomDeployConfig:
     oscillator_substeps = 5
 
 
-def _force_calibration():
-    """Resolve explicit calibration before the controller opens robot clients."""
-    cfg = CustomDeployConfig
-    expected_legs = ("FL", "FR", "RL", "RR")
-    sensor_order = os.environ.get("GO2_FORCE_SENSOR_ORDER", cfg.force_sensor_order)
-    if isinstance(sensor_order, str):
-        sensor_order = tuple(leg.strip().upper() for leg in sensor_order.split(","))
-    if (
-        sensor_order is None
-        or len(sensor_order) != 4
-        or set(sensor_order) != set(expected_legs)
-    ):
-        raise ValueError(
-            "The TA must set GO2_FORCE_SENSOR_ORDER to the four verified "
-            "LowState foot_force leg names, e.g. FR,FL,RR,RL only if confirmed."
+    def _force_calibration(self):
+        """Resolve explicit calibration before the controller opens robot clients."""
+        expected_legs = ("FL", "FR", "RL", "RR")
+        sensor_order = os.environ.get("GO2_FORCE_SENSOR_ORDER", self.force_sensor_order)
+        if isinstance(sensor_order, str):
+            sensor_order = tuple(leg.strip().upper() for leg in sensor_order.split(","))
+        if (
+            sensor_order is None
+            or len(sensor_order) != 4
+            or set(sensor_order) != set(expected_legs)
+        ):
+            raise ValueError(
+                "The TA must set GO2_FORCE_SENSOR_ORDER to the four verified "
+                "LowState foot_force leg names, e.g. FR,FL,RR,RL only if confirmed."
+            )
+
+        def sensor_values(environment_name, configured_value):
+            value = os.environ.get(environment_name, configured_value)
+            if value is None:
+                raise ValueError(
+                    f"The TA must set {environment_name} from the hardware calibration."
+                )
+            if isinstance(value, str):
+                value = [float(part.strip()) for part in value.split(",")]
+            values = torch.as_tensor(value, dtype=torch.float32).flatten()
+            if values.numel() == 1:
+                values = values.expand(4)
+            if values.shape != (4,) or not torch.isfinite(values).all():
+                raise ValueError(
+                    f"{environment_name} must contain one or four finite values."
+                )
+            return values.clone()
+
+        conversion = sensor_values("GO2_FORCE_NEWTONS_PER_UNIT", self.force_newtons_per_unit)
+        if (conversion == 0).any():
+            raise ValueError("GO2_FORCE_NEWTONS_PER_UNIT must be nonzero for every sensor.")
+        offsets = sensor_values("GO2_FORCE_ZERO_OFFSET", self.force_zero_offset)
+        weight = float(self.training_weight_newtons)
+        if not math.isfinite(weight) or weight <= 0:
+            raise ValueError("training_weight_newtons must be positive and finite.")
+        indices = torch.tensor(
+            [sensor_order.index(leg) for leg in expected_legs], dtype=torch.long
         )
-
-    def sensor_values(environment_name, configured_value):
-        value = os.environ.get(environment_name, configured_value)
-        if value is None:
-            raise ValueError(
-                f"The TA must set {environment_name} from the hardware calibration."
-            )
-        if isinstance(value, str):
-            value = [float(part.strip()) for part in value.split(",")]
-        values = torch.as_tensor(value, dtype=torch.float32).flatten()
-        if values.numel() == 1:
-            values = values.expand(4)
-        if values.shape != (4,) or not torch.isfinite(values).all():
-            raise ValueError(
-                f"{environment_name} must contain one or four finite values."
-            )
-        return values.clone()
-
-    conversion = sensor_values("GO2_FORCE_NEWTONS_PER_UNIT", cfg.force_newtons_per_unit)
-    if (conversion == 0).any():
-        raise ValueError("GO2_FORCE_NEWTONS_PER_UNIT must be nonzero for every sensor.")
-    offsets = sensor_values("GO2_FORCE_ZERO_OFFSET", cfg.force_zero_offset)
-    weight = float(cfg.training_weight_newtons)
-    if not math.isfinite(weight) or weight <= 0:
-        raise ValueError("training_weight_newtons must be positive and finite.")
-    indices = torch.tensor(
-        [sensor_order.index(leg) for leg in expected_legs], dtype=torch.long
-    )
-    return indices, conversion, offsets, weight
+        return indices, conversion, offsets, weight
 
 
-def get_custom_buffers_dict():
-    """Initialize one robot's phases and validate the force conversion."""
-    indices, conversion, zero_offset, weight = _force_calibration()
-    phases = torch.rand(4) * (2 * math.pi)
-    return {
-        "oscillators": phases,
-        "oscillators_vel": torch.full((4,), 2 * math.pi),
-        "oscillator_obs": torch.cat((phases.cos(), phases.sin())),
-        "grf": torch.zeros(4),
-        "osc_omega": torch.tensor([1.0]),
-        "osc_coupling": torch.tensor([4.0]),
-        "osc_offset": torch.tensor([1.0]),
-        "osc_force_indices": indices,
-        "osc_force_zero_offset": zero_offset,
-        "osc_force_conversion": conversion,
-        "osc_training_weight": weight,
-    }
+    def get_custom_buffers_dict(self):
+        """Initialize one robot's phases and validate the force conversion."""
+        indices, conversion, zero_offset, weight = self._force_calibration()
+        phases = torch.rand(4) * (2 * math.pi)
+        return {
+            "oscillators": phases,
+            "oscillators_vel": torch.full((4,), 2 * math.pi),
+            "oscillator_obs": torch.cat((phases.cos(), phases.sin())),
+            "grf": torch.zeros(4),
+            "osc_omega": torch.tensor([1.0]),
+            "osc_coupling": torch.tensor([4.0]),
+            "osc_offset": torch.tensor([1.0]),
+            "osc_force_indices": indices,
+            "osc_force_zero_offset": zero_offset,
+            "osc_force_conversion": conversion,
+            "osc_training_weight": weight,
+        }
 
 
-def update_custom_buffers(main_controller, t):
-    """Advance one control interval, using the latest received foot forces.
+    def update_custom_buffers(self, main_controller, t):
+        """Advance one control interval, using the latest received foot forces.
 
-    The template calls this before refreshing last_command. That command is
-    therefore the one held over the preceding interval being integrated here.
-    Five numerical substeps use the same latest force sample; this differs
-    from the five fresh physics force samples available during training.
-    """
-    del t  # Integrate one nominal control interval, rather than wall-clock time.
-    mc = main_controller
-    with mc.last_lowstate_msg_lock:
-        msg = mc.last_lowstate_msg
-        if msg is None:
-            return
-        raw_force = torch.as_tensor(list(msg.foot_force), dtype=torch.float32)
+        The template calls this before refreshing last_command. That command is
+        therefore the one held over the preceding interval being integrated here.
+        Five numerical substeps use the same latest force sample; this differs
+        from the five fresh physics force samples available during training.
+        """
+        del t  # Integrate one nominal control interval, rather than wall-clock time.
+        mc = main_controller
+        with mc.last_lowstate_msg_lock:
+            msg = mc.last_lowstate_msg
+            if msg is None:
+                return
+            raw_force = torch.as_tensor(list(msg.foot_force), dtype=torch.float32)
 
-    force_newtons = (
-        (raw_force - mc.osc_force_zero_offset) * mc.osc_force_conversion
-    ).clamp_min(0.0)
-    ordered_force = force_newtons.index_select(0, mc.osc_force_indices)
-    mc.grf.copy_((ordered_force / mc.osc_training_weight).clamp(0.0, 1.0))
+        force_newtons = (
+            (raw_force - mc.osc_force_zero_offset) * mc.osc_force_conversion
+        ).clamp_min(0.0)
+        ordered_force = force_newtons.index_select(0, mc.osc_force_indices)
+        mc.grf.copy_((ordered_force / mc.osc_training_weight).clamp(0.0, 1.0))
 
-    speed = float(_policy_commands(mc)[0])
+        speed = float(self._policy_commands(mc)[0])
 
-    stopped = speed <= 0.5
-    omega = 1.0 if stopped else min(4.0, 1.5 + speed)
-    coupling = 4.0 if stopped else 1.0
-    cfg = CustomDeployConfig
-    mc.osc_omega.fill_(omega)
-    mc.osc_coupling.fill_(coupling)
-    if cfg.omega_var > 0:
-        mc.osc_omega.add_(
-            cfg.omega_var * torch.randn_like(mc.osc_omega)
-        ).clamp_min_(0.1)
-    if cfg.coupling_var > 0:
-        mc.osc_coupling.add_(
-            cfg.coupling_var * torch.randn_like(mc.osc_coupling)
-        ).clamp_min_(0.0)
-    mc.osc_offset.fill_(1.0 if stopped else 0.0)
+        stopped = speed <= 0.5
+        omega = 1.0 if stopped else min(4.0, 1.5 + speed)
+        coupling = 4.0 if stopped else 1.0
+        mc.osc_omega.fill_(omega)
+        mc.osc_coupling.fill_(coupling)
+        if self.omega_var > 0:
+            mc.osc_omega.add_(
+                self.omega_var * torch.randn_like(mc.osc_omega)
+            ).clamp_min_(0.1)
+        if self.coupling_var > 0:
+            mc.osc_coupling.add_(
+                self.coupling_var * torch.randn_like(mc.osc_coupling)
+            ).clamp_min_(0.0)
+        mc.osc_offset.fill_(1.0 if stopped else 0.0)
 
-    substep_dt = (1.0 / mc.cfg.ctrl_freq) / cfg.oscillator_substeps
-    for _ in range(cfg.oscillator_substeps):
-        feedback = mc.osc_coupling * mc.grf * (mc.oscillators.cos() + mc.osc_offset)
-        velocity = 2 * math.pi * (mc.osc_omega - feedback)
-        if cfg.process_noise_std > 0:
-            velocity += (
-                2 * math.pi * cfg.process_noise_std * torch.randn_like(velocity)
-            )
-        mc.oscillators_vel.copy_(velocity)
-        mc.oscillators.add_(velocity * substep_dt).remainder_(2 * math.pi)
+        substep_dt = (1.0 / mc.cfg.ctrl_freq) / self.oscillator_substeps
+        for _ in range(self.oscillator_substeps):
+            feedback = mc.osc_coupling * mc.grf * (mc.oscillators.cos() + mc.osc_offset)
+            velocity = 2 * math.pi * (mc.osc_omega - feedback)
+            if self.process_noise_std > 0:
+                velocity += (
+                    2 * math.pi * self.process_noise_std * torch.randn_like(velocity)
+                )
+            mc.oscillators_vel.copy_(velocity)
+            mc.oscillators.add_(velocity * substep_dt).remainder_(2 * math.pi)
 
-    mc.oscillator_obs.copy_(torch.cat((mc.oscillators.cos(), mc.oscillators.sin())))
-
-
-def get_custom_obs_pieces():
-    return {
-        "commands": _get_obs_commands,
-        "oscillator_obs": _get_obs_oscillator_obs,
-    }
+        mc.oscillator_obs.copy_(torch.cat((mc.oscillators.cos(), mc.oscillators.sin())))
 
 
-def _policy_commands(main_controller):
-    """Use the same forward-only command bounds for actor and force feedback."""
-    with main_controller.last_command_lock:
-        commands = main_controller.last_command.clone()
-    commands[0].clamp_(0.0, CustomDeployConfig.command_limits["lin_vel_x"])
-    commands[1:] = 0.0
-    return commands
+    def get_custom_obs_pieces(self):
+        return {
+            "commands": self._get_obs_commands,
+            "oscillator_obs": self._get_obs_oscillator_obs,
+        }
 
 
-def _get_obs_commands(main_controller, lowstate_msg):
-    return _policy_commands(main_controller)
+    def _policy_commands(self, main_controller):
+        """Use the same forward-only command bounds for actor and force feedback."""
+        with main_controller.last_command_lock:
+            commands = main_controller.last_command.clone()
+        commands[0].clamp_(0.0, self.command_limits["lin_vel_x"])
+        commands[1:] = 0.0
+        return commands
 
 
-def _get_obs_oscillator_obs(main_controller, lowstate_msg):
-    # Raw values: cos(FL, FR, RL, RR), then sin(FL, FR, RL, RR).
-    # The host applies DeployScaling when it assembles all 53 observations.
-    return main_controller.oscillator_obs
+    def _get_obs_commands(self, main_controller, lowstate_msg):
+        return self._policy_commands(main_controller)
+
+
+    def _get_obs_oscillator_obs(self, main_controller, lowstate_msg):
+        # Raw values: cos(FL, FR, RL, RR), then sin(FL, FR, RL, RR).
+        # The host applies DeployScaling when it assembles all 53 observations.
+        return main_controller.oscillator_obs
