@@ -37,51 +37,7 @@ See the [limitations and validation scope](../../../genAI_skills/README_MUJOCO.m
 A skip for unavailable CUDA, Warp, VSim, or a license is not proof for that
 backend. Record what executed.
 
-## Offline replay and fixed-policy Q evidence
-
-- Fixed-state variance uses `scripts/evaluate_height_q_variance.py` and
-  `test_fixed_state_variance.py`. Require saved insertion state/candidates,
-  native restore/replication fidelity gates, controller/domain history, and
-  raw `[batch, repeat, state, candidate]` returns. Keep shared-seed covariance
-  when estimating candidate contrasts. Do not derive noise ceilings from noisy
-  estimated means, sort away pairing, or threshold averaged binary rewards.
-
-- `tests/unit_tests/test_offline_replay.py` protects ring ordering and overwrite,
-  pre-reset successors, independent flags, recording-RNG isolation, immutable
-  snapshots, schema validation, height relabeling, nested subsets, and mixture
-  deduplication.
-- `tests/unit_tests/test_height_fqe.py` protects continuing-return targets,
-  timeout bootstrapping, terminal absorbing failure and flag precedence, Q
-  artifact round-trip, frozen actor loading, and finite-rollout tail bounds.
-  These are analytic/fixture oracles, not robot Q-quality evidence.
-- A real snapshot/FQE/evaluation smoke verifies wiring only. For a learning
-  claim, run independent simulator continuations, candidate first actions,
-  nested fractions, multiple seeds, and threshold false-acceptance analysis.
-  Report observation-only hidden-state limitations and the omitted continuing
-  tail; do not make decreasing error a hard assertion.
-- Recording must not advance training RNG. Snapshot publication must be atomic;
-  an interrupted temporary directory is not a dataset. Do not silently delete
-  prior experiment snapshots.
-
 ## Match evidence to the change
-
-For `go2jump`, test first-flight-only apex and sustained landing, no-flight cases,
-contact flicker/rebounds, masked resets, dt compensation, terminal precedence,
-and finite reward values even where runner masks are zero. Playback tests must
-also cover queued height/trigger inputs and pending versus active goals. Real
-MuJoCo GUI trials are required for shortcut coexistence and repeated trials;
-mocked callbacks and headless runs do not prove these properties.
-
-Intervention evaluation uses the independent simulation project; see
-`docs/intervention_testing.md` and `environments/simulation/README.md`. Run
-`learning/intervention/` for analytic selection/spec/normalization/derivative/RNG
-oracles, `tests/unit_tests/test_intervention_evaluation.py` for synthetic-artifact
-runner/reset checks, and marked `test_intervention_prediction.py` for real
-Warp/MJX model evidence. MPPI has one evaluator world but many candidate worlds.
-Batch-simulation latency is not the single-robot 50 ms target. Inspect the NVTX
-`intervention.decision` range when checking transfers; exclude logging and setup.
-Finite soft-penalty actions and improved Q residuals do not establish feasibility
-or policy quality. Keep calibration and evaluation separate.
 
 - Backend metadata/state/reset: shared contract tests plus backend-specific
   variants.

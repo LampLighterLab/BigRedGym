@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import torch
 
-from go2_deploy.utility.deploy_utility import lowstate_to_obs
+from go2_deploy.rl_controller import RLController
+from go2_deploy.utility.deploy_utility import action_to_lowcmd, lowstate_to_obs
 from gym.envs.base.domain_randomization import apply_domain_randomization_override
 from gym.envs.go2.go2jump_config import Go2JumpAlignedCfg, Go2JumpAlignedRunnerCfg
 from gym.utils.task_registry import task_registry
@@ -45,6 +46,10 @@ def test_two_operator_cycles_match_deployment_observations_and_applied_actions()
         "go2jump", cfg, device="cpu", headless=True, backend="mujoco"
     )
     custom = controller()
+    custom.default_lowcmd = SimpleNamespace(
+        motor_cmd=[SimpleNamespace() for _ in range(12)]
+    )
+    policy = RLController(custom.cfg, policy=lambda obs: obs[:12])
     mask = torch.ones(1, dtype=torch.bool)
     alpha = -math.expm1(-env.dt / 0.095)
     try:
@@ -80,17 +85,72 @@ def test_two_operator_cycles_match_deployment_observations_and_applied_actions()
             env.set_states(runner_cfg.actor.actions, raw)
             # Input assignment must not expose the new raw command as history.
             torch.testing.assert_close(env.dof_pos_target, old_applied)
-            scale = torch.tensor(custom.cfg.DeployScaling.dof_pos_target)
+            scaled = policy.act(raw[0])
             custom.last_action[1] = custom.last_action[0].clone()
-            custom.last_action[0] = (
-                alpha * raw[0] * scale + (1 - alpha) * custom.last_action[1]
-            )
+            custom.last_action[0] = alpha * scaled + (1 - alpha) * custom.last_action[1]
             env.step()
             torch.testing.assert_close(
                 env.dof_pos_target[0], custom.last_action[0], rtol=2e-6, atol=2e-7
             )
+            command = action_to_lowcmd(custom, custom.last_action[0])
+            targets = torch.tensor([motor.q for motor in command.motor_cmd])
+            canonical = env.default_dof_pos.flatten() + env.dof_pos_target[0]
+            torch.testing.assert_close(
+                targets, canonical[[3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8]]
+            )
+            assert all(m.kp == 30 and m.kd == 2 for m in command.motor_cmd)
             assert torch.isfinite(env.root_states).all()
             assert not env.terminated.any(), "parity trajectory physically failed"
         assert accepted_count == 2
     finally:
         env._backend.close()
+
+
+def test_wireless_start_and_jump_using_remote_packets(tmp_path, monkeypatch):
+    import sys
+    from unittest.mock import Mock, patch
+
+    from go2_deploy import combos, launcher
+
+    c = controller()
+    # Substitute DDS import types only. The course parser and handler run normally.
+    channel = SimpleNamespace(ChannelSubscriber=object, ChannelFactoryInitialize=object)
+    with patch.dict(
+        sys.modules,
+        {
+            "unitree_sdk2py.core": SimpleNamespace(channel=channel),
+            "unitree_sdk2py.core.channel": channel,
+            "unitree_sdk2py.idl.unitree_go.msg.dds_": SimpleNamespace(LowState_=object),
+        },
+    ):
+        from go2_deploy.unitree_remote_controller import (
+            RCHandler,
+            UnitreeRemoteController,
+        )
+
+    c.remote_controller = UnitreeRemoteController(c.cfg)
+    c.request_custom_ctrl = Mock()
+    rc = RCHandler(c)
+    packet = bytearray(40)
+    packet[2] = combos.START
+    detector = combos.ComboDetector()
+    assert not detector.update(combos.held(packet, combos.START), 0)
+    assert detector.update(combos.held(packet, combos.START), 1)
+    assert not combos.held(packet, combos.STOP)
+    (tmp_path / "deploy_meta.json").touch()
+    monkeypatch.setattr(launcher, "deploy_pids", lambda: [])
+    monkeypatch.setattr(launcher, "log", lambda msg: None)
+    spawn = Mock()
+    monkeypatch.setattr(launcher.subprocess, "run", spawn)
+    launcher.start("testnic", str(tmp_path))
+    assert "-m go2_deploy.deploy testnic --bundle" in spawn.call_args.args[0][-1]
+
+    packet[2], packet[3] = 0, 1  # A requests custom control
+    c.remote_controller.parse(packet)
+    rc._process_input()
+    c.request_custom_ctrl.assert_called_once_with()
+    for i, buttons in enumerate([0, 8, 0, 4]):  # neutral, Select, release, Start
+        packet[2], packet[3] = buttons, 0
+        c.remote_controller.parse(packet)
+        c.cfg.custom_impl.update_custom_buffers(c, i * 0.01)
+    assert c.time_since_trigger == 0 and c.goal_height == 0.55

@@ -61,30 +61,8 @@ supported; orphaned sweep configurations were retired.
   budget in the current runner/script before scheduling a long run.
 - Loading for inference should restore model and normalization state, switch
   to evaluation mode, and avoid optimizer loading unless resuming training.
-- Current `OnPolicyRunner` uses an additional update budget: loading iteration
-  600 with `max_iterations=100` ends at 700. A new run's direct task counters
-  restart with its new worlds; they are not parent-plus-resumed lifetime totals.
-- Checkpoint load restores actor/critic and both optimizer trees, but not the
-  simulator/RNG trajectory or PPO2's separate adaptive `learning_rate` scalar.
-  The jump study's `docs/plans/supplements/jump_controller/finetune_readiness.py`
-  explicitly aligns that scalar to the restored actor optimizer LR and audits
-  exact state/config restoration. This does not change the generic loader.
-- Experiment-local reward overrides must survive a saved-config round-trip.
-  Otherwise `--original_cfg` may silently evaluate the old weights. Preserve
-  parent artifacts and product defaults; record actual active configs, not just
-  source-file hashes, and compare equal-budget forks from the same checkpoint.
 
 ## Play and evaluate
-
-For `go2jump`, follow the height/trigger lifecycle in
-`genAI_skills/README_MUJOCO.md` rather than applying velocity teleoperation.
-Use a fresh jump checkpoint, one MuJoCo CPU environment, and the startup key
-legend for GUI playback. Pending-height edits must not change an active goal.
-Waiting/trigger/recovery behavior and CPU transfer need explicit validation;
-short smoke training does not establish successful jumping.
-Jump GUI keys are F8/F9 (next height) and F10 (trigger); verify native bindings
-again when upgrading MuJoCo. Join the owned passive-viewer startup threads on
-exit: requesting viewer close alone can race Python's GLFW teardown.
 
 - Use `scripts/play.py` for interactive playback. MuJoCo Warp is
   headless; use MuJoCo CPU for its passive viewer. VSim's viewer/keyboard code
@@ -97,42 +75,6 @@ exit: requesting viewer close alone can race Python's GLFW teardown.
 - For a physics question, begin with native contract/physics tests and a focused
   policy-free probe with a predicted invariant. Historical campaign and manual
   fidelity programs are retired; recover them from git only for a specific need.
-
-## Offline replay and height Q
-
-- For fixed mid-gait state variance, use
-  `scripts/evaluate_height_q_variance.py`: validate native snapshot fidelity,
-  benchmark with `--batches 1`, then retain batch0 using `--resume --batches 8`.
-  `scripts/summarize_height_q_variance.py DIRECTORY` audits raw batches and
-  writes per-state/action statistics without more simulation. The historical
-  batched insertion evaluator does not establish fixed-state variance; see
-  `docs/offline_height_q.md` for its superseded evidence and current limits.
-
-- `scripts/train.py --replay_record ...` writes bounded replay snapshots under
-  the run's `replay/` directory. Recording is opt-in; snapshots are immutable
-  and are never deleted automatically. A last-N ring does not retain early data
-  after wrap; use `--replay_snapshot_interval` when early/late comparisons matter.
-- `scripts/train_height_q.py` loads snapshots, relabels a fixed height reward,
-  forms nested data fractions or early/late/mixed datasets, and fits a
-  fixed-policy FQE critic. `--subset_group`, height reference/bound, and gamma
-  are required. It does not optimize the policy.
-- `scripts/evaluate_height_q.py` compares Q against fresh simulator
-  continuations from reproducible initial states, with candidate first actions
-  and repeated stochastic continuations. Threshold reports include false
-  acceptance/rejection and ambiguity; ranking is reported separately from
-  aggregate error.
-- `scripts/play_height_q.py` is the single-environment MuJoCo CPU playback path
-  for a frozen actor plus height Q. `--mode maxq` executes the best of eight
-  stochastic draws; `--mode rejection --threshold c` executes the first draw
-  with `Q >= c`, falling back to max-Q. The mean is not a candidate. Playback
-  validates the checkpoint hash, config fingerprint, actor/noise/scale contract,
-  and unprivileged Q inputs before building the simulator. It starts and resets
-  at zero commands, holds keyboard commands (no task resampling), and leaves
-  auto-reset off by default. A `--headless --steps N` run is a wiring smoke, not
-  Q/policy evidence; viewer/keyboard behavior needs manual CPU validation.
-- See `docs/offline_height_q.md` for snapshot/artifact schemas, terminal versus
-  timeout semantics, absorbing-failure returns, and tail uncertainty. These
-  artifacts use actor observations only and do not import CORL.
 
 ## Interpret results
 

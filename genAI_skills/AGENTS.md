@@ -53,16 +53,6 @@ fixes should remain separately reviewable.
 
 ## Environment
 
-CORL is an optional source submodule at `thirdparty/CORL`, with its own Git
-history and development branch matching BRG's branch. See
-[`docs/thirdparty/CORL/install.md`](../docs/thirdparty/CORL/install.md) for setup
-and supported scope. The adapted IQL artifact smoke path uses existing Torch
-and NumPy; do not install upstream CORL requirements into BRG indiscriminately.
-BRG consumes weights and metadata without importing CORL or OpenAI Gym. Keep
-the current package names; namespace migration is not required for this path.
-Commit/publish submodule changes separately before recording their revision in
-BRG; a submodule pointer does not capture uncommitted adaptations.
-
 Use uv to manage the checked-in `.venv` and lockfile. `pyproject.toml` is the
 only dependency and package source of truth; do not add parallel pip setup or
 requirements files.
@@ -172,10 +162,9 @@ match the local module while improving touched code deliberately.
   them. Use typed, direct imports and small helpers.
 - Add comments for non-obvious engine semantics, tensor aliasing/liveness, or
   experiment rationale. Do not narrate obvious Python.
-- Never commit generated checkpoints, logs, W&B data, vendor license/activation
-  files, local wheels, or caches. New or modified files must stay within 100
-  KiB, except for `uv.lock`, which records the dependency graph. Hooks and CI
-  enforce the limit.
+- Never commit generated checkpoints, logs, W&B data, licenses, local wheels,
+  or caches. New or modified files must stay within 100 KiB, except for
+  `uv.lock`, which records the dependency graph. Hooks and CI enforce the limit.
 - Format only touched Python files in a dirty worktree, then run the full lint
   check:
 
@@ -246,4 +235,3 @@ Repository skills:
 - `q2-rl-development`: observations, rewards, PPO/storage/normalization changes.
 - `q2-train-and-evaluate`: training, resume, playback, controlled evaluation.
 - `q2-testing-and-debugging`: test selection, discriminating probes, regressions.
-- `q2-offline-reward-development`: offline reward contracts, replay features, fixed-policy Q.

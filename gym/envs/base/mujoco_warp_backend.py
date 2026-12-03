@@ -20,8 +20,6 @@ in their getters — the task layer caches these tensors once at init and expect
 in-place updates (SimBackend contract: all tensors live after step() returns).
 """
 
-from dataclasses import replace
-
 import mujoco
 import mujoco_warp as mjw
 import torch
@@ -37,12 +35,6 @@ from gym.envs.base.mujoco_backend_base import (
     XYZW_TO_WXYZ,
 )
 from gym.utils.torch_quat import quat_apply, quat_rotate_inverse
-from gym.envs.base.mujoco_prediction import (
-    INTEGRATION_FIELDS,
-    MODEL_FIELDS,
-    MuJocoPredictionDescription,
-    MuJocoPredictionSnapshot,
-)
 
 
 class MuJocoWarpBackend(MuJocoBackendBase):
@@ -77,49 +69,6 @@ class MuJocoWarpBackend(MuJocoBackendBase):
         self._body_inertia_native_t: torch.Tensor = None
 
     # ── State tensors ──────────────────────────────────────────────────────────
-
-    def describe_prediction_model(self) -> MuJocoPredictionDescription:
-        description = super().describe_prediction_model()
-        supported = (
-            self._mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_EULER
-            and not self._m.opt.enableflags & mjw.EnableBit.SLEEP
-        )
-        return replace(description, native_snapshot_supported=bool(supported))
-
-    def capture_prediction_state(
-        self, env_ids: torch.Tensor
-    ) -> MuJocoPredictionSnapshot:
-        """Capture selected nonsleeping Euler worlds without advancing physics."""
-        if self._d is None:
-            raise RuntimeError("backend must be set up before prediction capture")
-        if (
-            self._mjm.opt.integrator != mujoco.mjtIntegrator.mjINT_EULER
-            or self._m.opt.enableflags & mjw.EnableBit.SLEEP
-        ):
-            raise ValueError("prediction capture requires nonsleeping Euler worlds")
-        if (
-            env_ids.ndim != 1
-            or env_ids.dtype != torch.long
-            or env_ids.device != self._qpos_t.device
-        ):
-            raise ValueError("env_ids must be an int64 vector on the backend device")
-        # index_select checks range on device; no scalar readback in capture.
-        integration = {
-            name: wp.to_torch(getattr(self._d, name)).index_select(0, env_ids)
-            for name in INTEGRATION_FIELDS
-        }
-        parameters = {}
-        for name in MODEL_FIELDS:
-            value = wp.to_torch(getattr(self._m, name))
-            if value.shape[0] == 1:
-                parameters[name] = value.expand(
-                    env_ids.shape[0], *value.shape[1:]
-                ).clone()
-            elif value.shape[0] == self._num_envs:
-                parameters[name] = value.index_select(0, env_ids)
-            else:
-                raise RuntimeError(f"unsupported native model batch for {name}")
-        return MuJocoPredictionSnapshot(env_ids.clone(), integration, parameters)
 
     @property
     def dof_pos(self) -> torch.Tensor:

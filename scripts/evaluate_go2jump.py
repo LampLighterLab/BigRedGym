@@ -510,10 +510,12 @@ class TouchdownDiagnostics:
 
 
 @torch.no_grad()
-def evaluate_case(env, runner, height, seconds, *, physics_diagnostics=False):
+def evaluate_case(
+    env, runner, height, seconds, *, physics_diagnostics=False, scheduled=False
+):
     """Optional fresh-profile observer; no control, reward, or RNG mutations."""
     if not physics_diagnostics:
-        return _evaluate_case(env, runner, height, seconds)
+        return _evaluate_case(env, runner, height, seconds, scheduled=scheduled)
     if env.cfg.jump.controller_contract != "deploy_v1":
         raise ValueError("Physics diagnostics require the fresh deploy_v1 profile")
     diagnostics = TouchdownDiagnostics(
@@ -529,7 +531,13 @@ def evaluate_case(env, runner, height, seconds, *, physics_diagnostics=False):
     # Install after reset/warm-up in _evaluate_case, not during reset itself.
     try:
         return _evaluate_case(
-            env, runner, height, seconds, diagnostics, observed_update
+            env,
+            runner,
+            height,
+            seconds,
+            diagnostics,
+            observed_update,
+            scheduled=scheduled,
         )
     finally:
         if had_override:
@@ -539,17 +547,25 @@ def evaluate_case(env, runner, height, seconds, *, physics_diagnostics=False):
 
 
 def _evaluate_case(
-    env, runner, height, seconds, diagnostics=None, observed_update=None
+    env,
+    runner,
+    height,
+    seconds,
+    diagnostics=None,
+    observed_update=None,
+    *,
+    scheduled=False,
 ):
     # reset() takes one physics/control warm-up step. Arm manual mode before it
     # too, so a saved config cannot auto-trigger during that warm-up.
     env.set_interactive_mode(True)
     env.reset()
-    env.set_interactive_mode(True)
+    env.set_interactive_mode(not scheduled)
     aligned = env.cfg.jump.controller_contract == "deploy_v1"
     if not aligned:
         env.goal_height.fill_(height)
-    goals = torch.full_like(env.goal_height, height)
+    goals = None if scheduled else torch.full_like(env.goal_height, height)
+    global_peak = env.root_states[:, 2].clone()
     count = env.num_envs
     finished = torch.zeros_like(env.ready)
     accepted = torch.zeros_like(env.ready)
@@ -596,7 +612,9 @@ def _evaluate_case(
                 "physical_failure": outcome == 2,
                 "not_ready_at_trigger_failure": outcome == 4,
                 "deadline": outcome == 3,
-                "readiness_failure": not aligned and not bool(accepted[i]),
+                "readiness_failure": outcome == 4
+                if scheduled
+                else not aligned and not bool(accepted[i]),
                 "trigger_failure": aligned and not bool(accepted[i]),
                 "horizon_unfinished": horizon and not is_done,
                 "outcome_code": outcome,
@@ -620,7 +638,11 @@ def _evaluate_case(
                 "recovery_elapsed_s": float(env._recovery_elapsed[i]),
                 "eligible_apex": eligible,
                 "peak_height_m": peak,
-                "peak_height_error_m": peak - height if eligible else None,
+                "global_peak_control_sampled_m": float(global_peak[i]),
+                "latched_goal_m": float(env.goal_height[i, 0]) if accepted[i] else None,
+                "peak_height_error_m": (
+                    peak - float(env.goal_height[i, 0]) if eligible else None
+                ),
                 "max_horizontal_drift_m": (
                     float(max_drift[i]) if accepted[i] else None
                 ),
@@ -639,7 +661,7 @@ def _evaluate_case(
     finite(env.root_states, "reset root state")
     # A reset warm-up failure is a denominator member, not a discarded reset.
     snapshot(env.to_be_reset.clone(), 0.0)
-    if aligned:
+    if aligned and not scheduled:
         env.rearm(~finished)
         env.set_pending_goal(~finished, goals)
     if diagnostics is not None:
@@ -650,21 +672,22 @@ def _evaluate_case(
         if finished.all():
             break
         live = ~finished
-        if aligned:
-            request = (
-                live
-                & ~requested
-                & (step * env.dt >= env.cfg.jump.auto_trigger_delay - 1e-6)
-            )
-            requested |= request
-        else:
-            request = live & ~accepted & env.ready
-            requested |= request
-        ready_at_trigger[request] = env.ready[request]
-        newly_accepted = env.trigger(request, goals)
-        accepted |= newly_accepted
-        trigger_time[newly_accepted] = step * env.dt
-        trigger_xy[newly_accepted] = env.root_states[newly_accepted, :2]
+        if not scheduled:
+            if aligned:
+                request = (
+                    live
+                    & ~requested
+                    & (step * env.dt >= env.cfg.jump.auto_trigger_delay - 1e-6)
+                )
+                requested |= request
+            else:
+                request = live & ~accepted & env.ready
+                requested |= request
+            ready_at_trigger[request] = env.ready[request]
+            newly_accepted = env.trigger(request, goals)
+            accepted |= newly_accepted
+            trigger_time[newly_accepted] = step * env.dt
+            trigger_xy[newly_accepted] = env.root_states[newly_accepted, :2]
         was_active = env.active.clone() & live
         actions = runner.get_inference_actions()
         finite(actions[live], "policy actions")
@@ -672,6 +695,14 @@ def _evaluate_case(
         if diagnostics is not None:
             diagnostics.live.copy_(live)
         env.step()
+        global_peak[live] = torch.maximum(global_peak[live], env.root_states[live, 2])
+        if scheduled:
+            new = live & env._actor_triggered & ~accepted
+            accepted |= new
+            requested |= new | (live & (env.outcome == 4))
+            ready_at_trigger[new] = True
+            trigger_xy[new] = env._trigger_xy[new]
+            trigger_time[new] = (step + 1) * env.dt
         if diagnostics is not None:
             finite(env._touchdown_stability_pulse[live], "touchdown stability credit")
             diagnostics.raw_credit[live] += env._touchdown_stability_pulse[live]
@@ -747,7 +778,12 @@ def _evaluate_case(
     errors = [row["peak_height_error_m"] for row in records if row["eligible_apex"]]
     return {
         "goal_height_m": height,
-        "trigger_protocol": (
+        "trigger_protocol": {
+            "selection": "scheduled_ready_or_terminate",
+            "goal": "sampled by task on acceptance",
+        }
+        if scheduled
+        else (
             {
                 "controller_contract": "deploy_v1",
                 "selection": "fixed_delay_once_independent_of_readiness",
@@ -765,9 +801,11 @@ def _evaluate_case(
         ),
         "denominator": count,
         "counts": counts,
-        "readiness_failure_denominator": 0 if aligned else count,
+        "readiness_failure_denominator": 0 if aligned and not scheduled else count,
         "rates_all_replicas": {
-            name: None if aligned and name == "readiness_failure" else value / count
+            name: None
+            if aligned and not scheduled and name == "readiness_failure"
+            else value / count
             for name, value in counts.items()
         },
         "eligible_apex_count": len(errors),
@@ -787,6 +825,7 @@ def main():
     parser.add_argument("--load_run", required=True)
     parser.add_argument("--checkpoint", type=int, required=True)
     parser.add_argument("--device", required=True)
+    parser.add_argument("--protocol", choices=("manual", "scheduled"), default="manual")
     parser.add_argument("--original_cfg", action="store_true")
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--replicas", "--num_envs", type=int, default=16)
@@ -837,6 +876,11 @@ def main():
         )
     ).resolve()
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if (
+        "_v36-" in path.parent.name
+        and not (path.parent / "branch_metadata.json").is_file()
+    ):
+        parser.error("V36 launcher run requires branch_metadata.json")
     score_selection = select_launch_score_form(path.parent)
     exit_selection = select_launch_exit_mode(path.parent)
     landing_selection = select_landing_qualification(path.parent)
@@ -884,7 +928,12 @@ def main():
         runner.load(path, load_optimizer=False)
         runner.switch_to_eval()
         cases = []
-        for height in args.heights:
+        if (
+            args.protocol == "scheduled"
+            and env.scheduled_training_trigger != "ready_or_terminate"
+        ):
+            parser.error("scheduled evaluation requires V36 readiness-gate metadata")
+        for height in [None] if args.protocol == "scheduled" else args.heights:
             # Match initial phase/frequency draws across commanded heights.
             set_seed(args.seed)
             cases.append(
@@ -894,6 +943,7 @@ def main():
                     height,
                     args.seconds,
                     physics_diagnostics=args.physics_diagnostics,
+                    scheduled=args.protocol == "scheduled",
                 )
             )
         report = {

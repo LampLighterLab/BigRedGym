@@ -51,15 +51,6 @@ evidence boundaries.
 
 ## Engine-specific scars
 
-- Prediction adapters can use `MuJocoBackendBase.describe_prediction_model()`
-  and Warp `capture_prediction_state(env_ids)` for owned, read-only exports.
-  Capture is restricted to nonsleeping Euler models and includes explicit native
-  integration fields plus realized per-world parameters; it neither steps nor
-  resets the evaluator. The static model alone omits randomized world values.
-  Task history, PD settings and observation semantics belong to the task adapter.
-  This is not a complete replay/RNG snapshot. Extend its explicit field inventory
-  and one-step parity tests before claiming support for other engine settings.
-
 - MuJoCo imports URDF effort/velocity limits incompletely; Q2 reparses them in
   `urdf_limits.py`. Preserve that path and add asset-specific tests.
 - MuJoCo may fuse fixed-linked bodies; Q2 disables `fusestatic` so canonical

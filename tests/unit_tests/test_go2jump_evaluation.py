@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from docs.plans.supplements.jump_controller.evaluate_checkpoint import (
+from scripts.evaluate_go2jump import (
     FAMILIES,
     LaunchDiagnostics,
     TouchdownDiagnostics,
@@ -1284,3 +1284,14 @@ def test_landing_metadata_enforces_branch_consistency(tmp_path, branch, mode):
     else:
         with pytest.raises(ValueError, match="landing_qualification disagree"):
             select_landing_qualification(tmp_path)
+
+
+def test_scheduled_unready_worlds_end_without_manual_command(evaluation_env):
+    env, runner = evaluation_env
+    env.set_scheduled_training_trigger("ready_or_terminate")
+    case = evaluate_case(env, runner, None, 2.0, scheduled=True)
+    assert case["counts"]["not_ready_at_trigger_failure"] == env.num_envs
+    for row in case["replicas"]:
+        assert row["terminated"] and not row["accepted_trigger"]
+        assert row["peak_height_m"] is None
+        assert row["global_peak_control_sampled_m"] >= row["final_base_height_m"]

@@ -9,15 +9,6 @@ Read `genAI_skills/AGENTS.md`, `.python-version`, `pyproject.toml`, `uv.lock`, a
 relevant setup section of `genAI_skills/README_MUJOCO.md` before changing dependencies.
 `pyproject.toml` and `uv.lock` are the only dependency sources of truth.
 
-For simulation-only intervention development, the separately locked project
-`environments/simulation/` installs local Q2 editable plus Warp/JAX/MJX/Optax/MPPI
-without VSim or Unitree extras. Read its README; from the product root use
-`uv sync --project environments/simulation --frozen` and the same `--project`
-flag for runs. Its manifest/lock and `.venv` are independent of the root pair.
-It targets Linux x86_64/NVIDIA only. Do not combine it into a uv workspace or
-remove root optional sources to resolve it. Run `check_gpu.py` and review shared
-package versions after dependency updates; GPU coexistence is not model parity.
-
 ## Establish the target
 
 - Use uv to create and manage the repository's `.venv`.
