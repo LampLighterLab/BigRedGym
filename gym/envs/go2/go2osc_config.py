@@ -92,7 +92,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
             dof_vel = 0.005
 
     class critic(Go2RunnerCfg.critic):
-        hidden_dims = [256, 256, 128]
+        hidden_dims = [128, 64]
         activation = "elu"
         normalize_obs = False
         obs = [

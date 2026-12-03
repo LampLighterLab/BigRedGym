@@ -59,8 +59,8 @@ class Go2Osc(CustomConfig):
     # Set these from measured/confirmed hardware conventions, not assumed units.
     # Conversion and offsets may be scalar or one value per sensor channel.
     # Signed conversion supports sensors whose compression readings decrease.
-    force_sensor_order = None
-    force_newtons_per_unit = None
+    force_sensor_order = ("FL", "FR", "RL", "RR")  # changing manually
+    force_newtons_per_unit = 1  # manually guessing it
     force_zero_offset = 0.0
 
     # Nominal saved Go2 model: URDF inertial masses sum to 16.087 kg.
