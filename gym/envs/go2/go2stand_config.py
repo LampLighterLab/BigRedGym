@@ -326,10 +326,43 @@ class Go2StandCfg(Go2Cfg):
 
     class domain_randomization(Go2Cfg.domain_randomization):
         class startup(Go2Cfg.domain_randomization.startup):
-            # A handstand lives or dies on the front feet not slipping, so the
-            # friction floor is high for stage 0. Widen it once the pose holds.
-            contact_friction_range = [0.8, 1.0]
+            # Widened from [0.8, 1.0] now that the pose holds (the previous
+            # comment's plan). The released handstand lost 8 of 12 real-world
+            # trials to a +/-10% friction change; the real floor is unknown.
+            contact_friction_range = [0.6, 1.1]
             link_mass_scale_range = [0.95, 1.05]
+
+        # Motor kp and kd are also scaled +/-10% per episode, inherited from
+        # Go2Cfg (episode.scale_ranges).
+
+    class sim2real:
+        # Per-episode errors between the robot the policy THINKS it is
+        # controlling and the one it is. Sized against the real-world sweep
+        # of the released 67/100 controller, where each of these alone was
+        # enough to fail a real handstand: 0.002 rad of attitude error (0/12),
+        # 2 ms of command delay (0/12), +/-2% kp (2/12), 0.003 rad of joint
+        # zero offset (1/12), 95-100% torque (1/12). A policy that has never
+        # seen them will fall on hardware however well it holds in sim.
+        #
+        # They touch the ACTOR only -- through its measured observations
+        # (projected_gravity_meas, dof_pos_meas) and through the actuators.
+        # Rewards, terminations, the critic and the strict gate all read the
+        # true state. False turns all of them off, for nominal evaluation.
+        enabled = True
+        # IMU attitude bias, radians, uniform per axis (roll and pitch). The
+        # Go2's estimator is good to about a degree; 0.02 rad is 1.15 deg.
+        attitude_bias = 0.02
+        # Command latency, seconds, uniform per episode: the new PD target
+        # takes effect this long into the control step, the previous one
+        # holding until then (rounded to physics steps). Covers inference,
+        # DDS transport and the motor driver. Measure the real pipeline and
+        # make sure it sits inside this range.
+        max_command_delay = 0.015
+        # Per-joint encoder zero offset, radians, uniform: the measured joint
+        # angle AND the motor's own PD both see q + offset.
+        joint_offset = 0.02
+        # Motor strength: torque (after the limit) scaled by this per episode.
+        motor_strength_range = [0.9, 1.05]
 
     class termination:
         # Radians of attitude error past which the fall is unrecoverable. The
@@ -699,6 +732,8 @@ class Go2StandCfg(Go2Cfg):
         yaw_momentum_tolerance = 0.002
 
     class scaling(Go2Cfg.scaling):
+        # The actor's measured joint angles, scaled like the true ones.
+        dof_pos_meas = Go2Cfg.scaling.dof_pos
         # Normalize the observed height by the goal, so the critic sees ~1.0
         # when the pose is held.
         base_height = HANDSTAND_HEIGHT
@@ -741,10 +776,15 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
         # forward kinematics implicitly.
         #
         # No velocity command in this task, so "commands" is dropped.
+        # projected_gravity_meas and dof_pos_meas are the true quantities
+        # with the episode's IMU bias and encoder offsets applied (see
+        # Go2StandCfg.sim2real) -- what the robot's sensors would report.
+        # Same sizes and positions as projected_gravity and dof_pos_obs, so a
+        # checkpoint trained on those loads unchanged.
         obs = [
             "base_ang_vel",
-            "projected_gravity",
-            "dof_pos_obs",
+            "projected_gravity_meas",
+            "dof_pos_meas",
             "dof_vel",
             "dof_pos_target",
             # The one non-proprioceptive entry, and deliberate. Without it the
@@ -760,6 +800,16 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
         actions = ["dof_pos_target"]
         add_noise = False
         disable_actions = False
+
+        class noise(Go2RunnerCfg.actor.noise):
+            # Per-step white noise on the actor's observations, physical
+            # units, applied by the runner in training only (keys are obs
+            # names; the inherited gravity_vec never matched one, so gravity
+            # was noise-free). Bias is per episode, in Go2StandCfg.sim2real.
+            projected_gravity_meas = 0.01
+            dof_pos_meas = 0.005
+            base_ang_vel = 0.03
+            dof_vel = 0.05
 
     class critic(Go2RunnerCfg.critic):
         hidden_dims = [128, 64]

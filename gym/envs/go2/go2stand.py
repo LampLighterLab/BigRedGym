@@ -129,6 +129,7 @@ class Go2Stand(Go2):
             [self.cfg.init_state.rot], dtype=torch.float, device=self.device
         )
         self._init_strict_gate_buffers()
+        self._init_sim2real_buffers()
 
         self._target_projected_gravity = torch.tensor(
             [self.cfg.reward_settings.target_projected_gravity],
@@ -615,6 +616,8 @@ class Go2Stand(Go2):
             reset_mask,
         )
         self._drift_settled.masked_fill_(reset_mask, False)
+        self._sample_sim2real(reset_mask)
+        self._update_measurements()
         # Here rather than in _refresh_base_observations, which runs earlier
         # inside super() and is its only caller; doing it here covers the
         # reset path with post-reset state.
@@ -699,7 +702,9 @@ class Go2Stand(Go2):
         self.gate_in = torch.zeros(n, device=self.device)
 
     def _open_gate_step(self):
-        """Start this control step's physics-step extremes afresh."""
+        """Start this control step's physics-step extremes afresh, and the
+        physics-step counter the command latency reads."""
+        self._substep = 0
         self._step_max_body_rate.zero_()
         self._step_max_slip.zero_()
         self._step_min_front_load.fill_(1.0)
@@ -708,6 +713,7 @@ class Go2Stand(Go2):
     def _post_physics_step(self):
         super()._post_physics_step()
         self._track_strict_gate_substep()
+        self._substep += 1
 
     def _track_strict_gate_substep(self):
         """The strict gate's fast conditions, on THIS physics step.
@@ -787,8 +793,93 @@ class Go2Stand(Go2):
         self._gate_hold_s[:] = (self._gate_hold_s + self.dt) * self.gate_in
         torch.maximum(self._gate_best_hold_s, self._gate_hold_s, out=self._gate_best_hold_s)
 
+    # ------------ sim-to-real errors ----------------
+
+    def _init_sim2real_buffers(self):
+        n, a = self.num_envs, self.num_actuators
+        self._attitude_bias_rot = torch.eye(3, device=self.device).repeat(n, 1, 1)
+        self._joint_offset = torch.zeros(n, self.num_dof, device=self.device)
+        self._delay_substeps = torch.zeros(n, 1, dtype=torch.long, device=self.device)
+        self._motor_strength = torch.ones(n, 1, device=self.device)
+        self._substep = 0
+        self.projected_gravity_meas = self.projected_gravity.clone()
+        self.dof_pos_meas = torch.zeros(n, self.num_dof, device=self.device)
+        self._actuator_offset = torch.zeros(n, a, device=self.device)
+
+    def _sample_sim2real(self, reset_mask):
+        """Draw this episode's sensor and actuator errors -- see cfg.sim2real."""
+        s2r = self.cfg.sim2real
+        if not s2r.enabled:
+            return
+        n = int(reset_mask.sum())
+        if n == 0:
+            return
+        dev = self.device
+
+        def uniform(low, high, *shape):
+            return low + (high - low) * torch.rand(*shape, device=dev)
+
+        roll = uniform(-s2r.attitude_bias, s2r.attitude_bias, n)
+        pitch = uniform(-s2r.attitude_bias, s2r.attitude_bias, n)
+        cr, sr, cp, sp = roll.cos(), roll.sin(), pitch.cos(), pitch.sin()
+        zero, one = torch.zeros_like(roll), torch.ones_like(roll)
+        rx = torch.stack((one, zero, zero, zero, cr, -sr, zero, sr, cr), 1).view(n, 3, 3)
+        ry = torch.stack((cp, zero, sp, zero, one, zero, -sp, zero, cp), 1).view(n, 3, 3)
+        self._attitude_bias_rot[reset_mask] = ry @ rx
+
+        self._joint_offset[reset_mask] = uniform(
+            -s2r.joint_offset, s2r.joint_offset, n, self.num_dof
+        )
+        self._actuator_offset[:] = self._joint_offset.index_select(
+            1, self.actuated_dof_indices
+        )
+        max_substeps = int(round(s2r.max_command_delay / self.cfg.sim_dt))
+        self._delay_substeps[reset_mask] = torch.randint(
+            0, max_substeps + 1, (n, 1), device=dev
+        )
+        low, high = s2r.motor_strength_range
+        self._motor_strength[reset_mask] = uniform(low, high, n, 1)
+
+    def _update_measurements(self):
+        """What the robot's sensors report: the true state through this
+        episode's IMU bias and encoder offsets. Actor-side only."""
+        self.projected_gravity_meas[:] = torch.bmm(
+            self._attitude_bias_rot, self.projected_gravity.unsqueeze(-1)
+        ).squeeze(-1)
+        torch.add(self.dof_pos_obs, self._joint_offset, out=self.dof_pos_meas)
+
+    def _compute_torques(self):
+        """The motor's PD, as the real one runs it.
+
+        Three departures from LeggedRobot._compute_torques, all from
+        cfg.sim2real and all zero when it is disabled:
+
+        * command latency -- for the first ``_delay_substeps`` physics steps
+          of a control step the previous target is still in force;
+        * encoder offset -- the motor regulates its MEASURED angle, q + offset;
+        * motor strength -- the delivered torque is scaled after the limit.
+        """
+        act = self.actuated_dof_indices
+        pos = self.dof_pos.index_select(1, act) + self._actuator_offset
+        vel = self.dof_vel.index_select(1, act)
+        default_pos = self.default_dof_pos.index_select(1, act)
+        previous = self.dof_pos_history[:, : self.num_actuators]
+        target = torch.where(
+            self._substep < self._delay_substeps, previous, self.dof_pos_target
+        )
+        torques = (
+            self.p_gains * (target + default_pos - pos)
+            + self.d_gains * (self.dof_vel_target - vel)
+            + self.tau_ff
+        )
+        torques = torch.clip(
+            torques, -self.actuated_torque_limits, self.actuated_torque_limits
+        )
+        return (torques * self._motor_strength).view(self.torques.shape)
+
     def _post_decimation_step(self):
         super()._post_decimation_step()
+        self._update_measurements()
         # Control rate, alongside projected_gravity. super() first, because
         # _push_robots writes root_states and re-syncs the rigid-body tensors
         # that everything below reads. Written in place into buffers allocated

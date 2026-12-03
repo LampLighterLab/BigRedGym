@@ -1279,3 +1279,125 @@ def test_gate_thresholds_are_the_graders():
     assert (gate.base_height, gate.com_height, gate.height_window) == (0.57, 0.56, 0.06)
     assert gate.max_com_speed == 0.25
     assert gate.max_support_error == 0.04
+
+
+# ------------ sim-to-real errors ----------------
+
+
+def _actuator_task(num_envs=1, delay=0, offset=0.0, strength=1.0):
+    """A Go2Stand carrying what _compute_torques reads: 12 joints at zero,
+    kp 60 / kd 3, previous target 0, new target 0.1 on every joint."""
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.num_envs = num_envs
+    task.device = "cpu"
+    task.num_actuators = 12
+    task.num_dof = 12
+    task.actuated_dof_indices = torch.arange(12)
+    task.dof_pos = torch.zeros(num_envs, 12)
+    task.dof_vel = torch.zeros(num_envs, 12)
+    task.default_dof_pos = torch.zeros(1, 12)
+    task.dof_vel_target = torch.zeros(num_envs, 12)
+    task.tau_ff = torch.zeros(num_envs, 12)
+    task.p_gains = torch.full((num_envs, 12), 60.0)
+    task.d_gains = torch.full((num_envs, 12), 3.0)
+    task.actuated_torque_limits = torch.tensor(4 * [23.7, 23.7, 45.43])
+    task.torques = torch.zeros(num_envs, 12)
+    task.dof_pos_history = torch.zeros(num_envs, 36)
+    task.dof_pos_target = torch.full((num_envs, 12), 0.1)
+    task._delay_substeps = torch.full((num_envs, 1), delay, dtype=torch.long)
+    task._actuator_offset = torch.full((num_envs, 12), offset)
+    task._motor_strength = torch.full((num_envs, 1), strength)
+    task._substep = 0
+    return task
+
+
+def test_command_latency_holds_the_previous_target_for_the_delay():
+    task = _actuator_task(delay=3)
+    applied = []
+    for substep in range(6):
+        task._substep = substep
+        applied.append(task._compute_torques()[0, 0].item())
+    # Previous target 0 for three physics steps, then the new 0.1 (6 Nm).
+    assert applied[:3] == [0.0, 0.0, 0.0]
+    assert applied[3:] == pytest.approx([6.0, 6.0, 6.0])
+
+
+def test_no_latency_applies_the_new_target_at_once():
+    task = _actuator_task(delay=0)
+    assert task._compute_torques()[0, 0].item() == pytest.approx(6.0)
+
+
+def test_the_motor_regulates_its_measured_angle():
+    """An encoder reading 0.02 rad high makes the motor hold the joint 0.02
+    low of where it was told -- the real effect of a zero offset."""
+    task = _actuator_task(offset=0.02)
+    assert task._compute_torques()[0, 0].item() == pytest.approx(60.0 * 0.08)
+
+
+def test_motor_strength_scales_the_delivered_torque_after_the_limit():
+    task = _actuator_task(strength=0.9)
+    task.dof_pos_target.fill_(10.0)  # saturates every joint
+    torques = task._compute_torques()[0]
+    torch.testing.assert_close(torques, 0.9 * task.actuated_torque_limits)
+
+
+def test_measured_gravity_is_biased_by_a_small_rotation():
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.num_envs = 256
+    task.num_dof = 12
+    task.num_actuators = 12
+    task.device = "cpu"
+    task.actuated_dof_indices = torch.arange(12)
+    task.cfg.sim_dt = 1.0 / Go2StandCfg.control.desired_sim_frequency
+    target = torch.tensor(Go2StandCfg.reward_settings.target_projected_gravity)
+    task.projected_gravity = target.repeat(256, 1)
+    task.dof_pos_obs = torch.zeros(256, 12)
+    task._init_sim2real_buffers()
+    task._sample_sim2real(torch.ones(256, dtype=torch.bool))
+    task._update_measurements()
+
+    error = torch.acos((task.projected_gravity_meas * task.projected_gravity).sum(1).clamp(max=1.0))
+    bias = Go2StandCfg.sim2real.attitude_bias
+    assert error.max().item() <= math.sqrt(2) * bias + 1e-5
+    assert error.mean().item() > 0.3 * bias, "the bias must actually be drawn"
+    torch.testing.assert_close(
+        task.projected_gravity_meas.norm(dim=1), torch.ones(256), atol=1e-5, rtol=0
+    )
+    offsets = task.dof_pos_meas - task.dof_pos_obs
+    assert offsets.abs().max().item() <= Go2StandCfg.sim2real.joint_offset
+    delays = task._delay_substeps
+    assert delays.min().item() == 0
+    assert delays.max().item() * task.cfg.sim_dt <= Go2StandCfg.sim2real.max_command_delay + 1e-3
+
+
+def test_disabled_sim2real_leaves_the_robot_nominal():
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.cfg.sim2real.enabled = False
+    task.num_envs = 4
+    task.num_dof = 12
+    task.num_actuators = 12
+    task.device = "cpu"
+    task.projected_gravity = torch.randn(4, 3)
+    task.dof_pos_obs = torch.randn(4, 12)
+    task._init_sim2real_buffers()
+    task._sample_sim2real(torch.ones(4, dtype=torch.bool))
+    task._update_measurements()
+    torch.testing.assert_close(task.projected_gravity_meas, task.projected_gravity)
+    torch.testing.assert_close(task.dof_pos_meas, task.dof_pos_obs)
+    assert (task._delay_substeps == 0).all() and (task._motor_strength == 1).all()
+
+
+def test_the_ranges_cover_what_broke_the_released_controller_on_hardware():
+    """Real-world sweep of the 67/100 controller: each of these alone failed
+    most trials. Training must see at least that much of each."""
+    s2r = Go2StandCfg.sim2real
+    assert s2r.enabled
+    assert s2r.attitude_bias >= 0.002
+    assert s2r.max_command_delay >= 0.002
+    assert s2r.joint_offset >= 0.003
+    assert s2r.motor_strength_range[0] <= 0.95
+    low, high = Go2StandCfg.domain_randomization.startup.contact_friction_range
+    assert low <= 0.9 and high >= 1.1 - 1e-9
