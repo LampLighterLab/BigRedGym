@@ -9,7 +9,7 @@
 # # lot when the cell below clones a repo or launches a training run.
 # on_cell_change = "lazy"
 # ///
-"""QGym cloud training as a marimo notebook (runs on MoLab).
+"""BigRedGym cloud training as a marimo notebook (runs on MoLab).
 
 The marimo port of ``notebooks/colab_train.ipynb``: clone/refresh the repo,
 install the locked GPU dependency graph with uv, train, then download the
@@ -65,10 +65,10 @@ def _(mo):
 
 
 @app.cell
-def _(Path, os):
+def _(mo, Path, os):
     # --- environment ---------------------------------------------------------
-    WORK = Path(os.environ.get("QGYM_WORKDIR") or Path.home() / "qgym")
-    REPO = WORK / "QGym"
+    WORK = mo.notebook_dir()
+    REPO = WORK / "BigRedGym"
     WARP_CACHE = WORK / "warp_cache"
     WARP_CACHE.mkdir(parents=True, exist_ok=True)
 
@@ -184,6 +184,31 @@ def _(mo):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md("""
+    **Optional: W&B logging.** Paste your API key below, run the login cell,
+    then set `USE_WANDB`, `WANDB_ENTITY` and `WANDB_PROJECT` in the cell after it.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    wandb_key = mo.ui.text(kind="password", label="W&B API Key (wandb.ai/authorize)", full_width=True)
+    wandb_key
+    return (wandb_key,)
+
+@app.cell
+def _(mo, wandb_key, subprocess, REPO, ENV):
+    mo.stop(not wandb_key.value, mo.md("Paste your W&B key above, then run this cell."))
+    subprocess.run(
+        ["uv", "run", "--frozen", "--extra", "gpu", "--no-dev",
+         "wandb", "login", "--relogin", wandb_key.value],
+        cwd=REPO, env=ENV, check=True
+    )
+    print("wandb login saved to ~/.netrc")
+
 @app.cell
 def _():
     # --- edit, run this cell, then **run the next one** --------------------------
@@ -193,7 +218,11 @@ def _():
     MAX_ITERATIONS = 550
     EXPERIMENT_NAME = ""  # blank -> the task's default
     RESUME = False  # resume the newest run for this experiment (if you stopped a training run)
-    USE_WANDB = False  # don't worry about this for now, we'll go over it later in the course.
+    USE_WANDB = False
+
+    #WANDB Flags needed for sign-in
+    WANDB_ENTITY = "" # enter your W&B username if you enable the flag
+    WANDB_PROJECT = "" # enter your W&B project name that you want to save to
     return (
         DEVICE,
         EXPERIMENT_NAME,
@@ -202,6 +231,8 @@ def _():
         RESUME,
         TASK,
         USE_WANDB,
+        WANDB_ENTITY,
+        WANDB_PROJECT
     )
 
 
@@ -216,6 +247,8 @@ def _(
     RESUME,
     TASK,
     USE_WANDB,
+    WANDB_ENTITY,
+    WANDB_PROJECT,
     subprocess,
 ):
     # --- run this cell to train the policy! notice the outputs, what do you think they mean? --------------------------
@@ -228,7 +261,15 @@ def _(
         _cmd += ["--experiment_name", EXPERIMENT_NAME.strip()]
     if RESUME:
         _cmd += ["--resume"]
-    if not USE_WANDB:
+    if USE_WANDB:
+        # The repo only checks entity/project against None, so "" would slip
+        # through as "enabled" -- catch it here with a readable message.
+        if not (WANDB_ENTITY.strip() and WANDB_PROJECT.strip()):
+            raise ValueError(
+                "USE_WANDB is True: set WANDB_ENTITY and WANDB_PROJECT in the cell above"
+            )
+        _cmd += ["--wandb_entity", WANDB_ENTITY, "--wandb_project", WANDB_PROJECT]
+    else:
         _cmd += ["--disable_wandb"]
 
     print(" ".join(_cmd), "\n", flush=True)
@@ -319,7 +360,7 @@ def _(Path, RUNS_TO_ZIP, WORK, iteration, mo, runs, zipfile):
         if _missing:
             raise RuntimeError(f"no such run(s): {sorted(_missing)}")
 
-    _name = f"{_picked[0].name}.zip" if len(_picked) == 1 else "qgym_checkpoints.zip"
+    _name = f"{_picked[0].name}.zip" if len(_picked) == 1 else "bigredgym_checkpoints.zip"
     _zip = WORK / "exports" / _name
     _zip.parent.mkdir(parents=True, exist_ok=True)
 
