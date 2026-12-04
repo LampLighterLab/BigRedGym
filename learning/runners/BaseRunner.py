@@ -22,7 +22,7 @@ class BaseRunner:
         self.reward_functions = {
             method.replace("_reward_", ""): getattr(self.env, method)
             for method in dir(self.env)
-            if callable(getattr(self.env, method)) and method.startswith("_reward_")
+            if method.startswith("_reward_") and callable(getattr(self.env, method))
         }
 
     def _set_up_alg(self):
@@ -74,6 +74,8 @@ class BaseRunner:
 
     def get_noisy_obs(self, obs_list, noise_dict):
         observation = self.get_obs(obs_list)
+        if getattr(self.env, "robustness_enabled", False):
+            return self.env.corrupt_actor_observation(obs_list, observation)
         return observation + self.get_noise(obs_list, noise_dict)
 
     def get_obs(self, obs_list):

@@ -85,6 +85,125 @@ Offline utility tests cover these mappings using synthetic messages. They do
 not establish hardware behavior or compatibility with an older checkpoint's
 controller semantics.
 
+## Go2 handstand course testing
+
+### Export a fresh PPO run
+
+Train `go2handstand` using the [README training command](README.md#train-the-go2-handstand-from-scratch).
+Then export the run with the standard Go2 exporter:
+
+```bash
+uv run --frozen python scripts/export_go2_policy.py --task go2handstand --name handstand_v1
+```
+
+This selects the latest run containing a checkpoint. Pass `--run_name` with
+the exact folder name under `logs/go2handstand/` to select a specific run.
+The export writes `logs/policies/handstand_v1/` and checks the saved run's
+observation layout, scaling, gains, and nominal posture. The actor uses angular
+velocity, projected gravity, joint position and velocity, and the previous
+applied target. The curriculum stage is available to the critic during training.
+
+For a supervised test, run the hold-only diagnostic described below first.
+After staff have confirmed the robot's IMU frame, timing, motor limits, and
+recovery, the PPO runner can be launched from a Linux machine with the Unitree
+SDK and CycloneDDS setup above. Replace `eth0` with the robot-facing interface.
+
+```bash
+uv run --frozen --extra unitree_sdk python -m go2_deploy.deploy \
+  eth0 --bundle logs/policies/handstand_v1
+```
+
+Press **A** once from a standing `RECOVERY` pose. The runner checks that
+LowState is fresh and the robot is upright before taking control. It briefly
+holds the measured stance, ramps to a shallow crouch, and starts the policy
+after 250 ms of continuous stationary tracking. If the crouch cannot settle
+within five seconds, it requests recovery. Preparation uses the 60/5 gains
+from Unitree's public stand example, with a bounded bias to compensate for
+load-induced tracking error. The first policy command returns to the training
+gains, with target position subject to the same joint, slew, and model effort
+limits. **X** requests an emergency stop
+and **Y** requests shutdown.
+
+The PPO command loop uses 100 Hz, matching the Go2 handstand training config
+and the staff runner's default. Go2Trot has a separate 50 Hz simulation
+config. For startup validation, MuJoCo can integrate at 500 Hz while applying
+new PPO targets at 100 Hz. During the hardware test, LowState arrived near 500 Hz. Unitree's
+[public Go2 low-level stand example](https://github.com/unitreerobotics/unitree_sdk2_python/blob/master/example/go2/low_level/go2_stand_example.py)
+also uses a 2 ms command interval. The public
+[SportClient](https://github.com/unitreerobotics/unitree_sdk2/blob/main/include/unitree/robot/go2/sport/sport_client.hpp)
+exposes the built-in HandStand call, but its internal policy update rate is
+undocumented there.
+
+The runner reports the selected snapshot age, policy inference time, and
+snapshot age before publication. An expired command is discarded, with one
+retry from a fresh snapshot. A failed retry triggers recovery. The single-button
+sequence has been exercised offline and requires hardware validation.
+
+### Hybrid controller from PR #26
+
+The policy-specific entry point is
+[`go2handstand.py`](go2_deploy/custom_implementation/go2handstand.py).
+`CustomDeployConfig` declares the observation order and sizes. The three
+template hooks initialize per-controller buffers, consume timestamped telemetry
+on each control cycle, and return the channels from a single observation
+snapshot.
+
+| Observation, in policy order | Length | Value |
+| --- | ---: | --- |
+| `projected_gravity` | 3 | Unit gravity vector in the body frame |
+| `base_ang_vel` | 3 | Calibrated body-frame gyro |
+| `dof_pos_obs` | 12 | Joint positions relative to the bundle's nominal pose |
+| `dof_vel` | 12 | Joint velocities divided by the per-joint speed limits |
+| `handstand_previous_target` | 12 | Last successfully published target relative to nominal, divided by 2 |
+| `handstand_elapsed` | 1 | Elapsed policy steps times 0.02 seconds, divided by 8 seconds |
+| `handstand_com` | 4 | Estimated center-of-mass height divided by 0.6 and three world-frame velocity components |
+
+The hook returns all 47 channels with observation scales of 1.0. The policy
+uses no joystick velocity inputs. It outputs 12 joint position offsets in
+FL/FR/RL/RR order, with hip, thigh, and calf per leg. The runner multiplies
+the offsets by 2 radians per unit, adds the checkpoint's nominal pose, and
+applies joint and per-cycle slew limits before reordering for Unitree. The
+policy runs at 50 Hz with EMA disabled and fixed Kp 60 and Kd 3. Successful
+publication advances the phase and updates the previous-target observation.
+
+Export the complete hybrid controller with the pinned release checkpoint and
+matching trajectory:
+
+```bash
+uv run --frozen python go2_deploy/custom_implementation/go2handstand.py \
+  --checkpoint /path/to/capture_checkpoint.pt \
+  --reference /path/to/trajectory.npz \
+  --export-bundle /path/to/new_handstand_bundle
+```
+
+On the Linux machine running deployment, follow Setup above for the Unitree SDK
+and CycloneDDS. Replace `eth0` with the network interface connected to the robot.
+Run the hold-only command diagnostic first. It uses encoder feedback and runs
+without a policy bundle or IMU calibration.
+
+```bash
+uv run --frozen --extra unitree_sdk python -m go2_deploy.deploy eth0 --command-check
+```
+
+Use B to enter the intermediate hold and A to request activation. X requests
+emergency stop and Y requests shutdown. End the diagnostic before starting
+the handstand runner.
+
+The generated calibration is for model preflight. Confirm IMU alignment and
+timing, initial height, foot-force calibration, motor limits, and recovery on
+the test robot before enabling the policy. Set `GO2_HANDSTAND_CALIBRATION` to the
+staff-confirmed calibration on the machine running deployment.
+
+```bash
+GO2_HANDSTAND_CALIBRATION=/path/to/staff-confirmed-calibration.json \
+  uv run --frozen --extra unitree_sdk python -m go2_deploy.deploy \
+  eth0 --task go2handstand_hybrid --bundle /path/to/new_handstand_bundle
+```
+
+The runner supplies timestamped LowState samples, bounds outgoing targets, and
+reports publication results back to the policy. Use B to establish a stationary
+hold before requesting policy activation with A. Run logs are under `logs/deploy/`.
+
 ## Deployment
 
 If anything goes wrong, the emergency stop on the wireless controller is X or the enter key in the terminal.
