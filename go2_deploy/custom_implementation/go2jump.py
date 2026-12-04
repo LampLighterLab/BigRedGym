@@ -58,9 +58,9 @@ _RESERVED_BUTTONS = frozenset({"A", "X", "F1", "Up", "Down", "Left", "Right"})
 
 
 class Go2Jump(CustomConfig):
-    """47-input V36 interface for 100 Hz control with a 95 ms action EMA.
+    """47-input jump interface for 100 Hz control with unfiltered residuals.
 
-    V36 uses nominal PD gains of 80/2 in simulation and 30/2 in deployment.
+    The v0.3 candidate uses nominal PD gains of 30/2 in both domains.
     These hooks do not check sensor freshness, physical readiness or touchdown.
     No motor, SDK, handler or thread operations are performed here.
 
@@ -93,6 +93,10 @@ class Go2Jump(CustomConfig):
     hook; callers must explicitly validate before startup. No cfg is modified.
     """
 
+    CONTROL_HZ = 100
+    KP = 30.0
+    KD = 2.0
+    EMA_ENABLED = False
     task_name = "go2jump"
     obs_vector = list(_OBS_SIZES)
     custom_obs_sizes = {
@@ -181,19 +185,17 @@ class Go2Jump(CustomConfig):
         self.validate_bindings()
         cfg = controller.cfg
         for name, expected in {
-            "ctrl_freq": 100.0,
-            "kp": 30.0,
-            "kd": 2.0,
-            "ema_time_const": 0.095,
-            "ema_smoothing_factor": -math.expm1(-0.01 / 0.095),
+            "ctrl_freq": self.CONTROL_HZ,
+            "kp": self.KP,
+            "kd": self.KD,
         }.items():
             value = getattr(cfg, name)
             if not math.isfinite(value) or not math.isclose(
                 value, expected, rel_tol=1e-12, abs_tol=1e-12
             ):
                 raise ValueError(f"go2jump requires {name}={expected}")
-        if cfg.exp_moving_avg is not True:
-            raise ValueError("go2jump requires exp_moving_avg=True")
+        if cfg.exp_moving_avg is not self.EMA_ENABLED:
+            raise ValueError("go2jump requires exp_moving_avg=False")
         if controller.kp_mult != 1.0 or controller.kd_mult != 1.0:
             raise ValueError("go2jump requires kp_mult=kd_mult=1")
         if cfg.task_name != self.task_name or cfg.custom_impl is not self:

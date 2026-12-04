@@ -503,7 +503,12 @@ class Go2Jump(Go2Trot):
 
     def _pre_decimation_step(self):
         if self._deploy_aligned:
-            self.dof_pos_target.lerp_(self.raw_dof_pos_target, self.action_ema_alpha)
+            if getattr(self.cfg.control, "action_ema_enabled", True):
+                self.dof_pos_target.lerp_(
+                    self.raw_dof_pos_target, self.action_ema_alpha
+                )
+            else:
+                self.dof_pos_target.copy_(self.raw_dof_pos_target)
         # Pulses live for a complete control step, not one physics substep.
         self._apex_pulse.zero_()
         self._landing_pulse.zero_()
@@ -545,8 +550,7 @@ class Go2Jump(Go2Trot):
         if scheduled.any():
             if self._scheduled_training_trigger == "permissive":
                 self.rearm(scheduled)
-                low, high = self.cfg.jump.goal_height_range
-                goals = torch.empty_like(self.goal_height).uniform_(low, high)
+                goals = self._sample_scheduled_goals()
                 self.set_pending_goal(scheduled, goals)
                 self._accept_trigger(scheduled, self.pending_goal_height)
             else:
@@ -556,8 +560,7 @@ class Go2Jump(Go2Trot):
                 unready = scheduled & ~self.ready
                 if ready.any():
                     self.rearm(ready)
-                    low, high = self.cfg.jump.goal_height_range
-                    goals = torch.empty_like(self.goal_height).uniform_(low, high)
+                    goals = self._sample_scheduled_goals()
                     self.set_pending_goal(ready, goals)
                     self._accept_trigger(ready, self.pending_goal_height)
                 # Consume the one scheduled attempt without arming or resetting
@@ -565,6 +568,15 @@ class Go2Jump(Go2Trot):
                 if unready.any():
                     self.outcome[unready] = 4
                     self._auto_consumed |= unready
+
+    def _sample_scheduled_goals(self):
+        heights = getattr(self.cfg.jump, "scheduled_goal_heights", None)
+        if heights is None:
+            return torch.empty_like(self.goal_height).uniform_(
+                *self.cfg.jump.goal_height_range
+            )
+        index = torch.randint(len(heights), self.goal_height.shape, device=self.device)
+        return self.goal_height.new_tensor(heights)[index]
 
     def _jump_measurements(self):
         force = self.contact_forces.norm(dim=-1)

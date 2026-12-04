@@ -157,6 +157,7 @@ def test_exact_47_observation_values_against_custom_deployment(aligned):
     env = aligned
     impl = DeployJump()
     cfg = DeployConfig(impl)
+    cfg.exp_moving_avg = False
     c = SimpleNamespace(
         cfg=cfg,
         kp_mult=1.0,
@@ -419,3 +420,22 @@ def test_invalid_raw_action_fails_before_mutation(aligned, command):
         aligned.set_state("dof_pos_target", command)
     assert not aligned.raw_dof_pos_target.any()
     assert not aligned.dof_pos_target.any()
+
+
+def test_registered_controller_profiles_and_training_goals():
+    impl = DeployJump()
+    candidate, candidate_runner = task_registry.get_cfgs("go2jump")
+    reference, reference_runner = task_registry.get_cfgs("go2jump_sim_reference")
+    for cfg, kp, ema in ((candidate, impl.KP, impl.EMA_ENABLED), (reference, 80, True)):
+        assert cfg.control.stiffness == dict.fromkeys(("hip", "thigh", "calf"), kp)
+        assert cfg.control.damping == dict.fromkeys(("hip", "thigh", "calf"), impl.KD)
+        assert cfg.control.action_ema_enabled is ema
+        assert cfg.control.ctrl_frequency == impl.CONTROL_HZ
+        assert cfg.control.desired_sim_frequency == 200
+        assert cfg.jump.scheduled_goal_heights == (0.45, 0.50)
+        assert cfg.domain_randomization.episode.scale_ranges == {
+            "p_gains": [0.9, 1.1],
+            "d_gains": [0.8, 1.2],
+        }
+    assert reference.control.action_ema_tau == 0.095
+    assert candidate_runner.actor.frequency == reference_runner.actor.frequency == 100

@@ -109,25 +109,31 @@ class Go2JumpAlignedCfg(Go2JumpCfg):
 
     class control(Go2JumpCfg.control):
         ctrl_frequency = 100
-        desired_sim_frequency = 200
-        # Simulation gains intentionally differ from deployment's 30/2 default.
-        stiffness = {"hip": 80.0, "thigh": 80.0, "calf": 80.0}
-        damping = {"hip": 2.0, "thigh": 2.0, "calf": 2.0}
+        action_ema_enabled = True
         action_ema_tau = 0.095
         gait_freq = [2.0, 2.0]
 
     class jump(Go2JumpCfg.jump):
         controller_contract = "deploy_v1"
+        scheduled_goal_heights = (0.45, 0.50)
         auto_trigger_delay = 0.3
         # Measured zero-residual standing body-origin height, not COM or reset z.
         standing_height = 0.319
         stable_height_tolerance = 0.04
 
 
+class Go2JumpHardwareCfg(Go2JumpAlignedCfg):
+    """Raw residuals with matched nominal training and onboard PD gains."""
+
+    class control(Go2JumpAlignedCfg.control):
+        stiffness = {"hip": 30.0, "thigh": 30.0, "calf": 30.0}
+        action_ema_enabled = False
+
+
 class Go2JumpAlignedRunnerCfg(Go2JumpRunnerCfg):
     class submission:
         seed = 17
-        total_updates = 2000
+        total_updates = 1000
         save_interval = 100
 
     class actor(Go2JumpRunnerCfg.actor):

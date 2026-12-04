@@ -1,4 +1,4 @@
-"""Train the v0.2 Go2 jump policy in one continuous PPO run."""
+"""Train the v0.3 Go2 jump policy in one continuous PPO run."""
 
 import argparse
 from copy import deepcopy
@@ -54,16 +54,19 @@ def finite_state(value):
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def train_from_scratch(plan, *, smoke):
-    env_cfg, runner_cfg = deepcopy(task_registry.get_cfgs(TASK))
-    label = f"v36-v02-{'smoke-' if smoke else ''}{uuid4().hex[:12]}"
+def train_from_scratch(plan, *, smoke, experiment="B"):
+    task = TASK if experiment == "B" else "go2jump_sim_reference"
+    env_cfg, runner_cfg = deepcopy(task_registry.get_cfgs(task))
+    label = f"v03-{experiment}-{'smoke-' if smoke else ''}{uuid4().hex[:12]}"
     if smoke:
         runner_cfg.algorithm.rollout_size = plan.worlds * 32
         runner_cfg.algorithm.batch_size = plan.worlds * 16
 
     args = [
         "--task",
-        TASK,
+        task,
+        "--experiment_name",
+        task,
         "--device",
         plan.device,
         "--backend",
@@ -89,8 +92,10 @@ def train_from_scratch(plan, *, smoke):
             raise RuntimeError(f"Incorrect initial iteration or readiness gate: {run}")
         metadata = {
             "study_kind": "scheduled_trigger_readiness_fresh",
-            "recipe": "v36-continuous-v02",
+            "recipe": "v36-controller-v03",
             "smoke": smoke,
+            "experiment": experiment,
+            "task": task,
             "branch": "concave_launch",
             "launch_score_form": runner.env.launch_score_form,
             "launch_exit_mode": runner.env.launch_exit_mode,
@@ -113,6 +118,9 @@ def train_from_scratch(plan, *, smoke):
     if saved["iter"] != runner.it or not finite_state(saved):
         raise RuntimeError(f"Invalid iteration or nonfinite checkpoint: {endpoint}")
     print(f"Final checkpoint: {endpoint}")
+    if experiment == "A":
+        print("Simulation reference only.")
+        return
     print(
         f"Export: python -m scripts.export_go2_policy --task {TASK} "
         f"--run_name {run.name} --name {label}"
@@ -128,11 +136,17 @@ def main():
         choices=("cpu", "cuda:0"),
         help="Run ten continuous updates with four worlds (default: CPU).",
     )
+    parser.add_argument(
+        "--experiment",
+        choices=("A", "B"),
+        default="B",
+        help="A: simulation reference; B: hardware-compatible controller (default).",
+    )
     args = parser.parse_args()
     plan = training_plan(args.smoke)
     if plan.device.startswith("cuda") and not torch.cuda.is_available():
         parser.error("V36 requires CUDA and MuJoCo Warp. Use --smoke for a CPU check.")
-    train_from_scratch(plan, smoke=args.smoke is not None)
+    train_from_scratch(plan, smoke=args.smoke is not None, experiment=args.experiment)
 
 
 if __name__ == "__main__":

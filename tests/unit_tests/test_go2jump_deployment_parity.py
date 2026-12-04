@@ -4,7 +4,6 @@ No SDK or MainController is constructed. This is numerical interface parity,
 not motor safety or evidence of a learned jump.
 """
 
-import math
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -13,7 +12,7 @@ import torch
 from go2_deploy.rl_controller import RLController
 from go2_deploy.utility.deploy_utility import action_to_lowcmd, lowstate_to_obs
 from gym.envs.base.domain_randomization import apply_domain_randomization_override
-from gym.envs.go2.go2jump_config import Go2JumpAlignedCfg, Go2JumpAlignedRunnerCfg
+from gym.envs.go2.go2jump_config import Go2JumpHardwareCfg, Go2JumpAlignedRunnerCfg
 from gym.utils.task_registry import task_registry
 from tests.unit_tests.test_go2jump_deployment import controller, tick
 
@@ -36,7 +35,7 @@ def _lowstate_from_task(env):
 
 
 def test_two_operator_cycles_match_deployment_observations_and_applied_actions():
-    cfg, runner_cfg = deepcopy((Go2JumpAlignedCfg(), Go2JumpAlignedRunnerCfg()))
+    cfg, runner_cfg = deepcopy((Go2JumpHardwareCfg(), Go2JumpAlignedRunnerCfg()))
     cfg.env.num_envs = 1
     cfg.seed = 17
     cfg.push_robots.toggle = False
@@ -51,7 +50,8 @@ def test_two_operator_cycles_match_deployment_observations_and_applied_actions()
     )
     policy = RLController(custom.cfg, policy=lambda obs: obs[:12])
     mask = torch.ones(1, dtype=torch.bool)
-    alpha = -math.expm1(-env.dt / 0.095)
+    assert not cfg.control.action_ema_enabled and not custom.cfg.exp_moving_avg
+    assert (env.p_gains == custom.cfg.kp).all() and (env.d_gains == custom.cfg.kd).all()
     try:
         env.set_interactive_mode(True)
         torch.testing.assert_close(env.phase, torch.zeros_like(env.phase))
@@ -87,7 +87,7 @@ def test_two_operator_cycles_match_deployment_observations_and_applied_actions()
             torch.testing.assert_close(env.dof_pos_target, old_applied)
             scaled = policy.act(raw[0])
             custom.last_action[1] = custom.last_action[0].clone()
-            custom.last_action[0] = alpha * scaled + (1 - alpha) * custom.last_action[1]
+            custom.last_action[0] = scaled
             env.step()
             torch.testing.assert_close(
                 env.dof_pos_target[0], custom.last_action[0], rtol=2e-6, atol=2e-7

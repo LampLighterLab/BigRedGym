@@ -38,6 +38,7 @@ config_dict = {
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
     "Go2JumpCfg": ".go2.go2jump_config",
+    "Go2JumpHardwareCfg": ".go2.go2jump_config",
     "Go2JumpAlignedCfg": ".go2.go2jump_config",
 }
 
@@ -93,7 +94,12 @@ task_dict = {
     "psd_pendulum": ["Pendulum", "PendulumPSDCfg", "PendulumPSDRunnerCfg"],
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
-    "go2jump": ["Go2Jump", "Go2JumpAlignedCfg", "Go2JumpAlignedRunnerCfg"],
+    "go2jump": ["Go2Jump", "Go2JumpHardwareCfg", "Go2JumpAlignedRunnerCfg"],
+    "go2jump_sim_reference": [
+        "Go2Jump",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
 }
 
 

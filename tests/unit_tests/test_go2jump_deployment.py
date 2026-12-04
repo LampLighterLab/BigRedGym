@@ -18,6 +18,7 @@ from go2_deploy.utility.import_custom_impl import load_custom_impl
 def controller(impl=None):
     impl = load_custom_impl("go2jump") if impl is None else impl
     cfg = DeployConfig(impl)
+    cfg.exp_moving_avg = False
     c = SimpleNamespace(
         cfg=cfg,
         obs_vec_size=47,
@@ -165,9 +166,7 @@ def test_action_residual_scaling_nominal_and_canonical_mapping_without_sdk():
         ("ctrl_freq", 50),
         ("kp", 80),
         ("kd", 3),
-        ("exp_moving_avg", False),
-        ("ema_time_const", 0.1),
-        ("ema_smoothing_factor", 0.1),
+        ("exp_moving_avg", True),
         ("kp", float("nan")),
     ],
 )
@@ -617,3 +616,11 @@ def test_invalid_axis_settings_fail_update_and_direct_observation(name, value):
     assert c.jump_last_time is None and c.jump_phase_origin is None
     with pytest.raises(ValueError, match=name):
         deploy_utility.lowstate_to_obs(c, message())
+
+
+def test_disabled_filter_ignores_unused_ema_coefficients():
+    c = controller()
+    c.cfg.ema_time_const = 0.1
+    c.cfg.ema_smoothing_factor = 0.1
+    enable(c)
+    assert c.jump_armed

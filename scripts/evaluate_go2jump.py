@@ -825,6 +825,9 @@ def main():
     parser.add_argument("--load_run", required=True)
     parser.add_argument("--checkpoint", type=int, required=True)
     parser.add_argument("--device", required=True)
+    parser.add_argument(
+        "--task", choices=("go2jump", "go2jump_sim_reference"), default="go2jump"
+    )
     parser.add_argument("--protocol", choices=("manual", "scheduled"), default="manual")
     parser.add_argument("--original_cfg", action="store_true")
     parser.add_argument("--seed", type=int, default=123)
@@ -847,13 +850,13 @@ def main():
         parser.error("use cpu or cuda[:index] for MuJoCo CPU or Warp")
     import gym.envs  # noqa: F401
 
-    task_source = Path(inspect.getfile(task_registry.get_task_class("go2jump")))
+    task_source = Path(inspect.getfile(task_registry.get_task_class(args.task)))
     task_source_hash = hashlib.sha256(task_source.read_bytes()).hexdigest()
     env_cfg, train_cfg = copy.deepcopy(
         task_registry.get_cfgs(
-            "go2jump",
+            args.task,
             original_cfg=args.original_cfg,
-            experiment_name="go2jump",
+            experiment_name=args.task,
             load_run=args.load_run,
         )
     )
@@ -870,7 +873,7 @@ def main():
         parser.error(f"seconds must be finite and >= {max(7.0, minimum)}")
     path = Path(
         get_load_path(
-            name="go2jump",
+            name=args.task,
             load_run=args.load_run,
             checkpoint=args.checkpoint,
         )
@@ -911,7 +914,7 @@ def main():
     train_cfg.log_dir = None
     task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
     set_seed(args.seed)
-    env = task_registry.make_env("go2jump", env_cfg, args.device, True, "mujoco")
+    env = task_registry.make_env(args.task, env_cfg, args.device, True, "mujoco")
     try:
         # Constructor has no active event; select before any evaluation reset.
         restore_launch_runtime(
