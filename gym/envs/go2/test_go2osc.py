@@ -2,16 +2,32 @@ import math
 from types import SimpleNamespace
 
 import torch
+import pytest
 
 from gym.envs.go2.go2osc import Go2Osc
+from gym.envs.go2.go2 import Go2
 from gym.envs.go2.go2osc_config import Go2OscCfg
 from gym.envs.go2.go2_config import Go2RunnerCfg
+from gym.envs.go2.go2osc_config import Go2OscRunnerCfg
 from gym.envs.go2.gait_phase_controller import (
     RandomizedGaitPhaseController,
     has_continuous_stance,
     sample_supported_offsets,
 )
 from gym.utils.task_registry import task_registry, select_backend
+from gym.utils.helpers import class_to_dict
+
+
+def test_yaw_tracking_uses_squared_normalized_error_once():
+    cfg = Go2OscCfg()
+    task = SimpleNamespace(
+        commands=torch.tensor([[0.0, 0.0, 0.6]]),
+        base_ang_vel=torch.zeros(1, 3),
+        cfg=cfg,
+    )
+    task._sqrdexp = lambda value: Go2._sqrdexp(task, value)
+    expected = math.exp(-((0.6 / 2.5) ** 2) / cfg.reward_settings.tracking_sigma)
+    assert Go2._reward_tracking_ang_vel(task).item() == pytest.approx(expected)
 
 
 def test_random_phase_targets_change_without_phase_jumps():
@@ -74,6 +90,22 @@ def test_force_reward_remains_finite_under_contact_impulse():
     assert torch.isfinite(Go2Osc._reward_force_vector_tracking(task)).all()
 
 
+def test_vector_force_target_remains_world_up_when_body_tilts():
+    cfg = Go2OscCfg()
+    task = SimpleNamespace(
+        _backend=SimpleNamespace(link_mass=torch.ones(1, 1)),
+        contact_forces=torch.tensor([[[0.0, 0.0, 9.81 / 4]] * 4]),
+        feet_indices=torch.arange(4),
+        base_quat=torch.tensor([[math.sin(math.pi / 8), 0.0, 0.0,
+                                 math.cos(math.pi / 8)]]),
+        base_lin_vel=torch.zeros(1, 3),
+        commands=torch.zeros(1, 3),
+        target_grf=torch.full((1, 4), 0.25),
+        cfg=cfg,
+    )
+    assert Go2Osc._reward_force_vector_tracking(task).item() == pytest.approx(0.0)
+
+
 def test_oscillator_integration():
 
     cfg = Go2OscCfg()
@@ -102,6 +134,24 @@ def test_oscillator_integration():
         assert torch.isfinite(env.phase).all()
         assert torch.isfinite(env.measured_grf).all()
         assert torch.isfinite(env._reward_force_vector_tracking()).all()
+        weights = class_to_dict(Go2OscRunnerCfg.critic.reward.weights)
+        positive_terms = {
+            "tracking_lin_vel", "tracking_ang_vel", "min_base_height",
+            "orientation", "ang_vel_xy",
+        }
+        total_rate = torch.zeros(env.num_envs)
+        for name, weight in weights.items():
+            if weight == 0:
+                continue
+            value = getattr(env, f"_reward_{name}")()
+            assert value.shape == (env.num_envs,)
+            assert torch.isfinite(value).all(), name
+            if name in positive_terms:
+                assert (value >= 0).all(), name
+            else:
+                assert (value <= 0).all(), name
+            total_rate += weight * value
+        assert (total_rate <= 12.52 + 1e-5).all()
         assert env.proprio_history.shape == (2, 336)
         env.cfg.estimator_sensors.add_noise = False
         env.dof_pos_target.fill_(0.1)

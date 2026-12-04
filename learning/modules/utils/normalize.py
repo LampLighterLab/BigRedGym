@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import math
 
 
 class RunningMeanStd(nn.Module):
@@ -26,22 +27,21 @@ class RunningMeanStd(nn.Module):
         tot_count = running_count + batch_count
         delta = batch_mean - running_mean
 
-        if running_count > 1e2 and abs(running_count - batch_count) < 10:
-            new_mean = (
-                (running_count * running_var) * (batch_count * batch_var)
-            ) / tot_count
-        else:
-            new_mean = running_mean + (delta * batch_count) / tot_count
+        new_mean = running_mean + (delta * batch_count) / tot_count
         m_a = running_var * running_count
         m_b = batch_var * batch_count
         M2 = m_a + m_b + (delta**2 * running_count * batch_count) / tot_count
-        new_var = M2 / (tot_count - 1)
+        new_var = M2 / tot_count
         return new_mean, new_var, tot_count
 
     def forward(self, input):
         if self.training:
-            mean = input.mean(tuple(range(input.dim() - 1)))
-            var = input.var(tuple(range(input.dim() - 1)))
+            axes = tuple(range(input.dim() - 1))
+            # Accumulate moments in float64 so one large but finite simulator
+            # state cannot overflow a float32 variance estimate.
+            sample = input.double()
+            mean = sample.mean(axes)
+            var = sample.var(axes, unbiased=False)
             (
                 self.running_mean,
                 self.running_var,
@@ -52,13 +52,13 @@ class RunningMeanStd(nn.Module):
                 self.count,
                 mean,
                 var,
-                input.size()[0],
+                math.prod(input.shape[:-1]),
             )
 
         current_mean = self.running_mean
         current_var = self.running_var
 
-        y = (input - current_mean.float()) / torch.sqrt(
-            current_var.float() + self.epsilon
+        y = (input.double() - current_mean) / torch.sqrt(
+            current_var.clamp_min(0) + self.epsilon
         )
-        return y
+        return y.clamp(-10.0, 10.0).to(input.dtype)

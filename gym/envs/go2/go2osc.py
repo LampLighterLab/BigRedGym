@@ -4,7 +4,6 @@ import math
 from gym.envs.go2.go2 import Go2
 from gym.envs.go2.go2_oscillators import phase_rate, step, desired_force
 from gym.utils.sampling import masked_update
-from gym.utils.torch_quat import quat_rotate_inverse
 from gym.envs.go2.gait_phase_controller import sample_supported_offsets
 
 class Go2Osc(Go2):
@@ -201,10 +200,6 @@ class Go2Osc(Go2):
         world_force = (
             self.contact_forces[:, self.feet_indices, :] / weight[:, None, :]
         ).clamp(-3.0, 3.0)
-        body_force = quat_rotate_inverse(
-            self.base_quat[:, None, :].expand(-1, 4, -1).reshape(-1, 4),
-            world_force.reshape(-1, 3),
-        ).reshape(-1, 4, 3).clamp(-3.0, 3.0)
         velocity_error = (
             self.commands[:, :2] - self.base_lin_vel[:, :2]
         ).clamp(-5.0, 5.0)
@@ -221,5 +216,19 @@ class Go2Osc(Go2):
         desired_horizontal = desired_horizontal * (
             limit / desired_horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         ).clamp(max=1.0)
-        target = torch.cat((desired_horizontal, self.target_grf[:, :, None]), dim=-1)
-        return -(body_force - target).square().mean(dim=(1, 2))
+        # Foot contact forces and vertical GRF are in world coordinates. Rotate
+        # only the commanded horizontal direction by heading so that a tilted
+        # torso does not turn the desired upward force into a sideways force.
+        x, y, z, w = self.base_quat.unbind(dim=-1)
+        yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
+        cos_yaw, sin_yaw = yaw.cos()[:, None], yaw.sin()[:, None]
+        forward, lateral = desired_horizontal.unbind(dim=-1)
+        horizontal_world = torch.stack(
+            (cos_yaw * forward - sin_yaw * lateral,
+             sin_yaw * forward + cos_yaw * lateral),
+            dim=-1,
+        )
+        target_world = torch.cat(
+            (horizontal_world, self.target_grf[:, :, None]), dim=-1
+        )
+        return -(world_force - target_world).square().mean(dim=(1, 2))

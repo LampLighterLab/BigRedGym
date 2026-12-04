@@ -22,7 +22,10 @@ normalization. PPO training starts with Gaussian action standard deviation
 The critic has **69 inputs** and ELU hidden layers `128 → 64`, followed by
 one value output. It receives true base height, true body-frame linear
 velocity, measured GRF and target GRF as privileged training inputs. Its
-running-mean normalization is enabled. Supervised estimator losses use the
+running-mean normalization is enabled. Its running moments count every
+environment sample in each rollout and use float64 accumulation; normalized
+critic inputs are clipped to ±10 before the value network. Supervised
+estimator losses use the
 simulator's true body-frame planar velocity and measured vertical foot forces,
 with smooth L1 loss to limit the effect of brief simulation outliers. The
 coefficients are **1.0** for velocity loss and **4.0** for GRF loss. Velocity
@@ -101,15 +104,19 @@ schedule above.
 Every listed weight is multiplied by the **0.02 s** control period. Ordinary
 terms are omitted on a termination step; the terminal term applies then.
 Zero-weight inherited terms are removed before training.
+The logger divides accumulated reward by episode duration, so
+`rewards/total_rewards` is an average **reward rate**, not a sum over the
+episode. Under these weights its positive ceiling is **12.52 per second**;
+penalties can make it much lower or negative.
 
 | Term | Weight | Measurement |
 | --- | ---: | --- |
 | `force_tracking` | 4.0 | Negative mean squared error of measured versus desired vertical force, across four feet, in body-weight fractions. Measured force is capped at 3 body weights per foot to bound contact spikes. The desired force is zero during swing. |
-| `force_vector_tracking` | 0.5 | Negative mean squared error of simulator body-frame 3D foot forces against a phase-weighted target, in body-weight fractions. Measured vector components are capped to ±3 body weights. Its vertical component is the existing sinusoidal target. Horizontal force asks for acceleration proportional to commanded minus true planar velocity (gain 2.0/s), capped at 0.3 times each foot's vertical target, below the minimum randomized friction coefficient 0.4. True velocity and force are used only for this training reward; they are not actor inputs. |
+| `force_vector_tracking` | 0.5 | Negative mean squared error of simulator world-frame 3D foot forces against a phase-weighted target, in body-weight fractions. Measured vector components are capped to ±3 body weights. Its vertical component is the existing world-up sinusoidal target. Horizontal force asks for acceleration proportional to commanded minus true body-frame planar velocity (gain 2.0/s), rotated into world coordinates by heading and capped at 0.3 times each foot's vertical target, below the minimum randomized friction coefficient 0.4. True velocity and force are used only for this training reward; they are not actor inputs. |
 | `rear_swing_clearance` | 0.5 | Negative squared shortfall of rear-foot clearance below 0.020 m during mid-swing (`sin(phase) > 0.5`), averaged over RL and RR. Approximate foot radius is 0.022 m. |
 | `collision` | 2.0 | Negative count of thigh/calf contacts above 0.1 N; foot contacts are excluded. |
 | `tracking_lin_vel` | 3.0 | Exponential reward for matching body-frame forward command 0–1 m/s and lateral command ±0.3 m/s. Error is normalized by `1 + abs(command)`; tracking sigma is 0.25. |
-| `tracking_ang_vel` | 2.0 | Exponential reward for matching commanded yaw rate ±0.6 rad/s; yaw error is divided by 2.5 before squaring. |
+| `tracking_ang_vel` | 2.0 | Exponential reward for matching commanded yaw rate ±0.6 rad/s: `exp(-((command − yaw_rate)/2.5)²/0.25)`. The normalized error is squared once. |
 | `min_base_height` | 1.5 | Exponential reward for reaching **0.35 m** base height, saturating at or above that height. Below target, shortfall is divided by 0.30 m. |
 | `orientation` | 3.0 | `2 × exp(−error/0.25)` with `error = 0.5 × sum((projected_gravity − upright_gravity)²)`. Maximum weighted rate is 6 when upright. |
 | `ang_vel_xy` | 0.01 | Small positive squared-exponential reward for low body-frame roll/pitch rates, each scaled by 0.3. |
