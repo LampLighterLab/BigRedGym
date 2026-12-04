@@ -19,6 +19,10 @@ class KeyboardHandler:
         #    self.controller.request_intermediate()
         elif key == "c":
             self.controller.request_custom_ctrl()
+        elif key in ("i", "k", "l", "j") and getattr(
+            self.controller.rl_controller, "fixed_gains", False
+        ):
+            print("This controller runs at its trained kp / kd only")
         elif key == "i":
             self.controller.kp_mult += 0.1
             print(

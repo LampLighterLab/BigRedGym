@@ -82,6 +82,12 @@ def make_train_parser():
         help="Load environment and runner configs saved with the selected run.",
     )
     parser.add_argument("--headless", action="store_true", default=False)
+    parser.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="Deterministic torch kernels, so a rerun on the SAME hardware and "
+        "software repeats exactly. Different CPUs/GPUs still diverge.",
+    )
     # wandb
     parser.add_argument("--disable_wandb", action="store_true", default=False)
     parser.add_argument("--wandb_project", type=str, default=None)
@@ -126,6 +132,10 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     if args.seed is not None:
         train_cfg.seed = args.seed
         env_cfg.seed = args.seed
+    elif env_cfg.seed >= 0:
+        # The task pins its own seed (e.g. Go2StandCfg.seed), so a rerun on
+        # another machine starts from the same draw unless --seed says not to.
+        train_cfg.seed = env_cfg.seed
     else:
         import random
 
@@ -149,6 +159,8 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
     task_registry.set_log_dir_name(train_cfg)
 
+    if args.deterministic:
+        _make_deterministic()
     set_seed(env_cfg.seed)
 
     # wandb
@@ -167,6 +179,9 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     randomize_episode_counters(env)
 
     policy_runner = task_registry.make_alg_runner(env, train_cfg)
+    env_state = getattr(policy_runner, "loaded_env_state", None)
+    if args.resume and env_state and hasattr(env, "load_checkpoint_state"):
+        env.load_checkpoint_state(env_state)
 
     local_code_save_helper.save_local_files_to_logs(
         train_cfg.log_dir,
@@ -174,8 +189,70 @@ def setup(args=None, env_cfg=None, train_cfg=None):
             train_cfg._original_cfg_source_dir if args.original_cfg else None
         ),
     )
+    _write_run_info(train_cfg.log_dir, args, env_cfg)
 
     return train_cfg, policy_runner
+
+
+def _make_deterministic():
+    import os
+    import torch
+
+    # cuBLAS needs this before its first call to pick deterministic kernels.
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    torch.backends.cudnn.benchmark = False
+
+
+def _write_run_info(log_dir, args, env_cfg):
+    """Record what a rerun needs to repeat this one: seed, device, backend,
+    exact code version and library versions. Without it a run folder does
+    not say which seed produced it."""
+    import json
+    import os
+    import platform
+    import subprocess
+
+    import mujoco
+    import torch
+
+    from gym import GYM_ROOT_DIR
+
+    if log_dir is None:
+        return
+
+    def git(*cmd):
+        try:
+            out = subprocess.run(
+                ["git", *cmd], cwd=GYM_ROOT_DIR, capture_output=True, text=True
+            )
+        except OSError:
+            return None
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    status = git("status", "--porcelain", "--untracked-files=no")
+    info = {
+        "task": args.task,
+        "seed": env_cfg.seed,
+        "device": args.device,
+        "backend": args.backend,
+        "num_envs": env_cfg.env.num_envs,
+        "deterministic": args.deterministic,
+        "resume": args.resume,
+        "load_run": args.load_run,
+        "checkpoint": args.checkpoint,
+        "git_commit": git("rev-parse", "HEAD"),
+        "git_branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+        "git_dirty": bool(status) if status is not None else None,
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "mujoco": mujoco.__version__,
+        "cpu": platform.processor() or platform.machine(),
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+    }
+    os.makedirs(log_dir, exist_ok=True)
+    with open(os.path.join(log_dir, "run_info.json"), "w") as f:
+        json.dump(info, f, indent=2)
 
 
 def train(train_cfg, policy_runner):

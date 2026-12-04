@@ -59,6 +59,10 @@ class OnPolicyRunner(BaseRunner):
         if self.actor_cfg["normalize_obs"] or self.critic_cfg["normalize_obs"]:
             self.burn_in_normalization()
 
+        # Envs the task runs as exams (Go2Stand.exam_env_mask): they act on the
+        # policy's mean, as on the robot, and are left out of the update.
+        exam = getattr(self.env, "exam_env_mask", None)
+
         logger.tic("runtime")
         for self.it in range(self.it + 1, tot_iter + 1):
             logger.tic("iteration")
@@ -74,6 +78,10 @@ class OnPolicyRunner(BaseRunner):
             with torch.inference_mode():
                 for i in range(self.num_steps_per_env):
                     actions = self.alg.act(actor_obs)
+                    if exam is not None:
+                        actions = torch.where(
+                            exam.unsqueeze(1), self.alg.actor.action_mean, actions
+                        )
                     self.set_actions(
                         self.actor_cfg["actions"],
                         actions,
@@ -120,7 +128,7 @@ class OnPolicyRunner(BaseRunner):
             logger.toc("collection")
 
             logger.tic("learning")
-            self.alg.update(storage.data)
+            self.alg.update(storage.data if exam is None else storage.data[:, ~exam])
             storage.clear()
             logger.toc("learning")
             logger.log_all_categories()
@@ -205,6 +213,11 @@ class OnPolicyRunner(BaseRunner):
             ["mean_value_loss", "mean_surrogate_loss", "learning_rate"],
         )
         logger.register_category("actor", self.alg.actor, ["action_std", "entropy"])
+        # Tasks opt in to logging their own per-iteration scalars by declaring
+        # `log_categories`; a curriculum stage index is invisible otherwise,
+        # and the runner should not need to know any task's attribute names.
+        for category, attributes in getattr(self.env, "log_categories", {}).items():
+            logger.register_category(category, self.env, attributes)
 
         logger.attach_torch_obj_to_wandb((self.alg.actor, self.alg.critic))
 
@@ -219,6 +232,14 @@ class OnPolicyRunner(BaseRunner):
                 "optimizer_state_dict": self.alg.optimizer.state_dict(),
                 "critic_optimizer_state_dict": self.alg.critic_optimizer.state_dict(),
                 "iter": self.it,
+                # Training state that lives in the env rather than the
+                # networks -- e.g. a curriculum stage, which a resumed run
+                # would otherwise have to re-earn from stage 0.
+                "env_state": (
+                    self.env.checkpoint_state()
+                    if hasattr(self.env, "checkpoint_state")
+                    else {}
+                ),
             },
             temporary,
         )
@@ -234,6 +255,9 @@ class OnPolicyRunner(BaseRunner):
                 loaded_dict["critic_optimizer_state_dict"]
             )
         self.it = loaded_dict["iter"]
+        # Applied by scripts/train.py on --resume only: evaluation and play
+        # choose their own env state (e.g. --curriculum_stage).
+        self.loaded_env_state = loaded_dict.get("env_state", {})
 
     def switch_to_eval(self):
         self.alg.actor.eval()

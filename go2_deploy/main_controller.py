@@ -126,8 +126,14 @@ class MainController:
 
     # torch.tensor(12) -> LowCmd_
     def action_to_lowcmd(self, action):
+        # A controller may feed joint speeds and torques forward with its
+        # target (go2stand's stance and kick-up); a plain policy does not.
+        dq = tau = None
+        feedforward = getattr(self.rl_controller, "feedforward", None)
+        if self._state == State.CUSTOM_CTRL and feedforward is not None:
+            dq, tau = feedforward
         return deploy_utility.action_to_lowcmd(
-            self, action, kp_mult=self.kp_mult, kd_mult=self.kd_mult
+            self, action, kp_mult=self.kp_mult, kd_mult=self.kd_mult, dq=dq, tau=tau
         )
 
     # LowState_ -> torch tensor
@@ -207,7 +213,13 @@ class MainController:
     # Return joint-position offsets from the static default posture, in radians.
     def _act(self, last_obs):
         if self._state == State.CUSTOM_CTRL:
-            return self.rl_controller.act(last_obs)
+            action = self.rl_controller.act(last_obs)
+            # A controller can ask for an e-stop (go2stand: tipped past the
+            # trained limit); its returned target holds until it lands.
+            if getattr(self.rl_controller, "fallen", False):
+                print("controller asked for an emergency stop")
+                self.request_emergency_stop()
+            return action
         elif self._state == State.INTERMEDIATE:
             return deploy_utility.target_pos_to_action(self, self.intermediate_pos)
         else:
@@ -335,6 +347,11 @@ class MainController:
         if self._state != State.RECOVERY:
             print("Must be in recovery state to switch to intermediate")
             return
+        if not getattr(self.rl_controller, "allow_intermediate", True):
+            # go2stand holds its own stance instead of a pose captured at
+            # whatever moment the button lands
+            print("This controller has no intermediate state: press A")
+            return
 
         self._state = State.INTERMEDIATE
         print("Switching to intermediate")
@@ -366,6 +383,16 @@ class MainController:
                 + "to switch to custom controller!"
             )
             return
+        # A controller may refuse to take the robot (go2stand: only from a
+        # still, upright stand) and reset itself when it does take it.
+        refusal = getattr(self.rl_controller, "engage_refusal", None)
+        reason = refusal(self) if refusal is not None else None
+        if reason is not None:
+            print("Custom controller refused: " + reason)
+            return
+        engage = getattr(self.rl_controller, "engage", None)
+        if engage is not None:
+            engage()
 
         self._state = State.CUSTOM_CTRL
         print("Switching to custom controller")
@@ -411,6 +438,9 @@ class MainController:
             + f"{self.action_count / (current_time - self.last_terminal_output_time):.5} Hz"  # noqa: E501
         )
         print("Current mode: " + self._state.name)
+        status = getattr(self.rl_controller, "status", None)
+        if status is not None:
+            print(status())
         print("Keyboard command [RC command]: meaning")
         print(
             "<enter> [X]: emergency stop | c [A]: custom controller"  # noqa: E501
