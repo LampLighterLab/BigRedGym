@@ -207,6 +207,18 @@ and yaw commands; new checkpoints trained under the current config see sampled
 lateral and yaw targets. Whether phase-rate control alone can meet these targets
 still needs validation. The planner never sees true simulator velocity.
 
+The deployment adapter in
+`go2_deploy/custom_implementation/go2osc_custom.py` implements this free-gait
+planner in the single custom implementation used by this branch. Each 50 Hz
+control step receives the actor's previous planar velocity estimate and
+previous four estimated foot forces. It combines the velocity estimate with
+IMU yaw rate to score candidate phase-rate changes, while the foot-force
+estimate feeds the oscillator. The policy still receives the joystick
+velocity command, joint and IMU observations, phase, rate, and history in the
+same 393-value order as training. It does not receive measured ground force
+or true velocity. The deployed planner inherits the simulation response model
+above; its gains have not been fitted to V3 or measured on the robot.
+
 The playback viewer accepts `I/K` to change forward target by ±0.05 m/s,
 `J/L` for lateral target by ±0.05 m/s, `N/M` for yaw target by ±0.1 rad/s,
 and `0` to reset targets to `(0.5, 0, 0)`. Initial values can be set with

@@ -18,7 +18,7 @@ from datetime import datetime
 import torch
 
 from go2_deploy.deploy_config import DeployConfig
-from go2_deploy.utility.import_custom_impl import phase
+from go2_deploy.utility.import_custom_impl import implementation
 
 META_FILE = "deploy_meta.json"
 POLICY_FILE = "policy.pt"
@@ -95,7 +95,7 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
             "exported_at": datetime.now().isoformat(),
             **(provenance or {}),
         },
-        "implementation": phase,
+        "implementation": implementation,
         "ctrl_freq": cfg.ctrl_freq,
         "exp_moving_avg": cfg.exp_moving_avg,   
     }
@@ -112,7 +112,7 @@ def config_from_meta(meta):
     defaults. Missing keys raise KeyError on purpose.
     """
     cfg = DeployConfig()
-    if meta.get("implementation", "trot") != phase:
+    if meta.get("implementation") != implementation:
         raise ValueError("Incorrect controller implementation")
 
     if meta["task_name"] != cfg.task_name:

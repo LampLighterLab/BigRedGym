@@ -1,8 +1,7 @@
 import importlib.util
 from pathlib import Path
-import os
 
-def get_custom_impl_module(name="go2trot_base.py"):
+def get_custom_impl_module(name="go2osc_custom.py"):
     repo_path = Path(__file__).resolve().parent.parent  
     path = Path(repo_path / "custom_implementation" / name)
     spec = importlib.util.spec_from_file_location(path.stem, path)
@@ -12,12 +11,5 @@ def get_custom_impl_module(name="go2trot_base.py"):
     spec.loader.exec_module(module)
     return module
 
-implementations = {
-    "trot": "go2trot_base.py",
-    "phase1": "phase1/go2osc_deploy.py",
-    "phase2": "phase2/go2osc_deploy.py",
-}
-
-phase = os.environ.get("GO2_PHASE", "trot")
-
-custom_impl = get_custom_impl_module(implementations[phase])
+implementation = "go2osc"
+custom_impl = get_custom_impl_module()

@@ -1,102 +1,44 @@
-# Phase 1 — Go2 Force-Based Policy Deployment (Linux)
+# Go2Osc training and deployment configuration
 
-## 1. Setup
+The training task on this branch is `go2osc`. The Phase 1 branches
+`dev-straight-phase1-sim2real` and `dev-straight-phase1-safe-sim2real` also
+use the task name `go2osc`; the branch and saved training snapshot determine
+which policy was trained.
 
-From the repository root:
+This branch has one deployment adapter:
+`go2_deploy/custom_implementation/go2osc_custom.py`. It implements the
+393-value V3 actor observation, estimated-force oscillator feedback, and the
+free-gait phase-rate MPC. There is no `GO2_PHASE` selector. The actor exports
+12 joint actions, two estimated planar velocities, and four estimated
+vertical foot forces. The custom adapter passes the previous step's velocity
+estimate to MPC and previous force estimates to the oscillator. True force
+and velocity are training targets only. `POLICY.md` gives the reward weights,
+randomization, observation order, and estimator architecture for this branch.
 
-```bash
-git switch dev
-git pull --ff-only origin dev
-uv sync --frozen
-```
+## Train
 
-## 2. Run the policy in simulation
+Train the `go2osc` task on this branch. The trainer writes its checkpoint and
+source snapshot to `logs/go2osc/<run_name>/`. There is no checkpoint in the PR;
+the instructors can train their own run from this source.
 
-```bash
-uv run --frozen python scripts/play.py \
-  --task go2osc \
-  --device cpu \
-  --num_envs 1 \
-  --experiment_name go2osc_fixed_orientation \
-  --load_run Nov16_18-11-18_ \
-  --checkpoint 500 \
-  --original_cfg \
-  --no-keyboard
-```
-
-The original training configuration must be available in
-`logs/go2osc_fixed_orientation/Nov16_18-11-18_/files/`.
-
-If it is missing, obtain the saved training configuration
-from the original training run before proceeding.
-
-## 3. Verify the deployment configuration
+## Check a newly trained run in simulation
 
 ```bash
-uv run --frozen pytest tests/unit_tests/test_go2osc_deploy.py -q
+uv run --frozen python scripts/play_go2osc_mpc.py \
+  --load_run <run_name> --checkpoint <iteration> --gait free
 ```
+
+Use `--no-mpc` with the same seed for comparison. The viewer accepts `I/K`
+for forward, `J/L` for lateral and `N/M` for yaw target changes.
+
+## Export after training
 
 ```bash
-GO2_PHASE=phase1 uv run --frozen python -c "from go2_deploy.deploy_config import DeployConfig; c=DeployConfig(); print(c.task_name, c.obs_dim(), c.ctrl_freq)"
+uv run --frozen python scripts/export_go2_policy.py \
+  --name <bundle_name> --run_name <run_name> --checkpoint <iteration>
 ```
 
-Expected output: `go2osc 65 50`
-
-## 4. Export the policy
-
-```bash
-GO2_PHASE=phase1 uv run --frozen python \
-  scripts/export_go2_policy.py \
-  --name phase1_dev \
-  --experiment_name go2osc_fixed_orientation \
-  --run_name Nov16_18-11-18_ \
-  --checkpoint 500
-```
-
-The exported policy is saved in `logs/policies/phase1_dev/`.
-
-## 5. Verify the exported policy offline
-
-```bash
-GO2_PHASE=phase1 uv run --frozen python -c "from go2_deploy.policy_bundle import load_bundle; p,c=load_bundle('logs/policies/phase1_dev'); print(c.task_name,c.obs_dim())"
-```
-
-Expected output: `go2osc 65`
-
-## 6. Deploy on the real robot
-
-Follow `README_DEPLOY.md` for Unitree SDK installation
-and Ethernet configuration.
-
-Before deployment, verify the force sensor calibration,
-joint position limits and emergency-stop procedure with course staff.
-
-Once approved, run:
-
-```bash
-GO2_PHASE=phase1 uv run --frozen --extra unitree_sdk \
-  python -m go2_deploy.deploy eth0 \
-  --bundle logs/policies/phase1_dev
-```
-
-Replace `eth0` with the appropriate network interface.
-
-## Policy configuration
-
-- Observation dimension: 65
-- Action dimension: 12
-- Control frequency: 50 Hz
-- Nominal oscillator frequency: 2 Hz
-- Oscillator frequency modulation: GRF feedback
-- Target GRF observation: enabled
-- Checkpoint: 500
-- Branch: dev
-
-## Important
-
-The dev and dev-sid policies have different observation
-dimensions and oscillator dynamics. Always use the corresponding
-branch and policy bundle.
-
-Physical deployment remains subject to hardware calibration
-and supervised testing.
+The bundle is written to `logs/policies/<bundle_name>/`. Hardware control
+remains gated until the Go2's joint position limits are verified and course
+staff approve the configuration. The MPC response gains have not been fitted
+to this policy on a robot; validate its velocity tracking and stability first.

@@ -25,7 +25,9 @@ def _controller(cfg=None):
         last_command=torch.tensor([0.5, -0.25, 0.75]),
         last_action=torch.zeros(2, 12),
         phase=0.4,
-        phase_frequency=cfg.phase_frequency,
+        phase_obs=torch.tensor([math.sin(0.4)] * 4 + [math.cos(0.4)] * 4),
+        phase_frequency=torch.full((4,), cfg.phase_frequency),
+        proprio_history=torch.zeros(336),
     )
 
 
@@ -63,7 +65,7 @@ def test_joint_mapping_for_positions_velocities_and_accelerations():
 
 def test_zero_action_and_nominal_posture_have_zero_relative_observations():
     controller, message = _controller(), _message()
-    nominal = torch.tensor([0.0, 0.96, -1.36] * 4)
+    nominal = controller.cfg.default_dof_pos
     torch.testing.assert_close(
         deploy_utility.action_to_target_pos(controller, torch.zeros(12)), nominal
     )
@@ -118,7 +120,7 @@ def test_observation_dispatch_preserves_configured_order_sizes_and_scaling():
     ordered = torch.tensor(SDK_IN_QGYM_ORDER, dtype=torch.float)
     expected = torch.cat(
         (
-            torch.tensor([controller.phase_frequency / 4]),
+            controller.phase_frequency / 4,
             -ordered,
             torch.tensor([0.2, -0.4, 0.6]),
             controller.last_action[0] / 0.25,
@@ -126,7 +128,7 @@ def test_observation_dispatch_preserves_configured_order_sizes_and_scaling():
             torch.tensor([0.0, -0.5, 0.0]),
             (ordered - cfg.default_dof_pos) / torch.arange(1, 13),
             ordered,
-            torch.tensor([math.sin(0.4), math.cos(0.4)]) / 2,
+            controller.phase_obs / 2,
         )
     )
 
@@ -145,14 +147,14 @@ def test_frequency_observation_tracks_active_controller_frequency():
 
     # The oscillator's current frequency can differ from both config defaults.
     for frequency in (3.0, 4.5):
-        controller.phase_frequency = frequency
+        controller.phase_frequency = torch.full((4,), frequency)
         torch.testing.assert_close(
             deploy_utility.lowstate_to_obs(controller, _message()),
-            torch.tensor([frequency / 4.0]),
+            torch.full((4,), frequency / 4.0),
         )
 
 
-@pytest.mark.parametrize("task_name", ["go2trot", "go2"])
+@pytest.mark.parametrize("task_name", ["go2osc"])
 def test_action_target_roundtrip_uses_static_default_pose(task_name):
     controller = _controller()
     controller.cfg.task_name = task_name

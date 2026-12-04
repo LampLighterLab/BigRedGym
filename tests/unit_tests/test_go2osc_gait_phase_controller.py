@@ -8,6 +8,7 @@ from gym.envs.go2.gait_phase_controller import (
     GAIT_OFFSETS,
     GaitPhaseController,
     RandomizedGaitPhaseController,
+    has_continuous_stance,
 )
 from gym.envs.go2.go2osc_config import Go2OscCfg
 from scripts.play import install_gait_keyboard
@@ -77,21 +78,26 @@ def test_training_controller_samples_gaits_and_changes_rates_without_phase_jumps
     )
     controller = RandomizedGaitPhaseController(env)
     controller.reset(torch.ones(count, dtype=torch.bool))
-    assert (controller.mode == 0).any() and (controller.mode == 1).any()
+    assert torch.allclose(
+        controller.offsets,
+        (env.phase - env.phase[:, :1]).remainder(2 * math.pi),
+    )
     assert controller.frequency_hz.min() >= 1.5
     assert controller.frequency_hz.max() <= 2.5
     assert controller.rate_bias.abs().max() <= 0.15
     assert controller.rate(env.phase, torch.full_like(env.phase, 2.0)).min() >= 1.0
     assert controller.rate(env.phase, torch.full_like(env.phase, 2.0)).max() <= 3.0
 
-    initial_modes = controller.mode.clone()
+    initial_offsets = controller.offsets.clone()
     initial_frequencies = controller.frequency_hz.clone()
     for _ in range(310):
         previous_phase = env.phase.clone()
         controller.after_control_step()
         assert torch.equal(env.phase, previous_phase)  # transitions adjust rates only
-    assert (controller.mode != initial_modes).any()
+    assert (controller.offsets != initial_offsets).any()
+    assert has_continuous_stance(controller.offsets).all()
     assert (controller.frequency_hz != initial_frequencies).any()
+    assert controller.mpc_rate_delta.abs().max() <= 0.3
 
     before = controller.frequency_hz.clone()
     mask = torch.zeros(count, dtype=torch.bool)

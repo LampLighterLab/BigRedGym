@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import torch
 
-from go2_deploy.custom_implementation.phase1.go2osc_deploy import (
+from go2_deploy.custom_implementation.go2osc_custom import (
     CustomDeployConfig,
     get_custom_buffers_dict,
     get_custom_obs_pieces,
@@ -36,9 +36,13 @@ def test_oscillator_uses_previous_estimate_and_builds_history():
         **get_custom_buffers_dict(),
         cfg=SimpleNamespace(default_dof_pos=torch.tensor(cfg.default_dof_pos)),
         last_action=(torch.full((12,), 0.1),),
+        last_command=torch.tensor([0.5, 0.0, 0.0]),
         last_lowstate_msg=msg,
         last_lowstate_time=10.02,
-        rl_controller=SimpleNamespace(last_grf=torch.tensor([0.2, 0.3, 0.4, 0.5])),
+        rl_controller=SimpleNamespace(
+            last_grf=torch.tensor([0.2, 0.3, 0.4, 0.5]),
+            last_velocity=torch.zeros(2),
+        ),
     )
     initial = controller.phase.clone()
     update_custom_buffers(controller, 10.0)

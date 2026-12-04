@@ -2,8 +2,6 @@ import argparse
 import signal
 import sys
 import time
-import os
-import json
 
 def main():
     parser = argparse.ArgumentParser(description="Deploy a policy to a Unitree Go2.")
@@ -14,18 +12,6 @@ def main():
         "Without it, the actor is built from the latest training run in logs/.",
     )
     args = parser.parse_args()
-    if args.bundle:
-        meta_path = os.path.join(args.bundle, "deploy_meta.json")
-        with open(meta_path) as f:
-            meta = json.load(f)
-
-        selected = meta.get("implementation", "trot")
-
-        if os.environ.get("GO2_PHASE", selected) != selected:
-            parser.error("Selected phase does not match bundle")
-
-        os.environ["GO2_PHASE"] = selected
-
     if sys.platform != "linux":
         parser.error("Go2 deployment requires Linux (timerfd).")
 
