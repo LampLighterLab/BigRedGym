@@ -59,6 +59,10 @@ class OnPolicyRunner(BaseRunner):
         if self.actor_cfg["normalize_obs"] or self.critic_cfg["normalize_obs"]:
             self.burn_in_normalization()
 
+        # Envs the task runs as exams (Go2Stand.exam_env_mask): they act on the
+        # policy's mean, as on the robot, and are left out of the update.
+        exam = getattr(self.env, "exam_env_mask", None)
+
         logger.tic("runtime")
         for self.it in range(self.it + 1, tot_iter + 1):
             logger.tic("iteration")
@@ -74,6 +78,10 @@ class OnPolicyRunner(BaseRunner):
             with torch.inference_mode():
                 for i in range(self.num_steps_per_env):
                     actions = self.alg.act(actor_obs)
+                    if exam is not None:
+                        actions = torch.where(
+                            exam.unsqueeze(1), self.alg.actor.action_mean, actions
+                        )
                     self.set_actions(
                         self.actor_cfg["actions"],
                         actions,
@@ -120,7 +128,7 @@ class OnPolicyRunner(BaseRunner):
             logger.toc("collection")
 
             logger.tic("learning")
-            self.alg.update(storage.data)
+            self.alg.update(storage.data if exam is None else storage.data[:, ~exam])
             storage.clear()
             logger.toc("learning")
             logger.log_all_categories()

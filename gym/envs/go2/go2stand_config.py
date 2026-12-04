@@ -551,7 +551,15 @@ class Go2StandCfg(Go2Cfg):
         # 0.015 was -- or it would land on the operating point again. 0.03 is
         # 1.7 degrees of mean tail lean and still rejects the motionless 15
         # degree lean (0.26 chord) by 9x. Re-read the spread on the first run.
-        hold_attitude_error = 0.03
+        #
+        # 0.05 since sim2real (2026-12-03). The policy balances the attitude
+        # its IMU REPORTS, and the episode's IMU bias (up to 0.02 rad) tilts
+        # the true one by up to 0.02 chord, leaving 0.03 almost nothing for
+        # actual sway: Dec03_21-32-33_ @ 1250 with the errors on read median
+        # 0.029, passing 55% of episodes at stage 0, against 92% without them.
+        # 0.05 (2.9 deg) passes 84%, and still rejects the motionless 15 deg
+        # lean (0.26 chord) by 5x.
+        hold_attitude_error = 0.05
         hold_fraction = 0.5
         # Seconds of UNBROKEN strict-gate hold (see strict_gate) an episode
         # must contain to count as a success, on top of surviving and holding
@@ -562,7 +570,42 @@ class Go2StandCfg(Go2Cfg):
         # load broke the gate every fraction of a second. Without this the
         # curriculum promotes a policy the grader scores at zero. None
         # disables it.
-        gate_hold_s = 5.0
+        #
+        # Off since 2026-12-03, replaced by gate_tail_fraction below. Five
+        # unbroken seconds is the grader's measure, but as a PROMOTION bar it
+        # never fired: window rate 0.00 in every run, even judged without
+        # exploration noise (exam_fraction), because brief body-rate and COM
+        # spikes break the clock about once a second in a policy that stays
+        # up for all of every episode (Dec03_21-32-33_ @ 1250: 0/32 at 5 s,
+        # 91-94% of the time in the gate, holds a kick-up for 10/10 s).
+        gate_hold_s = None
+        # Which gate the curriculum scores: "strict" (both front feet loaded
+        # at every physics step, no slip -- the grader's) or "stepping" (one
+        # loaded front foot is enough and slip is not checked: balancing by
+        # stepping in place on the front feet is accepted, user 2026-12-03).
+        gate = "stepping"
+        # Fraction of the scored tail (hold_fraction) that must be inside that
+        # gate, or None. Calibrated on Dec03_21-32-33_ @ 1250, exam conditions
+        # (mean action, sim-to-real errors on), 64 episodes per stage, with
+        # hold_attitude_error 0.05 -- the fraction of episodes passing:
+        #
+        #     tail in gate >=    0.70  0.75  0.80  0.85  0.90
+        #     stage 0            84%   78%   75%   66%   42%
+        #     stage 3            92%   88%   84%   69%   33%
+        #     stage 6            59%   58%   52%   47%   20%
+        #
+        # 0.75: the policy that holds a kick-up today sits just under the 80%
+        # promotion rate at stage 0, so it moves on once it improves a little,
+        # and stalls where it starts falling (stage 6) until it learns that.
+        gate_tail_fraction = 0.75
+        # Fastest any joint may move in the tail, as a fraction of its rated
+        # speed, or None. A guard against holds kept by thrashing the legs.
+        max_tail_joint_speed = None
+        # Fraction of the envs that run the policy's mean action (no
+        # exploration noise), stay out of the PPO update, and alone are scored
+        # for promotion: the robot runs the mean action, so that is the policy
+        # to promote. 0 scores every env, as before (and never promoted).
+        exam_fraction = 0.125
 
         # Consecutive qualifying reviews before a promotion. Demotion still
         # acts on one, which is the asymmetry that matters: being stuck above
@@ -785,6 +828,15 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
     class actor(Go2RunnerCfg.actor):
         hidden_dims = [256, 256, 128]
         activation = "elu"
+        # Ceiling on each action's exploration std, at its starting value.
+        # The entropy bonus grows the std of any action the reward barely
+        # depends on: the airborne rear calves reached 5-6 in Dec03_21-32-33_
+        # (about 2 in earlier runs), slamming between their clip limits every
+        # step and disturbing every training episode. The joints balance runs
+        # on sit far below it (front thighs 0.2), so they are untouched, and
+        # it never goes below init -- not the collapse that a lower
+        # entropy_coef caused (see algorithm.entropy_coef).
+        max_noise_std = 1.0
         # Proprioception only, deliberately: the reduced-order state is
         # critic-side. With a planted front foot the robot is kinematically a
         # fixed-base arm, so trunk attitude, trunk rate and the joint state

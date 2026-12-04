@@ -1466,3 +1466,66 @@ def test_the_ranges_cover_what_broke_the_released_controller_on_hardware():
     assert s2r.motor_strength_range[0] <= 0.95
     low, high = Go2StandCfg.domain_randomization.startup.contact_friction_range
     assert low <= 0.9 and high >= 1.1 - 1e-9
+
+
+# -- the stepping-allowed gate -------------------------------------------------
+
+
+def _fast_gate_task(front=(0.5, 0.5), slip=0.0, body_rate=0.0, joint_speed=0.0):
+    """One env, bodies 0 base, 1-2 front feet, 3-4 rear feet: the state
+    _track_strict_gate_substep reads."""
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.num_envs = 1
+    task.device = "cpu"
+    task._backend = SimpleNamespace(link_mass=torch.full((1, 5), 1.0 / 9.81))
+    task.contact_forces = torch.zeros(1, 5, 3)
+    task.contact_forces[0, 1, 2], task.contact_forces[0, 2, 2] = front
+    task.front_feet_indices = torch.tensor([1, 2])
+    task.rear_feet_indices = torch.tensor([3, 4])
+    task._non_foot_bodies = torch.tensor([0])
+    task.root_states = torch.zeros(1, 13)
+    task.root_states[0, 10] = body_rate
+    task._contact_point_speed = lambda feet: torch.full((1, 2), float(slip))
+    task.dof_vel_limits = torch.full((12,), 30.0)
+    task.dof_vel = torch.full((1, 12), joint_speed * 30.0)
+    task.dof_pos = torch.zeros(1, 12)
+    task.dof_pos_limits = torch.tensor([[-3.0, 3.0]] * 12)
+    task._step_max_body_rate = torch.zeros(1)
+    task._step_max_slip = torch.zeros(1)
+    task._step_min_front_load = torch.ones(1)
+    task._step_fast_ok = torch.ones(1, dtype=torch.bool)
+    task._step_fast_ok_stepping = torch.ones(1, dtype=torch.bool)
+    task._step_max_joint_speed = torch.zeros(1)
+    task._open_gate_step()
+    task._track_strict_gate_substep()
+    return task
+
+
+def test_a_lifted_front_foot_fails_the_strict_gate_but_not_the_stepping_one():
+    both = _fast_gate_task(front=(0.5, 0.5))
+    assert both._step_fast_ok.item() and both._step_fast_ok_stepping.item()
+    lifted = _fast_gate_task(front=(0.9, 0.0))
+    assert not lifted._step_fast_ok.item()
+    assert lifted._step_fast_ok_stepping.item()
+
+
+def test_the_stepping_gate_ignores_slip_but_not_the_rest():
+    assert _fast_gate_task(slip=0.3)._step_fast_ok_stepping.item()
+    assert not _fast_gate_task(slip=0.3)._step_fast_ok.item()
+    airborne = _fast_gate_task(front=(0.0, 0.0))
+    assert not airborne._step_fast_ok_stepping.item()
+    spinning = _fast_gate_task(body_rate=0.8)
+    assert not spinning._step_fast_ok_stepping.item()
+
+
+def test_the_fastest_joint_is_tracked_as_a_fraction_of_its_rating():
+    task = _fast_gate_task(joint_speed=0.6)
+    assert task._step_max_joint_speed.item() == pytest.approx(0.6)
+
+
+def test_rear_calf_noise_is_capped_but_balance_joints_are_not():
+    """max_noise_std sits at init_noise_std: the cap only stops growth."""
+    assert Go2StandRunnerCfg.actor.max_noise_std == pytest.approx(
+        Go2StandRunnerCfg.actor.init_noise_std
+    )

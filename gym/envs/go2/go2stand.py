@@ -87,9 +87,15 @@ class Go2Stand(Go2):
     # window, the fraction of episodes with an unbroken hold of
     # cfg.curriculum.gate_hold_s and their mean longest hold in seconds --
     # the grader's own measures, so read these to know what it would score.
+    #
+    # gate_in_stepping is the same with stepping allowed (cfg.curriculum.gate),
+    # and curriculum_gate_tail the mean fraction of each scored tail spent
+    # inside the curriculum's gate -- what gate_tail_fraction is compared to.
     log_categories = {
         "stand": [
             "gate_in",
+            "gate_in_stepping",
+            "curriculum_gate_tail",
             "curriculum_gate_rate",
             "curriculum_gate_hold",
             "com_height",
@@ -279,11 +285,13 @@ class Go2Stand(Go2):
         self.curriculum_review_episodes = 0.0
         self.curriculum_gate_rate = 0.0
         self.curriculum_gate_hold = 0.0
+        self.curriculum_gate_tail = 0.0
         self._window_successes = 0.0
         self._window_survivals = 0.0
         self._window_hold_error = 0.0
         self._window_gate_holds = 0.0
         self._window_gate_seconds = 0.0
+        self._window_gate_tail = 0.0
         self._window_episodes = 0.0
         self._curriculum_stage_step = 0
         # A window samples each env's first episode to START after the window
@@ -306,6 +314,29 @@ class Go2Stand(Go2):
         self._hold_error_steps = torch.zeros(
             self.num_envs, dtype=torch.float, device=self.device
         )
+        # The scored tail again: steps inside the curriculum's gate, and the
+        # fastest any joint moved, as a fraction of its rated speed.
+        self._tail_gate_steps = torch.zeros(
+            self.num_envs, dtype=torch.float, device=self.device
+        )
+        self._tail_max_joint_speed = torch.zeros(
+            self.num_envs, dtype=torch.float, device=self.device
+        )
+        # EXAM envs: the first cfg.curriculum.exam_fraction of the envs. The
+        # runner gives them the policy's MEAN action, as the robot runs it,
+        # and keeps their transitions out of the update; only their episodes
+        # are scored for promotion. Without them every scored episode carries
+        # exploration noise, and no run has ever had one that holds the gate
+        # (window rate 0.00 in all three, including a policy that held 11/16
+        # robots for 5 s without noise).
+        exam = self.cfg.curriculum.exam_fraction
+        n_exam = 0 if not exam else max(1, round(exam * self.num_envs))
+        self.exam_env_mask = (
+            torch.arange(self.num_envs, device=self.device) < n_exam
+            if n_exam
+            else None
+        )
+        self._review_population = n_exam or self.num_envs
         # max_episode_length comes from _parse_cfg, which LeggedRobot.__init__
         # runs before _init_buffers; it is a float from np.ceil.
         self._hold_start_step = int(
@@ -422,6 +453,7 @@ class Go2Stand(Go2):
         self._window_hold_error = 0.0
         self._window_gate_holds = 0.0
         self._window_gate_seconds = 0.0
+        self._window_gate_tail = 0.0
         self._window_episodes = 0.0
         self._curriculum_fresh.fill_(False)
         self._curriculum_reported.fill_(False)
@@ -487,6 +519,8 @@ class Go2Stand(Go2):
             & self._curriculum_fresh
             & ~self._curriculum_reported
         )
+        if self.exam_env_mask is not None:
+            finished &= self.exam_env_mask
         count = int(finished.sum())
         if count:
             # timed_out and terminated are NOT mutually exclusive -- nothing
@@ -513,12 +547,24 @@ class Go2Stand(Go2):
             # foot resets that clock. The previous policy survived every
             # episode and held its attitude to half a degree, and the grader
             # would have scored it zero: its longest unbroken hold was 0.67 s.
-            gate_hold_s = self.cfg.curriculum.gate_hold_s
+            stages = self.cfg.curriculum
+            gate_hold_s = stages.gate_hold_s
             gated = (
                 self._gate_best_hold_s >= gate_hold_s - 1e-6
                 if gate_hold_s is not None
                 else torch.ones_like(held)
             )
+            # ...or, instead of one unbroken stretch, most of the tail inside
+            # the gate: a hold that a 2 ms twitch interrupts every second still
+            # counts, a policy that is outside for a tenth of the tail does not.
+            tail = self._tail_gate_steps / self._hold_error_steps.clamp(min=1.0)
+            if stages.gate_tail_fraction is not None:
+                gated &= tail >= stages.gate_tail_fraction - 1e-6
+            # ...and, optionally, no joint near its rated speed in the tail:
+            # a hold kept by thrashing the legs does not pass.
+            if stages.max_tail_joint_speed is not None:
+                gated &= self._tail_max_joint_speed <= stages.max_tail_joint_speed
+            self._window_gate_tail += float(tail[finished].sum())
             self._window_successes += float((survived & held & gated).sum())
             self._window_gate_holds += float((finished & gated).sum())
             self._window_gate_seconds += float(self._gate_best_hold_s[finished].sum())
@@ -535,7 +581,7 @@ class Go2Stand(Go2):
         stages = self.cfg.curriculum
         elapsed = self.common_step_counter - self._curriculum_stage_step
         if (
-            self._window_episodes < stages.review_fraction * self.num_envs
+            self._window_episodes < stages.review_fraction * self._review_population
             or elapsed < stages.min_review_steps
         ):
             return
@@ -547,6 +593,7 @@ class Go2Stand(Go2):
         )
         self.curriculum_gate_rate = self._window_gate_holds / self._window_episodes
         self.curriculum_gate_hold = self._window_gate_seconds / self._window_episodes
+        self.curriculum_gate_tail = self._window_gate_tail / self._window_episodes
         self.curriculum_reviews += 1
         self.curriculum_review_episodes = self._window_episodes
         self._open_window()
@@ -621,7 +668,10 @@ class Go2Stand(Go2):
         # Same reason, for the gate hold clock.
         self._gate_hold_s.masked_fill_(reset_mask, 0.0)
         self._gate_best_hold_s.masked_fill_(reset_mask, 0.0)
+        self._tail_gate_steps.masked_fill_(reset_mask, 0.0)
+        self._tail_max_joint_speed.masked_fill_(reset_mask, 0.0)
         self.gate_in.masked_fill_(reset_mask, 0.0)
+        self.gate_in_stepping.masked_fill_(reset_mask, 0.0)
         # dof_pos_target is a residual that _compute_torques adds
         # default_dof_pos to, and LeggedRobot._reset_idx seeds it *with*
         # default_dof_pos -- which would make the PD target twice the support
@@ -724,11 +774,19 @@ class Go2Stand(Go2):
         self._step_max_slip = torch.zeros(n, device=self.device)
         self._step_min_front_load = torch.ones(n, device=self.device)
         self._step_fast_ok = torch.ones(n, dtype=torch.bool, device=self.device)
-        # Seconds of unbroken hold, and the longest this episode.
+        # The same with stepping allowed: one loaded front foot is enough and
+        # slip is not checked (a stepping foot slides as it lifts).
+        self._step_fast_ok_stepping = torch.ones(
+            n, dtype=torch.bool, device=self.device
+        )
+        self._step_max_joint_speed = torch.zeros(n, device=self.device)
+        # Seconds of unbroken hold inside the CURRICULUM's gate
+        # (cfg.curriculum.gate), and the longest this episode.
         self._gate_hold_s = torch.zeros(n, device=self.device)
         self._gate_best_hold_s = torch.zeros(n, device=self.device)
         # 1.0 while inside the gate; logged, so its mean is the in-gate rate.
         self.gate_in = torch.zeros(n, device=self.device)
+        self.gate_in_stepping = torch.zeros(n, device=self.device)
 
     def _open_gate_step(self):
         """Start this control step's physics-step extremes afresh, and the
@@ -738,6 +796,8 @@ class Go2Stand(Go2):
         self._step_max_slip.zero_()
         self._step_min_front_load.fill_(1.0)
         self._step_fast_ok.fill_(True)
+        self._step_fast_ok_stepping.fill_(True)
+        self._step_max_joint_speed.zero_()
 
     def _post_physics_step(self):
         super()._post_physics_step()
@@ -776,14 +836,22 @@ class Go2Stand(Go2):
             & (self.dof_pos <= self.dof_pos_limits[:, 1] + 1e-3)
         ).all(dim=1)
 
-        self._step_fast_ok &= (
+        common = (
             (body_rate < gate.max_body_rate)
-            & (slip < gate.max_front_slip)
-            & (min_front > gate.min_front_load)
             & (rear.amax(dim=1) < gate.max_rear_load)
             & (front.sum(dim=1) < gate.max_front_force)
             & ~illegal
             & joints_ok
+        )
+        self._step_fast_ok &= (
+            common & (slip < gate.max_front_slip) & (min_front > gate.min_front_load)
+        )
+        self._step_fast_ok_stepping &= common & (
+            front.amax(dim=1) > gate.min_front_load
+        )
+        joint_speed = (self.dof_vel.abs() / self.dof_vel_limits).amax(dim=1)
+        torch.maximum(
+            self._step_max_joint_speed, joint_speed, out=self._step_max_joint_speed
         )
         torch.maximum(self._step_max_body_rate, body_rate, out=self._step_max_body_rate)
         torch.maximum(self._step_max_slip, slip, out=self._step_max_slip)
@@ -809,18 +877,28 @@ class Go2Stand(Go2):
             - self.cfg.asset.foot_radius
         ).amin(dim=1)
 
-        inside = (
-            self._step_fast_ok
-            & (rotation < gate.max_orientation)
+        slow = (
+            (rotation < gate.max_orientation)
             & ((self.root_states[:, 2] - gate.base_height).abs() < gate.height_window)
             & ((com_z - gate.com_height).abs() < gate.height_window)
             & (torch.norm(self.com_vel, dim=1) < gate.max_com_speed)
             & (support_error < gate.max_support_error)
             & (rear_clearance > gate.min_rear_clearance)
         )
-        self.gate_in[:] = inside.float()
-        self._gate_hold_s[:] = (self._gate_hold_s + self.dt) * self.gate_in
+        self.gate_in[:] = (self._step_fast_ok & slow).float()
+        self.gate_in_stepping[:] = (self._step_fast_ok_stepping & slow).float()
+        stepping = self.cfg.curriculum.gate == "stepping"
+        inside = self.gate_in_stepping if stepping else self.gate_in
+        self._gate_hold_s[:] = (self._gate_hold_s + self.dt) * inside
         torch.maximum(self._gate_best_hold_s, self._gate_hold_s, out=self._gate_best_hold_s)
+        # The scored tail, as _accumulate_hold_quality defines it.
+        scoring = (self.episode_length_buf >= self._hold_start_step).float()
+        self._tail_gate_steps += inside * scoring
+        torch.maximum(
+            self._tail_max_joint_speed,
+            self._step_max_joint_speed * scoring,
+            out=self._tail_max_joint_speed,
+        )
 
     # ------------ sim-to-real errors ----------------
 

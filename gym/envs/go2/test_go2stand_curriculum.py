@@ -79,8 +79,25 @@ def _curriculum_task(num_envs=100):
     # Every env has held the strict gate for a whole episode, so tests about
     # the survival and attitude halves of the criterion keep testing those.
     task._gate_best_hold_s = torch.full((num_envs,), GATE_HELD)
+    # ...and spent its whole tail inside the gate (_set_hold fills these in
+    # step with the tail length, at task.tail_in_gate of it), with joints well
+    # under their rated speed.
+    task.tail_in_gate = 1.0
+    task._tail_gate_steps = torch.zeros(num_envs, dtype=torch.float)
+    task._tail_max_joint_speed = torch.full((num_envs,), 0.3)
+    task._window_gate_tail = 0.0
+    task.curriculum_gate_tail = 0.0
+    # Every env is scored unless a test makes some of them exams.
+    task.exam_env_mask = None
+    task._review_population = num_envs
     task._apply_curriculum_stage()
     return task
+
+
+def _make_exams(task, count):
+    """The first ``count`` envs become exam envs, as Go2Stand sets them up."""
+    task.exam_env_mask = torch.arange(task.num_envs) < count
+    task._review_population = count
 
 
 # Steps the real runner advances each env by per iteration: num_steps_per_env
@@ -109,6 +126,7 @@ def _set_hold(task, error):
     steps = HORIZON - task._hold_start_step
     task._hold_error_steps.fill_(float(steps))
     task._hold_error_sum.fill_(float(error) * steps)
+    task._tail_gate_steps.fill_(task.tail_in_gate * steps)
 
 
 def _finish_episodes(
@@ -787,6 +805,7 @@ def test_surviving_upright_without_an_unbroken_gate_hold_is_not_success():
     the grader would have scored it zero, because the longest unbroken
     strict-gate hold was 0.67 s against the 5 s it asks for."""
     task = _curriculum_task()
+    task.cfg.curriculum.gate_hold_s = 5.0
     task._gate_best_hold_s.fill_(0.67)
     _run_reviews(task, 2, success_fraction=1.0)
     assert task.curriculum_survival_rate == pytest.approx(1.0)
@@ -798,7 +817,8 @@ def test_surviving_upright_without_an_unbroken_gate_hold_is_not_success():
 
 def test_a_long_enough_gate_hold_counts_and_promotes():
     task = _curriculum_task()
-    task._gate_best_hold_s.fill_(Go2StandCfg.curriculum.gate_hold_s)
+    task.cfg.curriculum.gate_hold_s = 5.0
+    task._gate_best_hold_s.fill_(5.0)
     _run_reviews(task, 2, success_fraction=1.0)
     assert task.curriculum_window_rate == pytest.approx(1.0)
     assert task.curriculum_gate_rate == pytest.approx(1.0)
@@ -809,6 +829,7 @@ def test_the_gate_rate_is_its_own_measure_of_success():
     """Half the envs hold the gate, all survive: the window rate reads the
     conjunction, and the gate rate reads the gate alone."""
     task = _curriculum_task()
+    task.cfg.curriculum.gate_hold_s = 5.0
     half = torch.arange(task.num_envs) < task.num_envs // 2
     task._gate_best_hold_s[:] = torch.where(half, 6.0, 1.0)
     _run_reviews(task, 1, success_fraction=1.0)
@@ -829,4 +850,79 @@ def test_the_gate_hold_needs_less_than_an_episode():
     """Otherwise no stage could ever pass, the spawn transient included."""
     stages = Go2StandCfg.curriculum
     episode = Go2StandCfg.env.episode_length_s
-    assert stages.gate_hold_s <= (1.0 - stages.hold_fraction) * episode
+    if stages.gate_hold_s is not None:
+        assert stages.gate_hold_s <= (1.0 - stages.hold_fraction) * episode
+
+
+# -- promotion judged on exam envs, by time in the gate ---------------------
+
+
+def test_only_exam_envs_are_scored_and_they_alone_fill_a_window():
+    """The exam envs hold, the exploring envs all fall: the window reads the
+    exams alone, and closes once every exam env has reported."""
+    task = _curriculum_task(num_envs=80)
+    _make_exams(task, 10)
+    _run_reviews(task, 1, success_fraction=10 / 80)  # wins = the first 10 envs
+    assert task.curriculum_window_rate == pytest.approx(1.0)
+    assert task.curriculum_review_episodes == pytest.approx(10)
+
+
+def test_exploring_envs_cannot_promote_or_demote():
+    """The reverse: exams fall, everyone else holds -- no promotion."""
+    task = _curriculum_task(num_envs=80)
+    _make_exams(task, 10)
+    task.curriculum_stage = 3
+    task._apply_curriculum_stage()
+    mask = torch.ones(80, dtype=torch.bool)
+    for _ in range(40):
+        task.common_step_counter += STEPS_PER_ITERATION
+        task.episode_length_buf.fill_(100)
+        _set_hold(task, HELD)
+        task.timed_out[:] = torch.arange(80) >= 10
+        task.terminated[:] = torch.arange(80) < 10
+        task._score_curriculum(mask)
+        task._curriculum_fresh |= mask
+    assert task.curriculum_reviews > 0
+    assert task.curriculum_window_rate == pytest.approx(0.0)
+    assert task.curriculum_stage < 3
+
+
+@pytest.mark.parametrize("in_gate, passes", [(1.0, True), (0.75, True), (0.7, False)])
+def test_promotion_needs_most_of_the_tail_inside_the_gate(in_gate, passes):
+    task = _curriculum_task()
+    assert task.cfg.curriculum.gate_tail_fraction == pytest.approx(0.75)
+    task.tail_in_gate = in_gate
+    _run_reviews(task, 2, success_fraction=1.0)
+    assert task.curriculum_gate_tail == pytest.approx(in_gate)
+    assert task.curriculum_window_rate == pytest.approx(1.0 if passes else 0.0)
+    assert task.curriculum_stage == (1 if passes else 0)
+
+
+def test_the_tail_fraction_criterion_can_be_switched_off():
+    task = _curriculum_task()
+    task.cfg.curriculum.gate_tail_fraction = None
+    task.tail_in_gate = 0.0
+    _run_reviews(task, 1, success_fraction=1.0)
+    assert task.curriculum_window_rate == pytest.approx(1.0)
+
+
+def test_the_joint_speed_guard_fails_a_hold_kept_by_thrashing():
+    task = _curriculum_task()
+    task.cfg.curriculum.max_tail_joint_speed = 0.8
+    task._tail_max_joint_speed.fill_(0.95)
+    _run_reviews(task, 1, success_fraction=1.0)
+    assert task.curriculum_window_rate == pytest.approx(0.0)
+    task._tail_max_joint_speed.fill_(0.5)
+    _run_reviews(task, 1, success_fraction=1.0)
+    assert task.curriculum_window_rate == pytest.approx(1.0)
+
+
+def test_the_promotion_settings_are_the_agreed_ones():
+    """2026-12-03: exams without exploration noise, stepping allowed, 75% of
+    the tail in the gate, no unbroken-hold requirement."""
+    stages = Go2StandCfg.curriculum
+    assert 0.0 < stages.exam_fraction < 0.5
+    assert stages.gate == "stepping"
+    assert stages.gate_tail_fraction == pytest.approx(0.75)
+    assert stages.hold_attitude_error == pytest.approx(0.05)
+    assert stages.gate_hold_s is None

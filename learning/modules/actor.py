@@ -15,9 +15,15 @@ class Actor(nn.Module):
         activation="elu",
         init_noise_std=1.0,
         normalize_obs=True,
+        max_noise_std=None,
         **kwargs,
     ):
+        """max_noise_std: optional ceiling on each action's exploration std.
+        The entropy bonus raises the std of any action the reward barely
+        depends on without limit (go2stand's airborne rear calves reached 6);
+        the ceiling stops that runaway without touching the others."""
         super().__init__()
+        self.max_noise_std = max_noise_std
 
         self._normalize_obs = normalize_obs
         if self._normalize_obs:
@@ -51,9 +57,17 @@ class Actor(nn.Module):
     def entropy(self):
         return self.distribution.entropy().sum(dim=-1)
 
+    @property
+    def noise_std(self):
+        """The std the distribution uses: ``std``, capped at max_noise_std.
+        Past the cap the parameter gets no gradient, so it stays put."""
+        if self.max_noise_std is None:
+            return self.std
+        return self.std.clamp(max=self.max_noise_std)
+
     def update_distribution(self, observations):
         mean = self.act_inference(observations)
-        self.distribution = Normal(mean, mean * 0.0 + self.std)
+        self.distribution = Normal(mean, mean * 0.0 + self.noise_std)
 
     def act(self, observations):
         self.update_distribution(observations)
