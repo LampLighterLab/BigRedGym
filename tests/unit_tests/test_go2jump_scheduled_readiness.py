@@ -366,8 +366,53 @@ def test_native_warp_unready_command_terminates_without_bootstrap():
 def test_submission_plan_keeps_default_and_smoke_budgets_separate():
     from start_from_scratch_train import TrainingPlan, training_plan
 
-    expected = TrainingPlan("cuda:0", 2048, 4000, 1000, 100, 17)
+    expected = TrainingPlan("cuda:0", 2048, 2000, 100, 17)
     assert training_plan() == expected
-    assert training_plan("cpu") == TrainingPlan("cpu", 4, 10, 5, 5, 17)
-    assert training_plan("cuda:0") == TrainingPlan("cuda:0", 4, 10, 5, 5, 17)
+    assert training_plan("cpu") == TrainingPlan("cpu", 4, 10, 5, 17)
+    assert training_plan("cuda:0") == TrainingPlan("cuda:0", 4, 10, 5, 17)
     assert training_plan() == expected
+
+
+@pytest.mark.parametrize("smoke", [None, "cpu"])
+def test_launcher_passes_full_budget_to_one_fresh_runner(monkeypatch, tmp_path, smoke):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import start_from_scratch_train as launcher
+
+    plan = launcher.training_plan(smoke)
+    env = SimpleNamespace(
+        cfg={},
+        launch_score_form="concave",
+        launch_exit_mode="contact_and_velocity",
+        landing_qualification="valid_launch",
+        launch_reward_accounting="best_progress",
+        _backend=Mock(),
+    )
+    env.set_scheduled_training_trigger = lambda gate: setattr(
+        env, "scheduled_training_trigger", gate
+    )
+    runner = SimpleNamespace(it=0, env=env)
+    cfg = SimpleNamespace(log_dir=str(tmp_path))
+    setup = Mock(return_value=(cfg, runner))
+    monkeypatch.setattr(launcher.train, "setup", setup)
+
+    def complete(active_cfg, active_runner):
+        assert active_runner.env.scheduled_training_trigger == "ready_or_terminate"
+        active_runner.it = plan.total_updates
+        torch.save(
+            {"iter": active_runner.it}, tmp_path / f"model_{active_runner.it}.pt"
+        )
+
+    train = Mock(side_effect=complete)
+    monkeypatch.setattr(launcher.train, "train", train)
+    launcher.train_from_scratch(plan, smoke=bool(smoke))
+
+    setup.assert_called_once()
+    args, _, runner_cfg = setup.call_args.args
+    assert args.max_iterations == plan.total_updates
+    assert args.save_interval == plan.save_interval
+    assert args.num_envs == plan.worlds and args.seed == 17
+    assert not args.resume and not runner_cfg.runner.resume and args.load_run is None
+    train.assert_called_once_with(cfg, runner)
+    env._backend.close.assert_called_once()
