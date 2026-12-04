@@ -1,3 +1,5 @@
+import math
+
 import torch
 
 from gym.envs.mini_cheetah.mini_cheetah import MiniCheetah
@@ -126,32 +128,37 @@ class MiniCheetahOsc(MiniCheetah):
         self._step_oscillators(self.dt / self.cfg.control.decimation)
         return None
 
+    def _compute_phase_velocity(self):
+        feedback = (
+            self.osc_coupling * self.grf * (self.oscillators.cos() + self.osc_offset)
+        )
+        return 2 * math.pi * (self.osc_omega - feedback)
+
+    def _update_oscillator_observations(self):
+        self.oscillator_obs.copy_(
+            torch.cat((self.oscillators.cos(), self.oscillators.sin()), dim=1)
+        )
+
     def _step_oscillators(self, dt=None):
+        """Advance oscillator phases by one physics timestep."""
         if dt is None:
-            dt = self.dt
+            dt = self.dt / self.cfg.control.decimation
 
-        local_feedback = self.osc_coupling * (
-            torch.cos(self.oscillators) + self.osc_offset
-        )
-        grf = self._compute_grf()
-        self.oscillators_vel = self.osc_omega - grf * local_feedback
-        # self.oscillators_vel *= torch_rand_float(0.9,
-        #                                          1.1,
-        #                                          self.oscillators_vel.shape,
-        #                                          self.device)
-        self.oscillators_vel += (
-            torch.randn(self.oscillators_vel.shape, device=self.device)
-            * self.cfg.osc.process_noise_std
-        )
+        # Calculate phase velocities using fresh foot forces.
+        self.grf.copy_(self._compute_grf())
+        phi_dot = self._compute_phase_velocity()
 
-        self.oscillators_vel *= 2 * torch.pi
-        self.oscillators += (
-            self.oscillators_vel * dt
-        )  # torch.clamp(self.oscillators_vel * dt, min=0)
-        self.oscillators = torch.remainder(self.oscillators, 2 * torch.pi)
-        self.oscillator_obs = torch.cat(
-            (torch.cos(self.oscillators), torch.sin(self.oscillators)), dim=1
-        )
+        # Optional noise, converted from cycles/s to radians/s.
+        noise_std = self.cfg.osc.process_noise_std
+        if noise_std > 0:
+            phi_dot += 2 * math.pi * noise_std * torch.randn_like(phi_dot)
+
+        # Integrate the phases and wrap them into [0, 2*pi).
+        self.oscillators_vel.copy_(phi_dot)
+        self.oscillators.add_(phi_dot * dt)
+        self.oscillators.remainder_(2 * math.pi)
+
+        self._update_oscillator_observations()
 
     def _resample_commands(self, command_mask):
         """Randomly sample commands for selected environments."""
