@@ -4,22 +4,21 @@ This file describes the current `go2osc` task on this branch. The actor is
 trained with PPO2. It uses joint proprioception and body-frame IMU angular
 velocity and gravity, with an eight-step history (0.16 s at 50 Hz). **Measured
 ground reaction force and true base velocity are training targets, not actor
-inputs.** A new checkpoint is required; older 65-input checkpoints are not
-compatible with this policy. The current history includes previous joint
-targets, so checkpoints from the earlier 297-input estimator are incompatible.
+inputs.** The actor instead sees its requested 3D force on each foot. A new
+checkpoint is required: the earlier 393-input V3 checkpoint is incompatible.
 
 ## Model
 
-The actor has **393 inputs**. Two estimator heads, each with ELU hidden layers
+The actor has **402 inputs**. Two estimator heads, each with ELU hidden layers
 of 128 and 64 units, predict body-frame forward/lateral velocity (2 values,
 m/s) and vertical force on each foot (4 values, fractions of body weight).
 The GRF head uses softplus to keep its outputs nonnegative. The policy head
-receives the 393 inputs plus these six estimates and has ELU hidden layers
+receives the 402 inputs plus these six estimates and has ELU hidden layers
 `256 → 256 → 128`, followed by 12 actions. The actor has no running-mean
 normalization. PPO training starts with Gaussian action standard deviation
 1.0; playback uses the mean action.
 
-The critic has **69 inputs** and ELU hidden layers `128 → 64`, followed by
+The critic has **78 inputs** and ELU hidden layers `128 → 64`, followed by
 one value output. It receives true base height, true body-frame linear
 velocity, measured GRF and target GRF as privileged training inputs. Its
 running-mean normalization is enabled. Its running moments count every
@@ -40,10 +39,10 @@ Training logs record `algorithm/mean_velocity_loss` and
 | --- | ---: | --- |
 | `base_ang_vel` | 3 | Body-frame IMU angular velocity, divided by 0.3. |
 | `projected_gravity` | 3 | Gravity direction in the body frame, from IMU orientation. |
-| `commands` | 3 | Requested forward, lateral and yaw velocities, divided by `[3, 1, 3]`. |
 | `dof_pos_obs` | 12 | Joint angles minus default angles, divided by `[1.0472, 2.53075, 0.94247]` per leg. |
 | `dof_vel` | 12 | Joint velocities, divided by `[2, 2, 4]` per leg. |
 | `dof_pos_target` | 12 | Previous joint position offset targets, divided by `[0.2, 0.3, 0.3]` per leg. |
+| `target_force_vector` | 12 | Requested `(forward, lateral, vertical)` force for FL, FR, RL, RR, in fractions of body weight. Horizontal axes follow the robot's heading; vertical is world-up. Zero for a leg in swing. |
 | `phase_obs` | 8 | Sine of four leg phases, then cosine of four leg phases. |
 | `phase_frequency` | 4 | Instantaneous leg oscillator rates in Hz, computed from estimated GRF. |
 | `proprio_history` | 336 | Eight most recent 42-value frames: scaled IMU angular velocity (3), gravity (3), joint position offsets (12), joint velocities (12), and previous joint target offsets (12), newest first. |
@@ -58,7 +57,7 @@ The deployment bundle also exports the two estimated velocity values and
 four estimated foot forces alongside the 12 actions. The controller keeps the
 velocity estimate available and feeds the previous force estimate into the
 next oscillator update. Existing checkpoints must be retrained for the new
-393-input architecture; the older Phase 2 checkpoint is incompatible too.
+402-input architecture.
 
 At reset, the reference phase is uniform over a cycle and relative leg phases
 are sampled independently, rejecting schedules that leave all four legs in
@@ -73,7 +72,16 @@ the controller adds a sampled common frequency shift, bounded per-leg rate
 offsets, and a bounded phase correction toward the sampled offsets. Final rates
 are clipped to **1–3 Hz**. True simulator GRF is used only for the reward,
 critic input, and estimator supervision.
-The desired force is `(π/4) × max(0, −sin(phase))` body weights per foot.
+The nominal desired vertical force is `(π/4) × max(0, −sin(phase))` body
+weights per foot. During training, each foot's vertical target is multiplied
+by an independently sampled factor **0.9–1.1**. Its horizontal-to-vertical
+force ratio combines a shared component sampled within **±0.18** per axis
+and a per-leg component within **±0.10** per axis. Each resulting horizontal
+ratio is limited to magnitude **0.25** per foot. These force parameters are
+resampled every **0.4–1.2 s** without changing oscillator phase. The actor
+sees the resulting 12 instantaneous force targets. During MPC playback and
+deployment, the planner chooses horizontal targets; the vertical profile stays
+nominal. With MPC disabled, horizontal targets are zero.
 
 There is no fixed gait mix in training. FL is the phase reference; FR, RL, and
 RR each get a new relative phase target sampled uniformly over **0–360°** every
@@ -83,10 +91,10 @@ change desired rates without jumping the current phases. The phase correction
 is capped at **±0.5 Hz**. Independently sampled −0.1, 0, or +0.1 Hz changes
 are applied per leg every **0.2 s**, with the accumulated perturbation capped
 at **±0.3 Hz**. Final rates remain clipped to **1–3 Hz**. The actor observes
-the resulting phases and instantaneous rates, not a gait-name command.
-Forward velocity commands are
-uniform over **0–1 m/s**, lateral commands over **±0.3 m/s**, and yaw commands
-over **±0.6 rad/s**; all three are resampled every **3 s** without a deadband.
+the resulting phases and instantaneous rates, not a gait-name command. The
+actor receives no velocity command; MPC velocity targets remain outside the
+network and are used to choose phase-rate and force-target changes. Training sets the
+environment's unused velocity-command buffer to zero.
 
 During training, the eight-frame history gets independent Gaussian noise of
 0.02 rad/s (gyro), 0.01 (gravity components), 0.005 rad (joint angles), and
@@ -106,27 +114,27 @@ terms are omitted on a termination step; the terminal term applies then.
 Zero-weight inherited terms are removed before training.
 The logger divides accumulated reward by episode duration, so
 `rewards/total_rewards` is an average **reward rate**, not a sum over the
-episode. Under these weights its positive ceiling is **12.52 per second**;
+episode. Under these weights its positive ceiling is **7.5 per second**;
 penalties can make it much lower or negative.
 
 | Term | Weight | Measurement |
 | --- | ---: | --- |
-| `force_tracking` | 4.0 | Negative mean squared error of measured versus desired vertical force, across four feet, in body-weight fractions. Measured force is capped at 3 body weights per foot to bound contact spikes. The desired force is zero during swing. |
-| `force_vector_tracking` | 0.5 | Negative mean squared error of simulator world-frame 3D foot forces against a phase-weighted target, in body-weight fractions. Measured vector components are capped to ±3 body weights. Its vertical component is the existing world-up sinusoidal target. Horizontal force asks for acceleration proportional to commanded minus true body-frame planar velocity (gain 2.0/s), rotated into world coordinates by heading and capped at 0.3 times each foot's vertical target, below the minimum randomized friction coefficient 0.4. True velocity and force are used only for this training reward; they are not actor inputs. |
+| `force_tracking` | 12.0 | Negative mean squared error of measured versus requested vertical force, across four feet, in body-weight fractions. Measured force is capped at 3 body weights per foot. The target is zero during swing and has a randomized 0.9–1.1 stance multiplier. |
+| `force_vector_tracking` | 12.0 | Negative mean squared error of measured versus requested per-foot 3D force, averaged across four feet and three axes, in body-weight fractions. Measured force is capped at ±3 body weights. Horizontal force is rotated into the robot's heading frame before comparison. The per-foot target direction is randomized independently of robot velocity. |
 | `rear_swing_clearance` | 0.5 | Negative squared shortfall of rear-foot clearance below 0.020 m during mid-swing (`sin(phase) > 0.5`), averaged over RL and RR. Approximate foot radius is 0.022 m. |
 | `collision` | 2.0 | Negative count of thigh/calf contacts above 0.1 N; foot contacts are excluded. |
-| `tracking_lin_vel` | 3.0 | Exponential reward for matching body-frame forward command 0–1 m/s and lateral command ±0.3 m/s. Error is normalized by `1 + abs(command)`; tracking sigma is 0.25. |
-| `tracking_ang_vel` | 2.0 | Exponential reward for matching commanded yaw rate ±0.6 rad/s: `exp(-((command − yaw_rate)/2.5)²/0.25)`. The normalized error is squared once. |
 | `min_base_height` | 1.5 | Exponential reward for reaching **0.35 m** base height, saturating at or above that height. Below target, shortfall is divided by 0.30 m. |
 | `orientation` | 3.0 | `2 × exp(−error/0.25)` with `error = 0.5 × sum((projected_gravity − upright_gravity)²)`. Maximum weighted rate is 6 when upright. |
-| `ang_vel_xy` | 0.01 | Small positive squared-exponential reward for low body-frame roll/pitch rates, each scaled by 0.3. |
 | `torques` | 0.000005 | Negative mean squared commanded joint torque. |
 | `action_rate` | 0.1 | Negative squared one-step and normalized two-step changes in joint targets. |
 | `action_rate2` | 0.01 | Negative squared second difference of the last three joint targets. |
 | `termination` | 10.0 | Direct reward **−0.2** when terminated (`−10 × 0.02`), plus loss of future positive rewards. |
 
-Inherited `lin_vel_z`, `dof_vel`, `stand_still`, `dof_pos_limits`,
-`feet_contact_forces`, and `dof_near_home` are disabled (weight 0).
+Inherited `tracking_lin_vel`, `tracking_ang_vel`, `ang_vel_xy`, `lin_vel_z`,
+`dof_vel`, `stand_still`, `dof_pos_limits`, `feet_contact_forces`, and
+`dof_near_home` are disabled (weight 0). The velocity estimator remains
+supervised by simulator ground truth so MPC can still use it; its loss is
+separate from the reward.
 
 Episodes last at most **16 seconds** (800 control steps). The runner default
 is **2,000 training iterations**, although a notebook's `MAX_ITERATIONS`
@@ -141,7 +149,7 @@ joint reading. The short history improves observability but does not guarantee
 an accurate estimate, especially for slipping or aerial contact. Evaluate
 estimator MSE and walking stability across randomized friction, mass, and
 PD gains before relying on this policy on a robot. Deployment must use the
-same 393-input observation layout and estimated-force feedback.
+same 402-input observation layout and estimated-force feedback.
 
 After training, run `scripts/evaluate_go2osc_estimator.py --load_run RUN_NAME
 --checkpoint ITERATION` to report velocity RMSE, per-foot force RMSE,
@@ -150,11 +158,11 @@ estimated-force and simulator-force oscillator feedback under the same seed.
 The measured-force mode is a simulator-only diagnostic; the robot cannot use
 ground-truth simulator force.
 
-The 3D force term is an initial experiment. It does not prescribe a yaw moment
-or optimize force allocation across feet; yaw still uses the existing rate
-tracking reward. The old sinusoidal vertical profile does not guarantee that
-its sum equals body weight at every instant. Check force-vector error, slip,
-velocity tracking, and termination against a vertical-only ablation. Set
+The 3D force term is an initial experiment. The shared randomized horizontal
+component can produce net acceleration; the sinusoidal vertical profile does not
+guarantee that its sum equals body weight at every instant. Check force-vector
+error, slip, velocity tracking, and termination against a vertical-only
+ablation. Set
 `Go2OscRunnerCfg.critic.reward.weights.force_vector_tracking = 0.0` for that
 ablation. Existing checkpoints retain their previous reward behavior.
 
@@ -177,45 +185,53 @@ gait commands would need a matching deployment implementation. Checkpoints
 from before this training update, including `Dec02_03-59-30_`, were trained
 without the gait schedule and should not be expected to follow its targets.
 
-## Phase-rate MPC simulation prototype
+## Phase-rate and force-target MPC simulation prototype
 
 `scripts/play_go2osc_mpc.py --load_run RUN_NAME --checkpoint ITERATION
 --target-speed 0.5` uses the actor's own planar velocity estimator and the IMU
-yaw rate. The MPC velocity target is also passed to the policy as its command
-on every control step, including when MPC is disabled for comparison. By
+yaw rate. The MPC velocity target stays outside the policy; the planner
+chooses leg phase rates and per-foot force targets that the actor sees. By
 default, `--gait free` starts from independent leg phases and chooses each
 leg's phase rate every 0.2 s; no desired gait offsets are imposed. The
 planner scores predicted forward/lateral speed, yaw rate, and total
 phase-dependent foot support. Optional `--gait trot`
 (or walk, pace, bound) instead uses a shared frequency and fixed gait offsets
-as a comparison. Both modes limit requested frequency to 1.5–2.5 Hz. The
+as a comparison; these fixed-gait modes retain the older phase-rate-only
+planner. Both modes limit requested frequency to 1.5–2.5 Hz. The
 underlying oscillator still uses estimated-force feedback; the MPC does not
-change joint actions or force targets. Use `--no-mpc` with
+change joint actions directly. Use `--no-mpc` with
 the same seed for a fixed-rate comparison. The speed response model was
 estimated from a small set of trot simulations for the `mixed_gait_forward_500_b60bed9`
 checkpoint, and free-phase speed tracking remains mixed across seeds; it needs
 more validation before relying on it for other checkpoints or on hardware.
-After a 1 s warmup, the free-phase planner compares 11 rate candidates every
-0.2 s: hold, all legs ±0.1 Hz, or one leg ±0.1 Hz. It predicts eight 0.05 s
+After a 1 s warmup, the free-phase planner compares 11 rate candidates and
+seven force-command candidates every 0.2 s, jointly scoring **77** choices.
+Rate candidates hold, change all legs ±0.1 Hz, or change one leg ±0.1 Hz.
+Force candidates hold or change one of shared forward, shared lateral, and
+left/right yaw force ratios by ±0.05. Shared forward/lateral commands are
+limited to **±0.18** and yaw differential to **±0.10**; each requested foot's
+combined horizontal ratio is capped to **0.25**, matching training. The planner predicts eight 0.05 s
 steps (0.4 s total) and minimizes weighted squared forward (1), lateral (3),
-and yaw (0.5) velocity errors, plus support error (0.08) and rate change
-(0.002). The fixed-gait comparison only optimizes forward speed.
+and yaw (0.5) velocity errors, plus support error (0.08), rate change
+(0.002), and small force effort/change costs (0.01 each). The fixed-gait
+comparison only optimizes forward speed.
 Forward response uses a locally measured 0.48 m/s per Hz gain. Lateral
 response is a frozen leg-force geometry approximation, and yaw response is a
-rough left/right support proxy. Older checkpoints were trained with zero lateral
-and yaw commands; new checkpoints trained under the current config see sampled
-lateral and yaw targets. Whether phase-rate control alone can meet these targets
-still needs validation. The planner never sees true simulator velocity.
+rough left/right support proxy. Force-command predictions use requested
+horizontal force summed across stance feet and a foot-position yaw-moment
+proxy. The current policy has no velocity command or velocity-tracking reward;
+MPC is responsible for velocity tracking. The planner never sees true
+simulator velocity. Its simplified force response still needs validation.
 
 The deployment adapter in
 `go2_deploy/custom_implementation/go2osc_custom.py` implements this free-gait
 planner in the single custom implementation used by this branch. Each 50 Hz
 control step receives the actor's previous planar velocity estimate and
 previous four estimated foot forces. It combines the velocity estimate with
-IMU yaw rate to score candidate phase-rate changes, while the foot-force
-estimate feeds the oscillator. The policy still receives the joystick
-velocity command, joint and IMU observations, phase, rate, and history in the
-same 393-value order as training. It does not receive measured ground force
+IMU yaw rate to score candidate phase-rate and force-target changes, while the
+foot-force estimate feeds the oscillator. The policy receives joint and IMU
+observations, phase, rate, history, and MPC-requested per-foot 3D force targets in the same
+402-value order as training. It does not receive measured ground force
 or true velocity. The deployed planner inherits the simulation response model
 above; its gains have not been fitted to V3 or measured on the robot.
 
@@ -224,11 +240,11 @@ The playback viewer accepts `I/K` to change forward target by ±0.05 m/s,
 and `0` to reset targets to `(0.5, 0, 0)`. Initial values can be set with
 `--target-speed`, `--target-lateral`, and `--target-yaw`. Limits come from the
 loaded task config (currently forward 0–1 m/s, lateral ±0.3 m/s, yaw
-±0.6 rad/s). The former `--policy-command-speed` option is obsolete because
-the policy now receives the MPC target directly. After playback or
+±0.6 rad/s). The former `--policy-command-speed` option remains obsolete.
+After playback or
 Ctrl-C the script saves a PNG under `logs/go2osc/mpc_plots/` with the
 integrated target path, actual path, estimated odometry, target/actual/estimated
-velocities, and requested leg rates. The target path visualizes the requested
+velocities, requested leg rates, and requested horizontal foot forces. The target path visualizes the requested
 velocity sequence; position itself is not an MPC objective. All PNGs are saved
 without opening plot windows by default, so a graphical display is not needed
 for plotting. Use `--plot-dir` to choose another output directory or

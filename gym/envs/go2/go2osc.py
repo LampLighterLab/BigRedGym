@@ -10,6 +10,10 @@ class Go2Osc(Go2):
 
     proprio_history_steps = 8
 
+    def _resample_commands(self, command_mask):
+        # Velocity goals are supplied to MPC only; the force policy has none.
+        self.commands[command_mask] = 0.0
+
     def _init_buffers(self):
         super()._init_buffers()
 
@@ -26,6 +30,12 @@ class Go2Osc(Go2):
         self.phase_frequency = torch.zeros_like(self.phase)
         self.measured_grf = torch.zeros_like(self.phase)
         self.target_grf = torch.zeros_like(self.phase)
+        self.force_vector_ratios = torch.zeros(self.num_envs, 4, 3, device=self.device)
+        self.force_vector_ratios[:, :, 2] = 1.0
+        self.target_force_vector = torch.zeros(self.num_envs, 12, device=self.device)
+        self.next_force_resample_step = torch.zeros(
+            self.num_envs, dtype=torch.long, device=self.device
+        )
         self.estimated_grf = torch.zeros_like(self.phase)
         self.proprio_frame_size = 42
         self.proprio_history = torch.zeros(
@@ -75,7 +85,11 @@ class Go2Osc(Go2):
             
         self.measured_grf = self._vertical_grndforce()
 
-        self.target_grf = desired_force(self.phase, self.cfg.osc.amplitude)
+        nominal_force = desired_force(self.phase, self.cfg.osc.amplitude)
+        self.target_force_vector = (
+            nominal_force[:, :, None] * self.force_vector_ratios
+        ).reshape(self.num_envs, 12)
+        self.target_grf = self.target_force_vector.reshape(self.num_envs, 4, 3)[:, :, 2]
 
         self.phase_obs = torch.cat((torch.sin(self.phase), torch.cos(self.phase)),dim=1)
 
@@ -134,10 +148,40 @@ class Go2Osc(Go2):
             frame = torch.where(stale[:, None], self.proprio_history[:, :self.proprio_frame_size], frame)
         self.proprio_history = self.proprio_history.roll(self.proprio_frame_size, dims=1)
         self.proprio_history[:, :self.proprio_frame_size] = frame
+        self._resample_force_vectors(
+            self.episode_length_buf >= self.next_force_resample_step
+        )
         controller = getattr(self, "gait_phase_controller", None)
         if hasattr(controller, "after_control_step"):
             controller.after_control_step()
-            self._update_oscillator_observations()
+        self._update_oscillator_observations()
+
+    def _resample_force_vectors(self, mask):
+        if getattr(self, "force_vector_override", False):
+            return
+        count = int(mask.sum())
+        if count == 0:
+            return
+        cfg = self.cfg.force_vector_training
+        common = cfg.horizontal_common_limit * (
+            2.0 * torch.rand(count, 1, 2, device=self.device) - 1.0
+        )
+        per_leg = cfg.horizontal_leg_offset_limit * (
+            2.0 * torch.rand(count, 4, 2, device=self.device) - 1.0
+        )
+        horizontal = common + per_leg
+        norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        horizontal *= (cfg.horizontal_ratio_limit / norm).clamp(max=1.0)
+        low, high = cfg.vertical_scale_range
+        vertical = low + (high - low) * torch.rand(count, 4, 1, device=self.device)
+        self.force_vector_ratios[mask] = torch.cat((horizontal, vertical), dim=-1)
+        low_s, high_s = cfg.resample_interval_s
+        low_steps = max(1, round(low_s / self.dt))
+        high_steps = max(low_steps, round(high_s / self.dt))
+        interval = torch.randint(
+            low_steps, high_steps + 1, (count,), device=self.device
+        )
+        self.next_force_resample_step[mask] = self.episode_length_buf[mask] + interval
 
     def _check_terminations_and_timeouts(self):
         super()._check_terminations_and_timeouts()
@@ -174,6 +218,8 @@ class Go2Osc(Go2):
         if controller is not None:
             controller.reset(reset_mask)
 
+        self._resample_force_vectors(reset_mask)
+
         self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
@@ -195,40 +241,21 @@ class Go2Osc(Go2):
         return -torch.mean(error**2, dim=1)
 
     def _reward_force_vector_tracking(self):
-        """Track feasible stance force directions using simulator force only."""
+        """Track randomized, phase-dependent per-foot 3D force targets."""
         weight = 9.81 * self._backend.link_mass.sum(dim=1, keepdim=True)
         world_force = (
             self.contact_forces[:, self.feet_indices, :] / weight[:, None, :]
         ).clamp(-3.0, 3.0)
-        velocity_error = (
-            self.commands[:, :2] - self.base_lin_vel[:, :2]
-        ).clamp(-5.0, 5.0)
-        desired_horizontal = (
-            self.target_grf[:, :, None]
-            * self.cfg.reward_settings.horizontal_force_gain
-            * velocity_error[:, None, :]
-            / 9.81
-        )
-        limit = (
-            self.cfg.reward_settings.horizontal_force_friction_limit
-            * self.target_grf[:, :, None]
-        )
-        desired_horizontal = desired_horizontal * (
-            limit / desired_horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        ).clamp(max=1.0)
-        # Foot contact forces and vertical GRF are in world coordinates. Rotate
-        # only the commanded horizontal direction by heading so that a tilted
-        # torso does not turn the desired upward force into a sideways force.
+        # Express measured world horizontal force in the same heading frame as
+        # the target; world vertical force remains the third component.
         x, y, z, w = self.base_quat.unbind(dim=-1)
         yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
         cos_yaw, sin_yaw = yaw.cos()[:, None], yaw.sin()[:, None]
-        forward, lateral = desired_horizontal.unbind(dim=-1)
-        horizontal_world = torch.stack(
-            (cos_yaw * forward - sin_yaw * lateral,
-             sin_yaw * forward + cos_yaw * lateral),
-            dim=-1,
+        world_x, world_y = world_force[:, :, 0], world_force[:, :, 1]
+        measured_heading = torch.stack(
+            (cos_yaw * world_x + sin_yaw * world_y,
+             -sin_yaw * world_x + cos_yaw * world_y,
+             world_force[:, :, 2]), dim=-1,
         )
-        target_world = torch.cat(
-            (horizontal_world, self.target_grf[:, :, None]), dim=-1
-        )
-        return -(world_force - target_world).square().mean(dim=(1, 2))
+        target = self.target_force_vector.reshape(self.num_envs, 4, 3)
+        return -(measured_heading - target).square().mean(dim=(1, 2))

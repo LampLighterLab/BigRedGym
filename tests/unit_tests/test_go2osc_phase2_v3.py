@@ -18,11 +18,13 @@ from gym.envs.go2.phase2.mpc_controller import FreePhaseRateMPC
 def test_v3_observation_layout_and_kinematics_match_training():
     cfg = CustomDeployConfig()
     assert cfg.obs_vector == Go2OscRunnerCfg.actor.obs
-    sizes = {"base_ang_vel": 3, "projected_gravity": 3, "commands": 3,
+    sizes = {"base_ang_vel": 3, "projected_gravity": 3,
              "dof_pos_obs": 12, "dof_vel": 12, "dof_pos_target": 12}
     sizes.update(cfg.custom_obs_sizes)
-    assert sum(sizes[name] for name in cfg.obs_vector) == 393
+    assert sum(sizes[name] for name in cfg.obs_vector) == 402
     assert "measured_grf" not in cfg.obs_vector
+    assert "commands" not in cfg.obs_vector
+    assert "target_force_vector" in cfg.obs_vector
     joints = torch.tensor([0.1, 0.7, -1.2] * 4)
     torch.testing.assert_close(_foot_positions(joints), foot_positions(joints))
 
@@ -46,7 +48,30 @@ def test_v3_phase_rate_planner_matches_simulation():
             phase, feet, velocity, yaw_rate, target, observed_rate
         )
         torch.testing.assert_close(deploy_rate, simulation.current_rate[0])
+        torch.testing.assert_close(
+            deployment.current_force_command, simulation.current_force_command
+        )
+        torch.testing.assert_close(deployment.force_ratios(), simulation.force_ratios())
         phase = (phase + 2 * math.pi * observed_rate * 0.02).remainder(2 * math.pi)
+
+
+def test_mpc_commands_horizontal_force_and_keeps_each_foot_within_training_limit():
+    env = SimpleNamespace(dt=0.02, device="cpu")
+    mpc = FreePhaseRateMPC(env)
+    phase = torch.tensor([4.2, 4.0, 4.5, 4.3])
+    feet = foot_positions(torch.tensor([0.0, 0.66, -1.36] * 4))
+    for _ in range(80):
+        observed_rate = torch.full((4,), 2.0)
+        rate = mpc.plan(
+            phase, feet, torch.zeros(2), torch.tensor(0.0),
+            torch.tensor([1.0, 0.0, 0.0]), observed_rate,
+        )
+        mpc.set_rate(rate)
+    ratios = mpc.force_ratios()
+    assert mpc.current_force_command[0] > 0
+    assert ratios[:, 0].mean() > 0
+    assert ratios[:, :2].norm(dim=-1).max() <= 0.25 + 1e-6
+    assert torch.all(ratios[:, 2] == 1.0)
 
 
 def test_v3_custom_buffers_use_estimates_and_keep_commands_in_training_range():

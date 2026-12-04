@@ -25,8 +25,16 @@ class Go2OscCfg(Go2Cfg):
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = 0.35
-        horizontal_force_gain = 2.0  # 1/s, velocity error to acceleration
-        horizontal_force_friction_limit = 0.3
+
+    class force_vector_training:
+        # Forces are in fractions of body weight, in a heading-aligned frame.
+        # Shared translation and leg-specific offsets cover the MPC's
+        # translation and yaw force commands during training.
+        horizontal_ratio_limit = 0.25
+        horizontal_common_limit = 0.18
+        horizontal_leg_offset_limit = 0.10
+        vertical_scale_range = [0.9, 1.1]
+        resample_interval_s = [0.4, 1.2]
 
     class estimator_sensors:
         # Physical units before scaling; used in training and estimator evaluation.
@@ -80,7 +88,10 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
     class actor(Go2RunnerCfg.actor):
         estimate_state = True
         estimator_hidden_dims = [128, 64]
-        obs = Go2RunnerCfg.actor.obs + [
+        obs = [
+            name for name in Go2RunnerCfg.actor.obs if name != "commands"
+        ] + [
+            "target_force_vector",
             "phase_obs",
             "phase_frequency",
             "proprio_history",
@@ -93,7 +104,10 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
             dof_vel = 0.05
 
     class critic(Go2RunnerCfg.critic):
-        obs = Go2RunnerCfg.critic.obs + [
+        obs = [
+            name for name in Go2RunnerCfg.critic.obs if name != "commands"
+        ] + [
+            "target_force_vector",
             "phase_obs",
             "phase_frequency",
             "measured_grf",
@@ -102,12 +116,14 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
 
         class reward(Go2RunnerCfg.critic.reward):
             class weights(Go2RunnerCfg.critic.reward.weights):
-                force_tracking = 4.0
-                force_vector_tracking = 0.5
+                force_tracking = 12.0
+                force_vector_tracking = 12.0
                 rear_swing_clearance = 0.5
                 collision = 2.0
                 min_base_height = 1.5  # Was 3 before
-                tracking_lin_vel = 3.0
+                tracking_lin_vel = 0.0
+                tracking_ang_vel = 0.0
+                ang_vel_xy = 0.0
                 orientation = 3.0
 
             class termination_weight(Go2RunnerCfg.critic.reward.termination_weight):

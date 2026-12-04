@@ -76,7 +76,7 @@ def plot_trace(trace, path):
     import matplotlib.pyplot as plt
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig, axes = plt.subplots(3, 2, figsize=(13, 12), constrained_layout=True)
+    fig, axes = plt.subplots(4, 2, figsize=(13, 15), constrained_layout=True)
     t = trace["time"]
     for label, key in (
         ("Target", "target_xy"),
@@ -114,6 +114,14 @@ def plot_trace(trace, path):
     axes[2, 1].set(title="Oscillator phases", xlabel="Time (s)", ylabel="rad")
     axes[2, 0].legend()
     axes[2, 1].legend()
+    force_targets = trace["target_force_vector"]
+    for leg, name in enumerate(("FL", "FR", "RL", "RR")):
+        axes[3, 0].plot(t, [row[3 * leg] for row in force_targets], label=name)
+        axes[3, 1].plot(t, [row[3 * leg + 1] for row in force_targets], label=name)
+    axes[3, 0].set(title="Requested forward foot force", xlabel="Time (s)", ylabel="Body weights")
+    axes[3, 1].set(title="Requested lateral foot force", xlabel="Time (s)", ylabel="Body weights")
+    axes[3, 0].legend()
+    axes[3, 1].legend()
     fig.savefig(path, dpi=160)
     print(f"Saved MPC plot: {path}")
     return fig
@@ -127,7 +135,7 @@ def plot_gait_trace(trace, path, gait):
     actual_phase = np.asarray(trace["phases"])
     desired_phase = np.asarray(trace["desired_phases"])
     measured_force = np.asarray(trace["measured_grf"])
-    desired_force = (math.pi / 4) * np.maximum(0.0, -np.sin(desired_phase))
+    desired_force = np.asarray(trace["target_grf"])
     if gait == "free":
         fig, force_axes = plt.subplots(
             4, 1, figsize=(13, 10), sharex=True, constrained_layout=True
@@ -186,7 +194,7 @@ def plot_gait_contacts(trace, path, gait):
     time = np.asarray(trace["time"])
     desired_phase = np.asarray(trace["desired_phases"])
     measured_force = np.asarray(trace["measured_grf"])
-    desired_force = (math.pi / 4) * np.maximum(0.0, -np.sin(desired_phase))
+    desired_force = np.asarray(trace["target_grf"])
     threshold = 0.05  # Body weights; same cutoff as compare_go2osc_gait.py.
     target_contact = desired_force > threshold
     actual_contact = measured_force > threshold
@@ -330,7 +338,7 @@ def main():
         if options.gait != "free":
             print(
                 "Fixed-gait comparison optimizes forward speed only; "
-                "lateral and yaw targets reach the policy but do not affect its plan."
+                "lateral and yaw targets do not affect its plan."
             )
         env.gait_phase_controller = controller
         offsets = None
@@ -342,6 +350,9 @@ def main():
             offsets = env.phase.new_tensor(GAIT_OFFSETS[options.gait])
             env.phase[0] = (env.phase[0, 0] + offsets).remainder(2 * math.pi)
         controller.reset(torch.ones(1, dtype=torch.bool, device=env.device))
+        env.force_vector_override = True
+        env.force_vector_ratios[0, :, :2] = 0.0
+        env.force_vector_ratios[0, :, 2] = 1.0
         targets = MPCTargets(
             options.target_speed,
             options.target_lateral,
@@ -349,9 +360,6 @@ def main():
             forward_limits=(lower, upper),
             lateral_limit=ranges.lin_vel_y,
             yaw_limit=ranges.yaw_vel,
-        )
-        env.commands[0] = env.commands[0].new_tensor(
-            (targets.forward, targets.lateral, targets.yaw)
         )
         env._update_oscillator_observations()
         if args.keyboard and not args.headless:
@@ -389,6 +397,8 @@ def main():
             "phases": [],
             "desired_phases": [],
             "measured_grf": [],
+            "target_grf": [],
+            "target_force_vector": [],
             "target_xy": [initial_xy],
             "actual_xy": [initial_xy],
             "estimated_xy": [initial_xy],
@@ -396,14 +406,13 @@ def main():
         print(
             f"MPC {'off' if options.no_mpc else 'on'}; gait={options.gait}; "
             f"target=({targets.forward:.2f}, {targets.lateral:.2f}) m/s, "
-            f"yaw={targets.yaw:.2f} rad/s; policy command follows target"
+            f"yaw={targets.yaw:.2f} rad/s; policy receives force targets only"
         )
         try:
             for _ in range(round(options.seconds / env.dt)):
-                target_vector = env.commands[0].new_tensor(
+                target_vector = env.phase.new_tensor(
                     (targets.forward, targets.lateral, targets.yaw)
                 )
-                env.commands[0].copy_(target_vector)
                 obs = runner.get_obs(runner.actor_cfg["obs"])
                 estimated_xy, _ = actor.estimate(obs)
                 measured = torch.cat(
@@ -427,6 +436,8 @@ def main():
                     else:
                         rate = controller.plan(estimated_xy[0], targets.forward)
                     controller.set_rate(rate)
+                if options.gait == "free":
+                    env.force_vector_ratios[0] = controller.force_ratios()
                 env._update_oscillator_observations()
                 actions = runner.get_inference_actions()
                 if not torch.isfinite(actions).all():
@@ -469,6 +480,8 @@ def main():
                     desired_phase = env.phase[0]
                 trace["desired_phases"].append(desired_phase.tolist())
                 trace["measured_grf"].append(env.measured_grf[0].tolist())
+                trace["target_grf"].append(env.target_grf[0].tolist())
+                trace["target_force_vector"].append(env.target_force_vector[0].tolist())
                 trace["target_xy"].append(target_xy.copy())
                 trace["actual_xy"].append(env.root_states[0, :2].tolist())
                 trace["estimated_xy"].append(estimated_xy_world.copy())

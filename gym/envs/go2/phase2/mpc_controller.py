@@ -84,7 +84,7 @@ class PhaseRateMPC:
 
 
 class FreePhaseRateMPC(PhaseRateMPC):
-    """Search independent leg rates without prescribing relative phases.
+    """Search leg rates and foot-force targets without prescribed gait offsets.
 
     Forward response is calibrated locally. Lateral/yaw response uses a
     phase-dependent force proxy and has not been identified for this policy.
@@ -102,11 +102,32 @@ class FreePhaseRateMPC(PhaseRateMPC):
                 -0.10 * identity,
             )
         )
+        self.current_force_command = torch.zeros(3, device=env.device)
+        force_eye = torch.eye(3, device=env.device)
+        self.force_candidate_offsets = torch.cat(
+            (torch.zeros(1, 3, device=env.device),
+             0.05 * force_eye, -0.05 * force_eye)
+        )
 
     def reset(self, mask):
         self.current_rate[mask] = self.frequency_hz
+        self.current_force_command.zero_()
         self.filtered_speed = None
         self.control_steps = 0
+
+    @staticmethod
+    def _force_ratios(commands):
+        side = commands.new_tensor([1.0, -1.0, 1.0, -1.0])
+        x = commands[..., 0, None] - commands[..., 2, None] * side
+        y = commands[..., 1, None].expand_as(x)
+        horizontal = torch.stack((x, y), dim=-1)
+        norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        horizontal = horizontal * (0.25 / norm).clamp(max=1.0)
+        return torch.cat((horizontal, torch.ones_like(horizontal[..., :1])), dim=-1)
+
+    def force_ratios(self):
+        """Per-foot heading-frame force ratios for the policy target."""
+        return self._force_ratios(self.current_force_command)
 
     def rate(self, phase, natural_rate_hz):
         return (natural_rate_hz + self.current_rate - 2.0).clamp(1.0, 3.0)
@@ -138,6 +159,11 @@ class FreePhaseRateMPC(PhaseRateMPC):
 
         current = self.current_rate[0]
         candidates = (current + self.candidate_offsets).clamp(1.5, 2.5)
+        force_limits = self.current_force_command.new_tensor((0.18, 0.18, 0.10))
+        force_candidates = (
+            self.current_force_command + self.force_candidate_offsets
+        ).clamp(-force_limits, force_limits)
+        force_ratios = self._force_ratios(force_candidates)
         effective_rates = (candidates + observed_rate_hz - current).clamp(1.0, 3.0)
         future_phase = phase[None, None, :] + (
             2
@@ -161,20 +187,52 @@ class FreePhaseRateMPC(PhaseRateMPC):
         shared_speed_change = (0.48 * (candidates.mean(dim=1) - current.mean()))[
             :, None
         ] * response
-        predicted_xy = self.filtered_speed[:2] + force_speed_change
-        predicted_xy[:, :, 0] += shared_speed_change
+        horizontal_force = (
+            forces[:, None, :, :, None]
+            * force_ratios[None, :, None, :, :2]
+        )
+        force_command_speed_change = (
+            9.81 * 0.05 * horizontal_force.sum(dim=3).cumsum(dim=2)
+        )
+        predicted_xy = (
+            self.filtered_speed[:2]
+            + force_speed_change[:, None]
+            + force_command_speed_change
+        )
+        predicted_xy[:, :, :, 0] += shared_speed_change[:, None]
         # Vertical support imbalance across the left/right feet is only a
         # rough yaw proxy: actual yaw depends on unmodeled tangential forces.
         yaw_acceleration = 12.0 * (force_delta @ feet_relative[:, 1])
-        predicted_yaw = self.filtered_speed[2] + (0.05 * yaw_acceleration).cumsum(dim=1)
+        horizontal_yaw_moment = (
+            feet_relative[None, None, None, :, 0] * horizontal_force[..., 1]
+            - feet_relative[None, None, None, :, 1] * horizontal_force[..., 0]
+        ).sum(dim=3)
+        predicted_yaw = (
+            self.filtered_speed[2]
+            + (0.05 * yaw_acceleration).cumsum(dim=1)[:, None]
+            + (12.0 * 0.05 * horizontal_yaw_moment).cumsum(dim=2)
+        )
         error = predicted_xy - targets[:2]
-        speed_cost = error[:, :, 0].square().mean(dim=1)
-        speed_cost += 3.0 * error[:, :, 1].square().mean(dim=1)
-        speed_cost += 0.5 * (predicted_yaw - targets[2]).square().mean(dim=1)
+        speed_cost = error[:, :, :, 0].square().mean(dim=2)
+        speed_cost += 3.0 * error[:, :, :, 1].square().mean(dim=2)
+        speed_cost += 0.5 * (predicted_yaw - targets[2]).square().mean(dim=2)
         support_cost = (forces.sum(dim=-1) - 1.0).square().mean(dim=1)
         rate_cost = (candidates - current).square().mean(dim=1)
-        cost = speed_cost + 0.08 * support_cost + 0.002 * rate_cost
-        return candidates[cost.argmin()]
+        force_cost = force_candidates.square().mean(dim=1)
+        force_change_cost = (
+            force_candidates - self.current_force_command
+        ).square().mean(dim=1)
+        cost = (
+            speed_cost + 0.08 * support_cost[:, None]
+            + 0.002 * rate_cost[:, None]
+            + 0.01 * force_cost[None]
+            + 0.01 * force_change_cost[None]
+        )
+        best = cost.reshape(-1).argmin()
+        rate_index = torch.div(best, force_candidates.shape[0], rounding_mode="floor")
+        force_index = best % force_candidates.shape[0]
+        self.current_force_command = force_candidates[force_index].clone()
+        return candidates[rate_index]
 
 
 class OscillatorMPC:

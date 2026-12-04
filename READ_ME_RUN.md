@@ -7,12 +7,14 @@ which policy was trained.
 
 This branch has one deployment adapter:
 `go2_deploy/custom_implementation/go2osc_custom.py`. It implements the
-393-value V3 actor observation, estimated-force oscillator feedback, and the
-free-gait phase-rate MPC. There is no `GO2_PHASE` selector. The actor exports
+402-value actor observation with per-foot force targets, estimated-force oscillator feedback, and the
+free-gait phase-rate and force-target MPC. There is no `GO2_PHASE` selector. The actor exports
 12 joint actions, two estimated planar velocities, and four estimated
 vertical foot forces. The custom adapter passes the previous step's velocity
 estimate to MPC and previous force estimates to the oscillator. True force
-and velocity are training targets only. `POLICY.md` gives the reward weights,
+and velocity are training targets only. The actor has no velocity command and
+no velocity-tracking reward; MPC chooses phase-rate and per-foot force-target
+changes from the estimated velocity. `POLICY.md` gives the reward weights,
 randomization, observation order, and estimator architecture for this branch.
 
 ## Train

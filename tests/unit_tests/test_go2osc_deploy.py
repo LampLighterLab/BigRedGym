@@ -15,12 +15,14 @@ from gym.envs.go2.go2osc_config import Go2OscRunnerCfg
 def test_deploy_obs_matches_training_without_foot_sensor():
     cfg = CustomDeployConfig()
     assert cfg.obs_vector == Go2OscRunnerCfg.actor.obs
-    sizes = {"base_ang_vel": 3, "projected_gravity": 3, "commands": 3,
+    sizes = {"base_ang_vel": 3, "projected_gravity": 3,
              "dof_pos_obs": 12, "dof_vel": 12, "dof_pos_target": 12}
     sizes.update(cfg.custom_obs_sizes)
-    assert sum(sizes[name] for name in cfg.obs_vector) == 393
+    assert sum(sizes[name] for name in cfg.obs_vector) == 402
     assert "measured_grf" not in cfg.obs_vector
     assert "target_grf" not in cfg.obs_vector
+    assert "commands" not in cfg.obs_vector
+    assert "target_force_vector" in cfg.obs_vector
 
 
 def test_oscillator_uses_previous_estimate_and_builds_history():
@@ -53,6 +55,7 @@ def test_oscillator_uses_previous_estimate_and_builds_history():
     assert not torch.allclose(initial, controller.phase)
     assert torch.allclose(controller.phase_frequency, expected_rate)
     assert controller.proprio_history.shape == (336,)
+    assert controller.target_force_vector.shape == (12,)
     assert torch.allclose(
         controller.proprio_history[30:42],
         torch.full((12,), 0.1) / torch.tensor(cfg.DeployScaling.dof_pos_target),

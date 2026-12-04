@@ -3,7 +3,7 @@
 For this branch's `go2osc` policy, see `READ_ME_RUN.md` and `POLICY.md` first.
 The single custom implementation is
 `go2_deploy/custom_implementation/go2osc_custom.py`; it includes the
-phase-rate MPC and uses the policy's estimated velocity. The `trot_v1`
+phase-rate and force-target MPC and uses the policy's estimated velocity. The `trot_v1`
 bundle names below are generic examples and are not this branch's policy.
 Hardware control remains gated until robot-specific joint limits and course
 staff approval are supplied in the custom implementation.
