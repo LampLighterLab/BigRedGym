@@ -1,11 +1,8 @@
 import time
 import threading
-import math
 
 from go2_deploy.state import State
-from go2_deploy.rl_controller import RLController
 from go2_deploy.unitree_remote_controller import UnitreeRemoteController, RCHandler
-from go2_deploy.deploy_config import DeployConfig
 from go2_deploy.utility import deploy_utility
 from go2_deploy.utility.csv_logger import CSVLogger
 from go2_deploy.utility.thread import RecurrentThread
@@ -28,41 +25,33 @@ from unitree_sdk2py.utils.crc import CRC
 
 
 class MainController:
-    def __init__(self):
+    # cfg and rl_controller must come from the same source (one bundle, or the
+    # default DeployConfig); every component below shares this one cfg.
+    def __init__(self, cfg, rl_controller, run_dir=None):
         # Flags are monitored by watchdog_thread to switch between states
         self._state = State.EMERGENCY_STOP
         self._estop_flag = False
         self._recovery_flag = False
         self._intermediate_flag = False
         self._custom_ctrl_flag = False
+        self._shutdown_flag = False
+        self.shut_down = False  # set once a requested shutdown has finished
 
-        self.cfg = DeployConfig()
-        # go2stand runs its own stance -> kick-up -> balance controller in
-        # CUSTOM_CTRL (go2_deploy/go2stand); other tasks run the policy alone.
-        self.go2stand = None
-        self.rl_controller = None
-        if self.cfg.task_name == "go2stand":
-            from go2_deploy.go2stand.controller import build_controller
-
-            self.go2stand = build_controller(self.cfg)
-        else:
-            self.rl_controller = RLController()
-        self.remote_controller = UnitreeRemoteController()
+        self.cfg = cfg
+        self.rl_controller = rl_controller
+        self.remote_controller = UnitreeRemoteController(cfg)
         self.rc_handler = RCHandler(self)
-        self.csv_logger = CSVLogger(self)
+        self.csv_logger = CSVLogger(self, run_dir=run_dir)
 
-        self.obs_vec_size = 0
-        for obs in self.cfg.obs_vector:
-            self.obs_vec_size += self.cfg.obs_sizes[obs]
+        self.obs_vec_size = cfg.obs_dim()
 
         self._init_buffers()
-        if self.cfg.task_name == "go2trot":
-            self._init_go2trot_buffers()
+        self._init_custom_buffers()
 
         self._init_unitree_clients()
 
-        self.default_lowcmd = deploy_utility.default_lowcmd()
-        self.emergency_lowcmd = deploy_utility.emergency_lowcmd()
+        self.default_lowcmd = deploy_utility.default_lowcmd(cfg)
+        self.emergency_lowcmd = deploy_utility.emergency_lowcmd(cfg)
 
         # Change kp, kd using keyboard/RC input
         self.kp_mult = 1.0
@@ -108,13 +97,12 @@ class MainController:
         self.lowstate_obs_count = 0
         self.sportmodestate_obs_count = 0
         self.action_count = 0
-        # Longest control-loop computation since the last terminal print; a
-        # value near 1 / ctrl_freq means the loop is missing its deadline.
-        self.max_loop_s = 0.0
 
-    def _init_go2trot_buffers(self):
-        self.phase_frequency = self.cfg.phase_frequency
-        self.phase = 0.0
+    # initialize student-provided custom buffers
+    def _init_custom_buffers(self):
+        custom_buffers_dict = self.cfg.custom_impl.get_custom_buffers_dict()
+        for key, value in custom_buffers_dict.items():
+            setattr(self, key, value)
 
     # Unitree SDK pub/sub clients
     def _init_unitree_clients(self):
@@ -138,11 +126,12 @@ class MainController:
 
     # torch.tensor(12) -> LowCmd_
     def action_to_lowcmd(self, action):
+        # A controller may feed joint speeds and torques forward with its
+        # target (go2stand's stance and kick-up); a plain policy does not.
         dq = tau = None
-        # go2stand's stance and kick-up feed joint speeds and torques forward.
-        if self.go2stand is not None and self._state == State.CUSTOM_CTRL:
-            if self.go2stand.feedforward is not None:
-                dq, tau = self.go2stand.feedforward
+        feedforward = getattr(self.rl_controller, "feedforward", None)
+        if self._state == State.CUSTOM_CTRL and feedforward is not None:
+            dq, tau = feedforward
         return deploy_utility.action_to_lowcmd(
             self, action, kp_mult=self.kp_mult, kd_mult=self.kd_mult, dq=dq, tau=tau
         )
@@ -172,15 +161,18 @@ class MainController:
 
     # Main control loop ------------------------------------------
 
-    # Update the phase observation; the gait reference is a training reward only.
-    def _process_go2trot_buffers(self, t):
-        self.phase = 2 * math.pi * self.phase_frequency * t % (2 * math.pi)
+    # Process student-provided custom buffers in control loop
+    def _process_custom_buffers(self, t):
+        self.cfg.custom_impl.update_custom_buffers(self, t)
 
     # Read last lowstate msg, publish LowCmd_
+    # KNOWN RISK: if this process dies outright (OOM, kill) while in
+    # CUSTOM_CTRL, LowCmd_ stops and the RC's X can no longer reach us.
+    # See "Known risks" in README_DEPLOY.md.
     def _control_loop(self):
         t = time.monotonic()
-        if self.cfg.task_name == "go2trot":
-            self._process_go2trot_buffers(t)
+
+        self._process_custom_buffers(t)
 
         with self.last_command_lock:
             self.last_command = torch.tensor(
@@ -217,18 +209,17 @@ class MainController:
 
         self.csv_logger.log_control(t, self.last_obs, action, smoothed_action, lowcmd)
         self.action_count += 1
-        self.max_loop_s = max(self.max_loop_s, time.monotonic() - t)
 
     # Return joint-position offsets from the static default posture, in radians.
     def _act(self, last_obs):
         if self._state == State.CUSTOM_CTRL:
-            if self.go2stand is not None:
-                target, fallen = self.go2stand.act(last_obs)
-                if fallen:
-                    print("go2stand: tilted past the trained limit -- e-stop")
-                    self.request_emergency_stop()
-                return target
-            return self.rl_controller.act(last_obs)
+            action = self.rl_controller.act(last_obs)
+            # A controller can ask for an e-stop (go2stand: tipped past the
+            # trained limit); its returned target holds until it lands.
+            if getattr(self.rl_controller, "fallen", False):
+                print("controller asked for an emergency stop")
+                self.request_emergency_stop()
+            return action
         elif self._state == State.INTERMEDIATE:
             return deploy_utility.target_pos_to_action(self, self.intermediate_pos)
         else:
@@ -266,7 +257,16 @@ class MainController:
     # This should be the only thread that calls the functions to
     # change states
     def _watchdog_loop(self):
-        if self._estop_flag:
+        if self.shut_down:
+            return
+        if self._shutdown_flag:
+            # Same lie-down-and-stand-up as X; deploy.py exits once it's done.
+            # In RECOVERY the robot is already standing under Unitree's control.
+            if self._state != State.RECOVERY:
+                self.emergency_stop()
+            self.csv_logger.close()
+            self.shut_down = True
+        elif self._estop_flag:
             self.emergency_stop()
         elif self._recovery_flag:
             self.switch_to_recovery()
@@ -296,6 +296,10 @@ class MainController:
     def request_intermediate(self):
         print("intermediate requested")
         self._intermediate_flag = True
+
+    def request_shutdown(self):
+        print("Shutdown requested: e-stop, stand back up, then exit")
+        self._shutdown_flag = True
 
     def request_custom_ctrl(self):
         print("custom ctrl requested")
@@ -343,11 +347,10 @@ class MainController:
         if self._state != State.RECOVERY:
             print("Must be in recovery state to switch to intermediate")
             return
-        if self.go2stand is not None:
-            # Holding a captured pose at whatever moment the button lands is
-            # how a moving robot got frozen mid-motion and rolled over; the
-            # go2stand controller holds its own stance instead.
-            print("go2stand: no intermediate state -- press A from a still stand")
+        if not getattr(self.rl_controller, "allow_intermediate", True):
+            # go2stand holds its own stance instead of a pose captured at
+            # whatever moment the button lands
+            print("This controller has no intermediate state: press A")
             return
 
         self._state = State.INTERMEDIATE
@@ -376,16 +379,20 @@ class MainController:
 
         if self._state != State.INTERMEDIATE and self._state != State.RECOVERY:
             print(
-                "Must be in recovery or intermediate state"
+                "Must be in recovery or intermediate state "
                 + "to switch to custom controller!"
             )
             return
-        if self.go2stand is not None:
-            reason = self._go2stand_engage_refusal()
-            if reason is not None:
-                print("go2stand: A refused -- " + reason)
-                return
-            self.go2stand.engage()
+        # A controller may refuse to take the robot (go2stand: only from a
+        # still, upright stand) and reset itself when it does take it.
+        refusal = getattr(self.rl_controller, "engage_refusal", None)
+        reason = refusal(self) if refusal is not None else None
+        if reason is not None:
+            print("Custom controller refused: " + reason)
+            return
+        engage = getattr(self.rl_controller, "engage", None)
+        if engage is not None:
+            engage()
 
         self._state = State.CUSTOM_CTRL
         print("Switching to custom controller")
@@ -400,24 +407,6 @@ class MainController:
 
         if not self.lowcmd_thread.IsAlive():
             self.lowcmd_thread.Start()
-
-    def _go2stand_engage_refusal(self):
-        """Why the robot may not be taken over right now, or None. The
-        controller takes a robot only when it stands still and upright."""
-        with self.last_lowstate_msg_lock:
-            msg = self.last_lowstate_msg
-        if msg is None:
-            return "no LowState received yet"
-        rate = torch.tensor(msg.imu_state.gyroscope).norm().item()
-        speed = max(abs(m.dq) for m in msg.motor_state[:12])
-        upright = -deploy_utility._get_obs_projected_gravity(self, msg)[2].item()
-        if rate > self.cfg.engage_max_body_rate:
-            return f"body rotating at {rate:.2f} rad/s"
-        if speed > self.cfg.engage_max_joint_speed:
-            return f"a joint moving at {speed:.2f} rad/s"
-        if upright < self.cfg.engage_min_upright:
-            return "not standing upright"
-        return None
 
     # Utility -----------------------------------------------------
 
@@ -448,26 +437,17 @@ class MainController:
             + "custom policy control freq = "
             + f"{self.action_count / (current_time - self.last_terminal_output_time):.5} Hz"  # noqa: E501
         )
-        print(
-            f"longest control-loop computation = {1000 * self.max_loop_s:.1f} ms "
-            + f"(period {1000 / self.cfg.ctrl_freq:.1f} ms)"
-        )
         print("Current mode: " + self._state.name)
-        if self.go2stand is not None:
-            print("go2stand phase: " + self.go2stand.phase.name)
-            print(
-                "Remote: [X] emergency stop | [A] take over from a still stand | "
-                + "[B] kick-up -> balance | laptop <enter>: emergency stop\n"
-            )
-        else:
-            print("Keyboard command [RC command]: meaning")
-            print(
-                "<enter> [X]: emergency stop | q [B]: intermediate | c [A]: custom controller"  # noqa: E501
-            )
-            print(
-                "i [Up]: increase kp (by 10%) | k [Down]: decrease kp | l [Right]: increase kd | j [Left]: decrease kd\n"  # noqa: E501
-            )
-        self.max_loop_s = 0.0
+        status = getattr(self.rl_controller, "status", None)
+        if status is not None:
+            print(status())
+        print("Keyboard command [RC command]: meaning")
+        print(
+            "<enter> [X]: emergency stop | c [A]: custom controller"  # noqa: E501
+        )
+        print(
+            "i [Up]: increase kp (by 10%) | k [Down]: decrease kp | l [Right]: increase kd | j [Left]: decrease kd\n"  # noqa: E501
+        )
 
         self.action_count = 0
         self.lowstate_obs_count = 0

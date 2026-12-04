@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
-from go2_deploy.go2stand.kickup import PlannedKickup
+from go2_deploy.go2stand.kickup import PlannedKickup, planned_kickup
 from gym.envs.go2.go2stand_config import Go2StandCfg
 
 from experiments.go2_kickup.model import build_mujoco, urdf_limits
@@ -161,8 +161,11 @@ def replay(kickup: PlannedKickup, q0, errors=Errors(), settle_s=0.5, hold_s=1.0)
 
 
 def load(path, policy_stage=0):
+    from go2_deploy.custom_implementation.go2stand import Go2StandBase
+
     plan = dict(np.load(path))
-    return PlannedKickup.from_file(path, Go2StandCfg(), policy_stage), plan["q0"], plan
+    kickup = planned_kickup(Go2StandBase.Controller, policy_stage, path)
+    return kickup, plan["q0"], plan
 
 
 def describe(h):

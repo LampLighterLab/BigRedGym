@@ -1,12 +1,14 @@
 """go2stand deploy vs the simulator it was trained in.
 
-The deploy (go2_deploy/go2stand) re-implements two things the policy depends
-on: the actor observation built from a LowState, and the PD-target pipeline.
-Both are checked here against a constructed Go2Stand env, so a change on
-either side that breaks parity fails a test instead of a robot. No Unitree
-SDK needed.
+The deploy config (go2_deploy/custom_implementation/go2stand.py) writes every
+number out instead of importing the training config, and the deploy
+(go2_deploy/go2stand) re-implements the observation, the PD-target pipeline
+and the curriculum's stage test. Each is checked here against the training
+config and a constructed Go2Stand env, so a change on either side that
+breaks parity fails a test instead of a robot. No Unitree SDK needed.
 """
 
+import json
 import math
 import os
 from types import SimpleNamespace
@@ -15,16 +17,48 @@ import numpy as np
 import pytest
 import torch
 
-from go2_deploy.go2stand.config import Go2StandDeployConfig, SIM_OBS_NAME
+from go2_deploy.deploy_config import DeployConfig
 from go2_deploy.go2stand.controller import Go2StandController, ObsLayout, Phase
-from go2_deploy.go2stand.kickup import CurriculumStages, KickupCommand, PlannedKickup
+from go2_deploy.go2stand.kickup import (
+    CurriculumStages,
+    KickupCommand,
+    PlannedKickup,
+    planned_kickup,
+)
 from go2_deploy.go2stand.pipeline import TargetPipeline
+from go2_deploy.policy_bundle import export_bundle, load_bundle
+from go2_deploy.rl_controller import RLController
 from go2_deploy.utility import deploy_utility
-from gym.envs.go2.go2stand_config import Go2StandCfg, Go2StandRunnerCfg
+from go2_deploy.utility.import_custom_impl import load_custom_impl
+from gym.envs.go2.go2_config import Go2Cfg
+from gym.envs.go2.go2stand_config import (
+    FRONT_HIP_TARGET,
+    REAR_HIP_TARGET,
+    Go2StandCfg,
+    Go2StandRunnerCfg,
+)
+from gym.envs.go2.go2stand_curriculum import HandstandPendulum
 from gym.utils.task_registry import task_registry
 import gym.envs  # noqa: F401
 
 N = 8
+# Deploy observation name -> the sim state the trained actor reads
+SIM_OBS_NAME = {
+    "base_ang_vel": "base_ang_vel",
+    "projected_gravity": "projected_gravity_meas",
+    "dof_pos_obs": "dof_pos_meas",
+    "dof_vel": "dof_vel",
+    "dof_pos_target": "dof_pos_target",
+}
+LEGS = ("FL", "FR", "RL", "RR")
+
+
+def _joints(angles):
+    return [
+        angles.get(f"{leg}_{j}_joint", angles.get(j))
+        for leg in LEGS
+        for j in ("hip", "thigh", "calf")
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -39,45 +73,134 @@ def env():
     return env
 
 
+@pytest.fixture(scope="module")
+def impl():
+    return load_custom_impl("go2stand")
+
+
 @pytest.fixture
-def cfg():
-    return Go2StandDeployConfig()
+def cfg(impl):
+    return DeployConfig(impl)
 
 
-def test_deploy_observation_layout_is_the_trained_actors():
-    cfg = Go2StandDeployConfig()
-    assert [SIM_OBS_NAME[o] for o in cfg.obs_vector] == list(
+@pytest.fixture(scope="module")
+def settings(impl):
+    return impl.Controller
+
+
+# -- the written-out deploy config is the training config ---------------------
+
+
+def test_observation_vector_is_the_trained_actors(impl):
+    assert [SIM_OBS_NAME[o] for o in impl.obs_vector] == list(
         Go2StandRunnerCfg.actor.obs
     )
+    assert impl.custom_obs_sizes == {}
 
 
-def test_an_actor_input_the_robot_cannot_supply_is_refused(monkeypatch):
-    monkeypatch.setattr(
-        Go2StandRunnerCfg.actor,
-        "obs",
-        list(Go2StandRunnerCfg.actor.obs) + ["foot_slip"],
-    )
-    with pytest.raises(ValueError, match="deploy counterpart"):
-        Go2StandDeployConfig()
+def test_scaling_and_default_pose_are_the_trained_ones(impl):
+    s = Go2StandCfg.scaling
+    d = impl.DeployScaling
+    assert d.base_ang_vel == s.base_ang_vel
+    assert d.projected_gravity == getattr(s, "projected_gravity_meas", 1.0)
+    assert d.dof_pos_obs == list(s.dof_pos_meas)
+    assert d.dof_vel == list(s.dof_vel)
+    assert d.dof_pos_target == list(s.dof_pos_target)
+    assert impl.default_dof_pos == _joints(Go2StandCfg.init_state.default_joint_angles)
 
 
-def test_rate_gains_and_default_pose_are_the_trained_ones(env, cfg):
+def test_rate_gains_and_smoothing_are_the_trained_ones(env, cfg):
+    assert cfg.ctrl_freq == Go2StandCfg.control.ctrl_frequency
     assert cfg.ctrl_freq == pytest.approx(1.0 / env.dt)
-    # Training scales kp / kd per episode around the nominal (domain
-    # randomization); the deploy must sit at that nominal, mid-range.
-    ranges = env.cfg.domain_randomization.episode.scale_ranges
-    for gains, nominal, key in (
-        (env.p_gains, cfg.kp, "p_gains"),
-        (env.d_gains, cfg.kd, "d_gains"),
-    ):
-        low, high = ranges[key]
-        ratio = gains.cpu() / nominal
-        assert (ratio >= low - 1e-6).all() and (ratio <= high + 1e-6).all()
+    assert {cfg.kp} == set(Go2StandCfg.control.stiffness.values())
+    assert {cfg.kd} == set(Go2StandCfg.control.damping.values())
+    assert cfg.exp_moving_avg is False  # go2stand filters its own targets
     torch.testing.assert_close(env.default_dof_pos[0].cpu(), cfg.default_dof_pos)
 
 
-def test_pipeline_matches_the_simulators(env):
-    pipe = TargetPipeline.from_env(env)
+def test_unknown_deploy_setting_is_refused(impl, monkeypatch):
+    monkeypatch.setattr(type(impl), "deploy_settings", {"kpp": 60.0})
+    with pytest.raises(KeyError, match="kpp"):
+        DeployConfig(impl)
+
+
+def test_controller_numbers_are_the_trained_ones(env, settings):
+    c = Go2StandCfg.control
+    assert settings.action_scale == list(Go2StandCfg.scaling.dof_pos_target)
+    assert settings.max_dof_pos_target == c.max_dof_pos_target
+    assert settings.target_range_margin == c.target_range_margin
+    assert settings.target_filter_alpha == c.target_filter_alpha
+    assert settings.target_slew_fraction == c.target_slew_fraction
+    act = env.actuated_dof_indices
+    limits = env.dof_pos_limits.index_select(0, act).cpu()
+    torch.testing.assert_close(torch.tensor(settings.joint_lower), limits[:, 0])
+    torch.testing.assert_close(torch.tensor(settings.joint_upper), limits[:, 1])
+    torch.testing.assert_close(
+        torch.tensor(settings.rated_joint_speed),
+        env.dof_vel_limits.index_select(0, act).cpu(),
+    )
+    r = Go2StandCfg.reward_settings
+    assert settings.handstand_pitch == r.handstand_pitch
+    assert settings.fall_tilt == Go2StandCfg.termination.max_attitude_error
+    assert settings.stage_lean_cap == Go2StandCfg.termination.max_attitude_error
+    assert settings.pendulum_mass == r.handstand_mass
+    assert settings.pendulum_length == r.handstand_pendulum_length
+    assert settings.pendulum_inertia == r.handstand_inertia
+    p = HandstandPendulum.from_config(Go2StandCfg())
+    k = Go2StandCfg.curriculum
+    schedule = [float(e) for e in p.schedule(k.start_energy, k.ratio, k.max_lean_step)]
+    assert settings.stage_energies == schedule
+    assert settings.front_hip_target == FRONT_HIP_TARGET
+    assert settings.rear_hip_target == REAR_HIP_TARGET
+    assert settings.stance_dof_pos == _joints(Go2Cfg.init_state.default_joint_angles)
+    p = settings.handstand_pitch
+    torch.testing.assert_close(
+        torch.tensor([math.sin(p), 0.0, -math.cos(p)]),
+        env._target_projected_gravity[0].cpu(),
+    )
+
+
+def test_pipeline_from_the_written_numbers_is_the_envs(env, cfg, settings):
+    ours = TargetPipeline.from_settings(settings, cfg.default_dof_pos, env.dt)
+    theirs = TargetPipeline.from_env(env)
+    for name in ("scale", "lower", "upper", "step"):
+        torch.testing.assert_close(getattr(ours, name), getattr(theirs, name))
+    assert (ours.max_target, ours.alpha) == (theirs.max_target, theirs.alpha)
+
+
+def test_stage_test_is_the_curriculums(settings):
+    ours = CurriculumStages(
+        settings.pendulum_mass,
+        settings.pendulum_length,
+        settings.pendulum_inertia,
+        settings.handstand_pitch,
+        settings.stage_lean_cap,
+        settings.stage_energies,
+    )
+    p = HandstandPendulum.from_config(Go2StandCfg())
+
+    def reference(pitch, rate):
+        theta = pitch - p.base_pitch
+        for i, eps in enumerate(settings.stage_energies):
+            cap = min(p.max_lean_at_rest(eps), p.lean_cap)
+            if abs(theta) > cap:
+                continue
+            lo, hi = (float(v) for v in p.rate_band(theta, eps))
+            if lo <= abs(rate) <= hi and (lo == 0.0 or rate * theta <= 0.0):
+                return i
+        return None
+
+    for lean in np.linspace(-0.7, 0.7, 57):
+        for rate in np.linspace(-3.0, 3.0, 41):
+            pitch = p.base_pitch + float(lean)
+            assert ours.needed(pitch, float(rate)) == reference(pitch, float(rate))
+
+
+# -- observation and targets vs the simulator ---------------------------------
+
+
+def test_pipeline_matches_the_simulators(env, cfg, settings):
+    pipe = TargetPipeline.from_settings(settings, cfg.default_dof_pos, env.dt)
     gen = torch.Generator().manual_seed(0)
     for trial in range(20):
         # Wide enough to hit the clip, the joint-stop clamp and the slew.
@@ -119,11 +242,65 @@ def test_observation_from_lowstate_matches_the_actors(env, cfg):
     for i in range(N):
         controller = SimpleNamespace(
             cfg=cfg,
-            obs_vec_size=sum(cfg.obs_sizes[o] for o in cfg.obs_vector),
+            obs_vec_size=cfg.obs_dim(),
             last_action=torch.stack([env.dof_pos_target[i].cpu(), torch.zeros(12)]),
         )
         obs = deploy_utility.lowstate_to_obs(controller, _lowstate(env, i))
         torch.testing.assert_close(obs, sim_obs[i], rtol=1e-5, atol=1e-5)
+
+
+# -- the bundle carries the curriculum stage to the robot ---------------------
+
+
+class _Policy(torch.nn.Module):
+    num_obs, num_actions = 42, 12
+
+    def forward(self, obs):
+        return obs[:12] * 0.0 + 1.0
+
+
+def _write_checkpoint(run_dir, it, stage):
+    os.makedirs(run_dir, exist_ok=True)
+    state = {"iter": it}
+    if stage is not None:
+        state["env_state"] = {"curriculum_stage": 0, "curriculum_stage_max": stage}
+    torch.save(state, os.path.join(run_dir, f"model_{it}.pt"))
+
+
+def test_export_records_the_stage_the_latest_checkpoint_reached(impl, tmp_path):
+    run = tmp_path / "run"
+    _write_checkpoint(run, 50, 3)
+    _write_checkpoint(run, 5000, 12)
+    assert impl.bundle_provenance(str(run)) == {"curriculum_stage_max": 12}
+    _write_checkpoint(run, 5050, None)  # a checkpoint from before it was saved
+    assert impl.bundle_provenance(str(run)) == {}
+
+
+def _bundle(impl, tmp_path, provenance):
+    out = tmp_path / "bundle"
+    export_bundle(_Policy(), DeployConfig(impl), str(out), provenance)
+    return load_bundle(str(out), impl)
+
+
+def test_deploy_from_a_bundle_hands_over_inside_the_recorded_stage(impl, tmp_path):
+    policy, cfg = _bundle(impl, tmp_path, {"curriculum_stage_max": 9})
+    assert (cfg.ctrl_freq, cfg.kp, cfg.kd) == (40, 60.0, 3.0)
+    meta = json.loads((tmp_path / "bundle" / "deploy_meta.json").read_text())
+    assert meta["provenance"]["curriculum_stage_max"] == 9
+    ctl = impl.make_controller(cfg, RLController(cfg, policy))
+    assert isinstance(ctl, Go2StandController)
+    assert ctl.kickup is not None and ctl.kickup.policy_stage == 9
+    torch.testing.assert_close(ctl.policy(torch.zeros(42)), torch.ones(12))
+
+
+def test_a_bundle_without_a_stage_hands_over_only_from_stage_0(impl, tmp_path, capsys):
+    policy, cfg = _bundle(impl, tmp_path, {})
+    ctl = impl.make_controller(cfg, RLController(cfg, policy))
+    assert ctl.kickup.policy_stage == 0
+    assert "unknown" in capsys.readouterr().out
+
+
+# -- the controller -----------------------------------------------------------
 
 
 class _Actor:
@@ -131,14 +308,14 @@ class _Actor:
         self.action = action
         self.calls = 0
 
-    def act_inference(self, obs):
+    def __call__(self, obs):
         self.calls += 1
-        return self.action.unsqueeze(0)
+        return self.action
 
 
 class _Kickup:
-    def __init__(self, cfg, duration=0.5):
-        self.stance = cfg.stance_dof_pos
+    def __init__(self, settings, cfg, duration=0.5):
+        self.stance = torch.tensor(settings.stance_dof_pos)
         self.final = cfg.default_dof_pos + 0.05
         self.duration = duration
         self.hold = torch.linspace(1.0, 2.0, 12)
@@ -162,108 +339,104 @@ class _Kickup:
 
 
 def _obs(cfg, q_offset, gravity):
-    obs = torch.zeros(sum(cfg.obs_sizes[o] for o in cfg.obs_vector))
+    obs = torch.zeros(cfg.obs_dim())
     obs[3:6] = gravity
     obs[6:18] = q_offset / torch.as_tensor(cfg.DeployScaling.dof_pos_obs)
     return obs
 
 
-def _controller(env, cfg, kickup=None, action=None):
+def _controller(cfg, settings, kickup=None, action=None):
     actor = _Actor(torch.zeros(12) if action is None else action)
-    handstand_g = env._target_projected_gravity[0].cpu()
-    return (
-        Go2StandController(
-            cfg, actor, TargetPipeline.from_env(env), handstand_g, kickup
-        ),
-        actor,
-        handstand_g,
+    pipe = TargetPipeline.from_settings(
+        settings, cfg.default_dof_pos, 1.0 / cfg.ctrl_freq
     )
+    ctl = Go2StandController(cfg, settings, actor, pipe, kickup)
+    return ctl, actor, ctl.handstand_gravity
 
 
-def test_stance_eases_from_the_measured_pose_without_a_jump(env, cfg):
-    ctl, actor, _ = _controller(env, cfg)
-    measured = cfg.stance_dof_pos - cfg.default_dof_pos + 0.2
-    upright = torch.tensor([0.0, 0.0, -1.0])
-    first, fallen = ctl.act(_obs(cfg, measured, upright))
-    assert not fallen
+UPRIGHT = torch.tensor([0.0, 0.0, -1.0])
+
+
+def _settle(ctl, cfg, settings, q_offset):
+    for _ in range(int(settings.stance_ramp_s * cfg.ctrl_freq) + 2):
+        target = ctl.act(_obs(cfg, q_offset, UPRIGHT))
+    return target
+
+
+def _stance(cfg, settings):
+    return torch.tensor(settings.stance_dof_pos) - cfg.default_dof_pos
+
+
+def test_stance_eases_from_the_measured_pose_without_a_jump(cfg, settings):
+    ctl, actor, _ = _controller(cfg, settings)
+    measured = _stance(cfg, settings) + 0.2
+    first = ctl.act(_obs(cfg, measured, UPRIGHT))
+    assert not ctl.fallen
     torch.testing.assert_close(first, ctl.pipeline.track(measured))
-    ticks = int(cfg.stance_ramp_s * cfg.ctrl_freq) + 2
-    for _ in range(ticks):
-        target, _ = ctl.act(_obs(cfg, measured, upright))
-    torch.testing.assert_close(
-        target, ctl.pipeline.track(cfg.stance_dof_pos - cfg.default_dof_pos)
-    )
+    target = _settle(ctl, cfg, settings, measured)
+    torch.testing.assert_close(target, ctl.pipeline.track(_stance(cfg, settings)))
     assert ctl.stance_settled and actor.calls == 0
 
 
-def test_b_without_a_kickup_is_refused(env, cfg, capsys):
-    ctl, actor, _ = _controller(env, cfg)
-    upright = torch.tensor([0.0, 0.0, -1.0])
-    for _ in range(int(cfg.stance_ramp_s * cfg.ctrl_freq) + 2):
-        ctl.act(_obs(cfg, torch.zeros(12), upright))
-    ctl.request_kickup()
+def test_b_without_a_kickup_is_refused(cfg, settings, capsys):
+    ctl, actor, _ = _controller(cfg, settings)
+    _settle(ctl, cfg, settings, torch.zeros(12))
+    ctl.on_button_b()
     assert "no kick-up" in capsys.readouterr().out
-    ctl.act(_obs(cfg, torch.zeros(12), upright))
+    ctl.act(_obs(cfg, torch.zeros(12), UPRIGHT))
     assert ctl.phase == Phase.STANCE and actor.calls == 0
 
 
-def test_b_before_the_stance_settles_is_refused(env, cfg, capsys):
-    ctl, _, _ = _controller(env, cfg, kickup=_Kickup(cfg))
-    ctl.act(_obs(cfg, torch.zeros(12), torch.tensor([0.0, 0.0, -1.0])))
-    ctl.request_kickup()
+def test_b_before_the_stance_settles_is_refused(cfg, settings, capsys):
+    ctl, _, _ = _controller(cfg, settings, kickup=_Kickup(settings, cfg))
+    ctl.act(_obs(cfg, torch.zeros(12), UPRIGHT))
+    ctl.on_button_b()
     assert "wait" in capsys.readouterr().out
     assert not ctl._kickup_requested
 
 
-def test_kickup_hands_over_to_the_policy_without_a_jump(env, cfg):
-    kickup = _Kickup(cfg)
+def test_kickup_hands_over_to_the_policy_without_a_jump(cfg, settings):
+    kickup = _Kickup(settings, cfg)
     ctl, actor, handstand_g = _controller(
-        env, cfg, kickup, action=torch.full((12,), 10.0)
+        cfg, settings, kickup, action=torch.full((12,), 10.0)
     )
-    upright = torch.tensor([0.0, 0.0, -1.0])
-    stance = cfg.stance_dof_pos - cfg.default_dof_pos
-    for _ in range(int(cfg.stance_ramp_s * cfg.ctrl_freq) + 2):
-        ctl.act(_obs(cfg, stance, upright))
-    ctl.request_kickup()
+    stance = _stance(cfg, settings)
+    _settle(ctl, cfg, settings, stance)
+    ctl.on_button_b()
     last = None
     while ctl.phase != Phase.BALANCE:
-        last, _ = ctl.act(_obs(cfg, stance, upright))
+        last = ctl.act(_obs(cfg, stance, UPRIGHT))
         # Every kick-up tick sends the kick-up's speeds and torques along.
         assert ctl.feedforward is not None
         torch.testing.assert_close(ctl.feedforward[1], kickup.hold * 2)
     torch.testing.assert_close(last, kickup.final - cfg.default_dof_pos)
-    first, fallen = ctl.act(_obs(cfg, kickup.final - cfg.default_dof_pos, handstand_g))
-    assert not fallen and actor.calls == 1
+    first = ctl.act(_obs(cfg, kickup.final - cfg.default_dof_pos, handstand_g))
+    assert not ctl.fallen and actor.calls == 1
     assert ctl.feedforward is None  # the policy commands positions only
     # A saturating action still only moves one slew step from the kick-up's
     # last target: the pipeline continued from what was really commanded.
     assert ((first - last).abs() <= ctl.pipeline.step + 1e-6).all()
 
 
-def test_stance_eases_in_the_kickups_holding_torque(env, cfg):
-    kickup = _Kickup(cfg)
-    ctl, _, _ = _controller(env, cfg, kickup)
-    upright = torch.tensor([0.0, 0.0, -1.0])
-    stance = cfg.stance_dof_pos - cfg.default_dof_pos
-    ctl.act(_obs(cfg, stance, upright))
+def test_stance_eases_in_the_kickups_holding_torque(cfg, settings):
+    kickup = _Kickup(settings, cfg)
+    ctl, _, _ = _controller(cfg, settings, kickup)
+    stance = _stance(cfg, settings)
+    ctl.act(_obs(cfg, stance, UPRIGHT))
     torch.testing.assert_close(ctl.feedforward[1], torch.zeros(12))  # no jump
-    for _ in range(int(cfg.stance_ramp_s * cfg.ctrl_freq) + 2):
-        ctl.act(_obs(cfg, stance, upright))
+    _settle(ctl, cfg, settings, stance)
     torch.testing.assert_close(ctl.feedforward[1], kickup.hold)
     torch.testing.assert_close(ctl.feedforward[0], torch.zeros(12))
 
 
-def test_kickup_is_told_the_measured_pitch_and_rate(env, cfg):
-    kickup = _Kickup(cfg)
-    ctl, _, _ = _controller(env, cfg, kickup)
-    upright = torch.tensor([0.0, 0.0, -1.0])
-    for _ in range(int(cfg.stance_ramp_s * cfg.ctrl_freq) + 2):
-        ctl.act(_obs(cfg, torch.zeros(12), upright))
-    ctl.request_kickup()
+def test_kickup_is_told_the_measured_pitch_and_rate(cfg, settings):
+    kickup = _Kickup(settings, cfg)
+    ctl, _, _ = _controller(cfg, settings, kickup)
+    _settle(ctl, cfg, settings, torch.zeros(12))
+    ctl.on_button_b()
     pitch = 1.2
-    obs = _obs(
-        cfg, torch.zeros(12), torch.tensor([math.sin(pitch), 0.0, -math.cos(pitch)])
-    )
+    gravity = torch.tensor([math.sin(pitch), 0.0, -math.cos(pitch)])
+    obs = _obs(cfg, torch.zeros(12), gravity)
     layout = ObsLayout(cfg)
     obs[layout.slices["base_ang_vel"]] = (
         torch.tensor([0.1, 0.7, -0.2]) / layout.ang_vel_scale
@@ -277,10 +450,25 @@ def test_kickup_is_told_the_measured_pitch_and_rate(env, cfg):
 def test_pitch_reads_past_vertical(cfg):
     layout = ObsLayout(cfg)
     for pitch in (0.0, 0.5, math.pi / 2, 1.9):
-        obs = _obs(
-            cfg, torch.zeros(12), torch.tensor([math.sin(pitch), 0.0, -math.cos(pitch)])
-        )
+        gravity = torch.tensor([math.sin(pitch), 0.0, -math.cos(pitch)])
+        obs = _obs(cfg, torch.zeros(12), gravity)
         assert layout.pitch_and_rate(obs)[0] == pytest.approx(pitch, abs=1e-6)
+
+
+def test_balance_asks_for_an_estop_past_the_trained_tilt(cfg, settings):
+    ctl, actor, handstand_g = _controller(
+        cfg, settings, _Kickup(settings, cfg, duration=0.0)
+    )
+    ctl.phase = Phase.BALANCE
+    ctl.act(_obs(cfg, torch.zeros(12), handstand_g))
+    assert not ctl.fallen
+    # a four-leg stance is far off the handstand
+    assert ctl.tilt(_obs(cfg, torch.zeros(12), UPRIGHT)) > settings.fall_tilt
+    calls = actor.calls
+    ctl.act(_obs(cfg, torch.zeros(12), UPRIGHT))
+    assert ctl.fallen and actor.calls == calls
+    ctl.engage()  # A again starts over
+    assert not ctl.fallen and ctl.phase == Phase.STANCE
 
 
 # -- the planned kick-up --------------------------------------------------
@@ -298,8 +486,8 @@ def _plan(liftoff=1.0, duration=2.0):
 
 
 @pytest.fixture(scope="module")
-def stages():
-    return CurriculumStages(Go2StandCfg())
+def stages(settings):
+    return planned_kickup(settings, 0).stages
 
 
 def _planned(stages, policy_stage=0, **kw):
@@ -380,29 +568,46 @@ def test_handover_at_the_latest_after_the_plan_plus_grace(stages):
     assert k.done(2.25, 0.0, 0.0)
 
 
-PLAN = os.path.join(
-    os.path.dirname(Go2StandDeployConfig.kickup_plan), "kickup_plan.npz"
-)
-
-
-@pytest.mark.skipif(not os.path.exists(PLAN), reason="no kick-up plan")
-def test_the_shipped_plan_starts_from_the_deploy_stance_and_ends_at_the_handstand(cfg):
-    k = PlannedKickup.from_file(PLAN, Go2StandCfg(), policy_stage=0)
-    torch.testing.assert_close(k.start_pose, cfg.stance_dof_pos, atol=0.02, rtol=0)
+def test_the_shipped_plan_starts_from_the_deploy_stance_and_ends_at_the_handstand(
+    cfg, settings
+):
+    assert os.path.exists(settings.kickup_plan)
+    k = planned_kickup(settings, 0)
+    torch.testing.assert_close(
+        k.start_pose, torch.tensor(settings.stance_dof_pos), atol=0.02, rtol=0
+    )
     end = k.command(k.duration).q
     assert (end - cfg.default_dof_pos).abs().max() < 0.2
-    with np.load(PLAN) as plan:
+    with np.load(settings.kickup_plan) as plan:
         assert str(plan["status"]) == "solved"
         assert abs(float(plan["q"][2, -1]) - k.stages.base_pitch) < math.radians(3.0)
 
 
-def test_balance_asks_for_an_estop_past_the_trained_tilt(env, cfg):
-    ctl, actor, handstand_g = _controller(env, cfg, _Kickup(cfg, duration=0.0))
-    ctl.phase = Phase.BALANCE
-    _, fallen = ctl.act(_obs(cfg, torch.zeros(12), handstand_g))
-    assert not fallen
-    upright = torch.tensor([0.0, 0.0, -1.0])  # a four-leg stance is far off it
-    assert ctl.tilt(_obs(cfg, torch.zeros(12), upright)) > cfg.fall_tilt
-    calls = actor.calls
-    _, fallen = ctl.act(_obs(cfg, torch.zeros(12), upright))
-    assert fallen and actor.calls == calls
+def test_the_robot_side_never_imports_the_training_env_or_config():
+    """The course rule: the deploy may not import the env / config files.
+    Load the config and build the controller as deploy.py does, in a fresh
+    interpreter, and look at what got imported."""
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent("""
+        import sys, torch
+        from go2_deploy.deploy_config import DeployConfig
+        from go2_deploy.go2stand.controller import build_controller
+        from go2_deploy.utility.import_custom_impl import load_custom_impl
+
+        impl = load_custom_impl("go2stand")
+        cfg = DeployConfig(impl)
+        ctl = build_controller(cfg, impl.Controller, lambda o: torch.zeros(12), 12)
+        ctl.act(torch.zeros(cfg.obs_dim()))
+        training = ("gym.envs", "learning")
+        leaked = sorted(m for m in sys.modules if m.startswith(training))
+        print("LEAKED", leaked)
+    """)
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=root, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert "LEAKED []" in result.stdout, result.stdout

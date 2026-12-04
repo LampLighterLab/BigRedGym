@@ -18,7 +18,6 @@ feet clear) and how far the front feet wandered.
 
 import argparse
 import math
-import os
 
 import mujoco
 import numpy as np
@@ -32,14 +31,52 @@ from gym.utils.torch_quat import quat_rotate_inverse
 UP_TOLERANCE = math.radians(10.0)
 
 
-def _controller(load_run, checkpoint):
-    os.environ["GO2_DEPLOY_TASK"] = "go2stand"
-    from go2_deploy.go2stand.config import Go2StandDeployConfig
-    from go2_deploy.go2stand.controller import build_controller
+def _actor(load_run, checkpoint):
+    """The trained actor at ``checkpoint`` of logs/go2stand/<load_run>, and
+    the curriculum stage that checkpoint reached."""
+    from gym.utils.helpers import set_seed
+    from gym.utils.task_registry import task_registry
+    import gym.envs  # noqa: F401
 
-    cfg = Go2StandDeployConfig()
-    cfg.load_run, cfg.checkpoint = load_run, checkpoint
-    return cfg, build_controller(cfg)
+    env_cfg, train_cfg = task_registry.get_cfgs(name="go2stand")
+    env_cfg.env.num_envs = 1
+    env_cfg.seed = train_cfg.seed = 0
+    env_cfg.sim2real.enabled = False
+    train_cfg.runner.device = "cpu"
+    train_cfg.runner.resume = True
+    train_cfg.runner.load_run = load_run
+    train_cfg.runner.checkpoint = checkpoint
+    train_cfg.logging.enable_local_saving = False
+    task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
+    task_registry.set_log_dir_name(train_cfg)
+    set_seed(0)
+    env = task_registry.make_env(
+        name="go2stand", env_cfg=env_cfg, device="cpu", headless=True
+    )
+    runner = task_registry.make_alg_runner(env, train_cfg)
+    runner.switch_to_eval()
+    state = getattr(runner, "loaded_env_state", {}) or {}
+    return runner.alg.actor, state.get("curriculum_stage_max", 0)
+
+
+def _controller(load_run, checkpoint):
+    """The deploy's own path, as on the robot: export the policy bundle,
+    load it back, and build the controller through the go2stand
+    CustomConfig. Returns (cfg, controller)."""
+    import tempfile
+
+    from go2_deploy.deploy_config import DeployConfig
+    from go2_deploy.policy_bundle import export_bundle, load_bundle
+    from go2_deploy.rl_controller import RLController
+    from go2_deploy.utility.import_custom_impl import load_custom_impl
+
+    custom = load_custom_impl("go2stand")
+    actor, stage = _actor(load_run, checkpoint)
+    with tempfile.TemporaryDirectory() as bundle:
+        provenance = {"run": load_run, "curriculum_stage_max": int(stage)}
+        export_bundle(actor, DeployConfig(custom), bundle, provenance)
+        policy, cfg = load_bundle(bundle, custom)
+    return cfg, custom.make_controller(cfg, RLController(cfg, policy))
 
 
 class Sim:
@@ -57,12 +94,13 @@ class Sim:
         self.feet = [self.model.body(f"{leg}_foot").id for leg in LEGS]
         self.n_sub = round(1.0 / (cfg.ctrl_freq * self.model.opt.timestep))
         self.default = cfg.default_dof_pos.numpy()
+        settings = ctl.settings
         self.last_target = torch.zeros(12)
         q0 = ctl.kickup.stance_command() if ctl.kickup is not None else None
-        stance = q0.q.numpy() if q0 is not None else cfg.stance_dof_pos.numpy()
+        stance = q0.q.numpy() if q0 is not None else np.array(settings.stance_dof_pos)
         # Standing on four feet in the stance pose, as Unitree's sport mode
         # leaves it when A is pressed.
-        with np.load(cfg.kickup_plan) as plan:
+        with np.load(settings.kickup_plan) as plan:
             qpos, _, _ = mujoco_state(self.model, plan["q0"], np.zeros(7))
         self.data.qpos[:] = qpos
         self.data.qpos[self.J.qpos] = stance
@@ -91,7 +129,8 @@ class Sim:
 
     def tick(self, on_substep=None):
         """One control period. Returns ``fallen`` (the controller's e-stop)."""
-        target, fallen = self.ctl.act(self.obs())
+        target = self.ctl.act(self.obs())
+        fallen = self.ctl.fallen
         self.last_target = target.clone()
         q_des = target.numpy() + self.default
         dq_des, ff = np.zeros(12), np.zeros(12)
@@ -161,7 +200,7 @@ def run(
         if (
             not pressed
             and ctl.stance_settled
-            and t >= cfg.stance_ramp_s + settle_extra_s
+            and t >= ctl.settings.stance_ramp_s + settle_extra_s
         ):
             ctl.request_kickup()
             pressed, out["b_t"] = True, t

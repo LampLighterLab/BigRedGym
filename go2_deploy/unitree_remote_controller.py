@@ -2,7 +2,6 @@ import time
 import sys
 import struct
 
-from go2_deploy.deploy_config import DeployConfig
 from go2_deploy.state import State
 
 from unitree_sdk2py.core.channel import ChannelSubscriber, ChannelFactoryInitialize
@@ -13,7 +12,7 @@ from unitree_sdk2py.core import channel
 
 
 class UnitreeRemoteController:
-    def __init__(self):
+    def __init__(self, cfg):
         # key
         self.Lx = 0
         self.Rx = 0
@@ -38,7 +37,7 @@ class UnitreeRemoteController:
         self.F3 = [0, 0]
         self.Start = [0, 0]
 
-        self.cfg = DeployConfig()
+        self.cfg = cfg
 
         # derived values
         self.lin_vel_x = 0.0
@@ -99,8 +98,8 @@ class UnitreeRemoteController:
         self.lin_vel_x = (
             self.Ly * self.cfg.command_limits["lin_vel_x"]
         )  # forward-backward
-        self.lin_vel_y = self.Lx * self.cfg.command_limits["lin_vel_y"]  # left-right
-        self.yaw_vel = self.Rx * self.cfg.command_limits["yaw_vel"]
+        self.lin_vel_y = -self.Lx * self.cfg.command_limits["lin_vel_y"]  # left-right
+        self.yaw_vel = -self.Rx * self.cfg.command_limits["yaw_vel"]
 
     def parse(self, remoteData):
         self.parse_key(remoteData)
@@ -144,42 +143,50 @@ class RCHandler:
         self.ABXY_on = True
 
     def _process_input(self):
-        if getattr(self.controller, "go2stand", None) is not None:
-            self._process_go2stand_input()
-            return
         if self.ABXY_on:
             if self.rc.X == [1, 0]:
                 self.controller.request_emergency_stop()
                 return
             # if self.rc.Y == [1, 0]:
             #     self.controller.request_recovery()
-            elif self.rc.B == [1, 0]:
-                self.controller.request_intermediate()
+            # elif self.rc.B == [1, 0]:
+            #    self.controller.request_intermediate()
             elif self.rc.A == [1, 0]:
                 self.controller.request_custom_ctrl()
+            elif self.rc.B == [1, 0]:
+                # Only for a controller that uses B (go2stand: kick-up)
+                on_b = getattr(self.controller.rl_controller, "on_button_b", None)
+                if on_b is None:
+                    pass
+                elif self.controller._state == State.CUSTOM_CTRL:
+                    on_b()
+                else:
+                    print("B ignored: press A first")
 
-        if self.rc.Up == [1, 0]:
-            self.controller.kp_mult += 0.1
-            print(
-                f"kp increased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"
-            )
-        if self.rc.Down == [1, 0]:
-            if self.controller.kp_mult >= 0.1:
-                self.controller.kp_mult -= 0.1
-            print(
-                f"kp decreased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"
-            )
-        if self.rc.Right == [1, 0]:
-            self.controller.kd_mult += 0.1
-            print(
-                f"kd increased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"
-            )
-        if self.rc.Left == [1, 0]:
-            if self.controller.kd_mult >= 0.1:
-                self.controller.kd_mult -= 0.1
-            print(
-                f"kd decreased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"
-            )
+        # A controller trained at one kp / kd (go2stand) turns these off
+        if not getattr(self.controller.rl_controller, "fixed_gains", False):
+            if self.rc.Up == [1, 0]:
+                self.controller.kp_mult += 0.1
+                print(
+                    f"kp increased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"  # noqa: E501
+                )
+            if self.rc.Down == [1, 0]:
+                if self.controller.kp_mult >= 0.1:
+                    self.controller.kp_mult -= 0.1
+                print(
+                    f"kp decreased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"  # noqa: E501
+                )
+            if self.rc.Right == [1, 0]:
+                self.controller.kd_mult += 0.1
+                print(
+                    f"kd increased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"  # noqa: E501
+                )
+            if self.rc.Left == [1, 0]:
+                if self.controller.kd_mult >= 0.1:
+                    self.controller.kd_mult -= 0.1
+                print(
+                    f"kd decreased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"  # noqa: E501
+                )
 
         if self.rc.F1 == [1, 0]:
             if self.controller._state != State.RECOVERY and self.ABXY_on:
@@ -194,45 +201,15 @@ class RCHandler:
             print("ABXY buttons have been turned on")
 
 
-    def _process_go2stand_input(self):
-        """go2stand runs from the remote alone:
-
-        X  emergency stop (any time)
-        A  take over from Unitree's stand -- refused unless the robot is still
-        B  kick-up, then balance, in the same control loop
-
-        There is no intermediate state, and the D-pad gain tweaks are off:
-        the policy was trained at one kp / kd and knows nothing else. F1 still
-        hands A/B/X/Y back to Unitree's own combos while in recovery.
-        """
-        if self.rc.F1 == [1, 0]:
-            if self.controller._state == State.RECOVERY:
-                self.ABXY_on = not self.ABXY_on
-                state = "on" if self.ABXY_on else "off"
-                print("ABXY buttons have been turned " + state)
-            else:
-                print("ABXY can only be turned off in recovery mode")
-        if self.controller._state != State.RECOVERY and not self.ABXY_on:
-            self.ABXY_on = True
-            print("ABXY buttons have been turned on")
-        if not self.ABXY_on:
-            return
-
-        if self.rc.X == [1, 0]:
-            self.controller.request_emergency_stop()
-        elif self.rc.A == [1, 0]:
-            self.controller.request_custom_ctrl()
-        elif self.rc.B == [1, 0]:
-            if self.controller._state == State.CUSTOM_CTRL:
-                self.controller.go2stand.request_kickup()
-            else:
-                print("B ignored: press A first")
-
-
 class Custom:
-    def __init__(self):
+    def __init__(self, task_name):
         self.low_state = None
-        self.remoteController = UnitreeRemoteController()
+        from go2_deploy.deploy_config import DeployConfig
+        from go2_deploy.utility.import_custom_impl import load_custom_impl
+
+        self.remoteController = UnitreeRemoteController(
+            DeployConfig(load_custom_impl(task_name))
+        )
 
     def Init(self):
         self.lowstate_subscriber = ChannelSubscriber("rt/lf/lowstate", LowState_)
@@ -245,6 +222,8 @@ class Custom:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit(f"usage: {sys.argv[0]} <interface> <task_name>")
     print(
         "WARNING: Please ensure there are no obstacles around the robot"
         + "while running this example."
@@ -256,12 +235,9 @@ if __name__ == "__main__":
         "<Verbosity>config</Verbosity>", "<Verbosity>none</Verbosity>"
     )
 
-    if len(sys.argv) > 1:
-        ChannelFactoryInitialize(0, sys.argv[1])
-    else:
-        ChannelFactoryInitialize(0)
+    ChannelFactoryInitialize(0, sys.argv[1])
 
-    custom = Custom()
+    custom = Custom(sys.argv[2])
     custom.Init()
 
     while True:

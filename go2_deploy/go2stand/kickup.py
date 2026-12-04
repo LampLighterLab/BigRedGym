@@ -27,6 +27,7 @@ speeds and torques fed forward: measured in MuJoCo, PD on the positions alone
 never gets up (78.8 deg) and without the torques it flips over.
 """
 
+import math
 from typing import NamedTuple, Protocol
 
 import numpy as np
@@ -58,31 +59,44 @@ class CurriculumStages:
     """Which go2stand curriculum stage first spawns a given lean and rate.
 
     The balance policy only ever started from the states its curriculum drew
-    (go2stand_curriculum.HandstandPendulum.sample), so the lowest stage whose
-    set contains a state is how far training must have got before that state
-    was something the policy had practised catching.
+    (gym/envs/go2/go2stand_curriculum.py, HandstandPendulum.sample), so the
+    lowest stage whose set contains a state is how far training must have got
+    before that state was something the policy had practised catching.
+
+    The pendulum constants and stage energies are passed in as numbers (the
+    deploy config writes them out) so the robot never imports the training
+    code; tests/unit_tests/test_go2stand_deploy.py checks they reproduce
+    HandstandPendulum exactly.
     """
 
-    def __init__(self, env_cfg):
-        from gym.envs.go2.go2stand_curriculum import HandstandPendulum
+    GRAVITY = 9.81
 
-        self.pendulum = HandstandPendulum.from_config(env_cfg)
-        c = env_cfg.curriculum
-        self.epsilon = [
-            float(e)
-            for e in self.pendulum.schedule(c.start_energy, c.ratio, c.max_lean_step)
-        ]
-        self.base_pitch = self.pendulum.base_pitch
+    def __init__(self, mass, length, inertia, base_pitch, lean_cap, energies):
+        self.mgl = mass * self.GRAVITY * length
+        self.inertia = float(inertia)
+        self.base_pitch = float(base_pitch)
+        self.lean_cap = float(lean_cap)
+        self.epsilon = [float(e) for e in energies]
+
+    def max_lean_at_rest(self, epsilon):
+        argument = 1.0 - epsilon / self.mgl
+        return math.pi if argument <= -1.0 else math.acos(argument)
+
+    def rate_band(self, theta, epsilon):
+        gap = self.mgl * (1.0 - math.cos(theta))
+        lo = math.sqrt(max(2.0 * (gap - epsilon) / self.inertia, 0.0))
+        hi = math.sqrt(max(2.0 * (gap + epsilon) / self.inertia, 0.0))
+        return lo, hi
 
     def needed(self, pitch, rate):
         """Stage index, or None if no stage contains the state."""
         theta = float(pitch) - self.base_pitch
         rate = float(rate)
         for i, eps in enumerate(self.epsilon):
-            cap = min(self.pendulum.max_lean_at_rest(eps), self.pendulum.lean_cap)
+            cap = min(self.max_lean_at_rest(eps), self.lean_cap)
             if abs(theta) > cap:
                 continue
-            lo, hi = (float(v) for v in self.pendulum.rate_band(theta, eps))
+            lo, hi = self.rate_band(theta, eps)
             # Past the at-rest lean the sampler only draws inward motion.
             if lo <= abs(rate) <= hi and (lo == 0.0 or rate * theta <= 0.0):
                 return i
@@ -127,14 +141,9 @@ class PlannedKickup:
         self._best = None
 
     @classmethod
-    def from_file(cls, path, env_cfg, policy_stage, **kwargs):
-        from gym.envs.go2.go2stand_config import FRONT_HIP_TARGET, REAR_HIP_TARGET
-
-        hips = (-FRONT_HIP_TARGET, FRONT_HIP_TARGET, REAR_HIP_TARGET, -REAR_HIP_TARGET)
+    def from_file(cls, path, stages, policy_stage, hip_target, **kwargs):
         with np.load(path) as plan:
-            return cls(
-                dict(plan), CurriculumStages(env_cfg), policy_stage, hips, **kwargs
-            )
+            return cls(dict(plan), stages, policy_stage, hip_target, **kwargs)
 
     @property
     def start_pose(self):
@@ -196,3 +205,21 @@ class PlannedKickup:
         ):
             return True
         return t >= self.duration + self.grace_s
+
+
+def planned_kickup(settings, policy_stage, path=None):
+    """The shipped kick-up plan, handing over inside ``policy_stage``, from
+    the deploy settings (Go2StandBase.Controller)."""
+    s = settings
+    stages = CurriculumStages(
+        s.pendulum_mass,
+        s.pendulum_length,
+        s.pendulum_inertia,
+        s.handstand_pitch,
+        s.stage_lean_cap,
+        s.stage_energies,
+    )
+    hips = (-s.front_hip_target, s.front_hip_target)
+    hips += (s.rear_hip_target, -s.rear_hip_target)
+    path = s.kickup_plan if path is None else path
+    return PlannedKickup.from_file(path, stages, int(policy_stage), hips)

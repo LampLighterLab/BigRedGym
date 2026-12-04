@@ -37,6 +37,24 @@ class TargetPipeline:
         self.previous = torch.zeros(12)
 
     @classmethod
+    def from_settings(cls, s, default_dof_pos, dt):
+        """From the numbers the deploy config writes out (Go2StandBase.Controller):
+        the same arithmetic as from_env, without building an env."""
+        default = torch.as_tensor(default_dof_pos, dtype=torch.float)
+        lower = torch.as_tensor(s.joint_lower, dtype=torch.float)
+        upper = torch.as_tensor(s.joint_upper, dtype=torch.float)
+        margin = s.target_range_margin
+        speed = torch.as_tensor(s.rated_joint_speed, dtype=torch.float)
+        return cls(
+            s.action_scale,
+            s.max_dof_pos_target,
+            lower + margin - default,
+            upper - margin - default,
+            s.target_filter_alpha,
+            s.target_slew_fraction * speed * dt,
+        )
+
+    @classmethod
     def from_env(cls, env):
         """Read every constant off a constructed Go2Stand env, the same
         tensors its _pre_decimation_step uses."""

@@ -13,15 +13,16 @@ class KeyboardHandler:
         key = input()
         if key == "":
             self.controller.request_emergency_stop()
-        elif getattr(self.controller, "go2stand", None) is not None:
-            # go2stand runs from the remote; the laptop is only a backup e-stop.
-            print("go2stand: use the remote (A / B / X); <enter> here is e-stop")
         # elif key == "r":
         #     self.controller.request_recovery()
-        elif key == "q":
-            self.controller.request_intermediate()
+        # elif key == "q":
+        #    self.controller.request_intermediate()
         elif key == "c":
             self.controller.request_custom_ctrl()
+        elif key in ("i", "k", "l", "j") and getattr(
+            self.controller.rl_controller, "fixed_gains", False
+        ):
+            print("This controller runs at its trained kp / kd only")
         elif key == "i":
             self.controller.kp_mult += 0.1
             print(

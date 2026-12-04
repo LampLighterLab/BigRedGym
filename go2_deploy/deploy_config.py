@@ -1,75 +1,90 @@
-import os
-from gym.envs.go2.go2trot_config import Go2TrotCfg
 import torch
+import numpy as np
+from go2_deploy.custom_implementation.custom_config import CustomConfig
 
 
 class DeployConfig:
-    task_name = "go2trot"
-
-    ctrl_freq = 100  # Hz
-
-    kp = 30.0  # Stiffness constant
-    kd = 2.0  # Damping constant
-
-    phase_frequency = 2.0  # Go2Trot gait frequency in Hz (cycles/s)
-
-    # Apply exponential moving average to actions
-    exp_moving_avg = True
-    ema_smoothing_factor = 0.1
-
-    obs_vector = [
-        "base_ang_vel",
-        "projected_gravity",
-        "commands",
-        "dof_pos_obs",
-        "dof_vel",
-        "dof_pos_target",
-        "phase_obs",
-        "phase_frequency",
-    ]  # add later? foot contact
-
-    # Scale observations
-    class DeployScaling(Go2TrotCfg.scaling):
-        pass
-
-    # Set ranges of joystick commands
-    command_limits = {
-        "lin_vel_x": 2.0,  # m/s
-        "lin_vel_y": 1.0,  # m/s
-        "yaw_vel": 3.0,  # rad/s
-    }
-
-    # Specify size of observation vector. should not have to modify this
-    obs_sizes = {
-        "base_ang_vel": 3,
-        "projected_gravity": 3,
-        "commands": 3,
-        "dof_pos_obs": 12,
-        "dof_vel": 12,
-        "dof_accel": 12,
-        "dof_pos_target": 12,
-        "phase_obs": 2,
-        "phase_frequency": 1,
-    }
-
-    # Canonical FL, FR, RL, RR order; hip, thigh, calf within each leg.
-    default_dof_pos = torch.tensor(
-        [
-            angle
-            for leg in ("FL", "FR", "RL", "RR")
-            for angle in (
-                Go2TrotCfg.init_state.default_joint_angles["hip_joint"],
-                Go2TrotCfg.init_state.default_joint_angles[f"{leg}_thigh_joint"],
-                Go2TrotCfg.init_state.default_joint_angles["calf_joint"],
+    # custom_impl: CustomConfig instance, from load_custom_impl(task_name)
+    def __init__(self, custom_impl):
+        if not isinstance(custom_impl, CustomConfig):
+            raise TypeError(
+                f"custom_impl must be a CustomConfig instance, got {custom_impl!r}"
             )
-        ]
-    )
+        self.custom_impl = custom_impl
 
-    # s: how often terminal should print ctrl freq, instructions
-    terminal_log_period = 2.0
+        # Default parameters
+
+        self.task_name = custom_impl.task_name
+
+        self.ctrl_freq = 100  # Hz
+
+        self.kp = 30.0  # Default stiffness constant
+        self.kd = 2.0  # Default damping constant
+
+        # Apply exponential moving average to actions
+        self.exp_moving_avg = True
+        self.ema_time_const = 0.095  # seconds
+
+        # A task trained at another rate or gains says so here (optional
+        # CustomConfig.deploy_settings, e.g. go2stand: 40 Hz, kp 60 / kd 3)
+        for key, value in getattr(custom_impl, "deploy_settings", {}).items():
+            if key not in ("ctrl_freq", "kp", "kd", "exp_moving_avg", "ema_time_const"):
+                raise KeyError(f"deploy_settings: '{key}' is not a deploy setting")
+            setattr(self, key, value)
+
+        self.ema_smoothing_factor = -np.expm1(
+            -(1 / self.ctrl_freq) / self.ema_time_const
+        )  # alpha in EMA
+
+        self.obs_vector = list(self.custom_impl.obs_vector)
+
+        # Scale observations
+        class DeployScaling(self.custom_impl.DeployScaling):
+            pass
+
+        self.DeployScaling = DeployScaling
+
+        # Set ranges of joystick commands
+        self.command_limits = {
+            "lin_vel_x": 2.0,  # m/s
+            "lin_vel_y": 1.0,  # m/s
+            "yaw_vel": 3.0,  # rad/s
+        }
+
+        # Specify size of observation vector pieces
+        self.obs_sizes = {
+            "base_ang_vel": 3,
+            "projected_gravity": 3,
+            "commands": 3,
+            "dof_pos_obs": 12,
+            "dof_vel": 12,
+            "dof_accel": 12,
+            "dof_pos_target": 12,
+        }
+
+        self.obs_sizes.update(self.custom_impl.custom_obs_sizes)
+
+        # Static default posture the actions are offsets from (canonical
+        # FL, FR, RL, RR order; hip, thigh, calf within each leg)
+        self.default_dof_pos = torch.tensor(
+            self.custom_impl.default_dof_pos, dtype=torch.float
+        )
+        # Training run the policy came from; set by setup_actor()
+        self.run_dir = None
+
+        # s: how often terminal should print ctrl freq, instructions
+        self.terminal_log_period = 2.0
+
+        # Set by policy_bundle.load_bundle(): the bundle's deploy_meta.json
+        self.bundle_meta = None
+
+        self.validate()
+
+    def obs_dim(self):
+        return sum(self.obs_sizes[obs] for obs in self.obs_vector)
 
     # Check for unsafe config
-    def __init__(self):
+    def validate(self):
         if self.ctrl_freq < 20:
             raise ValueError("ctrl_freq should be > 20")
         if self.kp <= 0:
@@ -79,11 +94,8 @@ class DeployConfig:
         for obs in self.obs_vector:
             if obs not in self.obs_sizes:
                 raise KeyError("observation " + obs + " not supported")
-
-
-# ``python -m go2_deploy.deploy <iface> --task go2stand`` sets this before any
-# go2_deploy module imports DeployConfig, so every importer gets the same one.
-if os.environ.get("GO2_DEPLOY_TASK", "go2trot") == "go2stand":
-    from go2_deploy.go2stand.config import (  # noqa: E402, F401, F811
-        Go2StandDeployConfig as DeployConfig,
-    )
+        if self.default_dof_pos.shape != (12,):
+            raise ValueError(
+                f"default_dof_pos should have 12 joint angles, "
+                f"got shape {tuple(self.default_dof_pos.shape)}"
+            )
