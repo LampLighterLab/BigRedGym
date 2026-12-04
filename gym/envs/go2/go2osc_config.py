@@ -92,7 +92,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
             dof_vel = 0.005
 
     class critic(Go2RunnerCfg.critic):
-        hidden_dims = [256, 256, 128]
+        hidden_dims = [128, 64]
         activation = "elu"
         normalize_obs = False
         obs = [
@@ -161,7 +161,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
 
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2_osc"
-        run_name = "ORC111_forward4096_reference_smoothness"
+        run_name = "go2_osc"
         max_iterations = 2000
         save_interval = 25
         algorithm_class_name = "PPO2"
