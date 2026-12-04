@@ -52,7 +52,7 @@ The deployment bundle also exports the two estimated velocity values and
 four estimated foot forces alongside the 12 actions. The controller keeps the
 velocity estimate available and feeds the previous force estimate into the
 next oscillator update. Existing checkpoints must be retrained for the new
-393-input architecture; the older Phase 2 checkpoint is incompatible too.
+393-input architecture.
 
 At reset, the training controller samples a common phase and a gait offset
 with jitter, or samples all four leg phases independently in its free mode.

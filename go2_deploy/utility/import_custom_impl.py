@@ -15,9 +15,11 @@ def get_custom_impl_module(name="go2trot_base.py"):
 implementations = {
     "trot": "go2trot_base.py",
     "phase1": "phase1/go2osc_deploy.py",
-    "phase2": "phase2/go2osc_deploy.py",
 }
 
 phase = os.environ.get("GO2_PHASE", "trot")
+
+if phase not in implementations:
+    raise ValueError(f"Unknown GO2_PHASE {phase!r}; choose from {', '.join(implementations)}")
 
 custom_impl = get_custom_impl_module(implementations[phase])
