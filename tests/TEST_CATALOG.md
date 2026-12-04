@@ -200,5 +200,3 @@ both Warp and VSim caught only 38 of 256 initial states (14.84%) after
 restoration and continuation in that historical run. The policies predominantly
 damped motion toward the downward equilibrium. This remains failed quality
 evidence; it does not describe an active execution or learning-quality gate.
-
-Go2 jump regression coverage lives in the go2jump unit tests, including task events and reward accounting, V36 scheduling and restoration settings, checkpoint evaluation, operator lifecycle, and numerical CPU/deployment observation, motor-order and EMA parity.

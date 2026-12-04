@@ -1,4 +1,4 @@
-"""Offline-testable jump deployment scaffolding; not authorization to move hardware."""
+"""Deployment observations and wireless controls for the V36 Go2 jump policy."""
 
 import math
 
@@ -58,10 +58,10 @@ _RESERVED_BUTTONS = frozenset({"A", "X", "F1", "Up", "Down", "Left", "Right"})
 
 
 class Go2Jump(CustomConfig):
-    """47-input contract for FUTURE 100 Hz, 30/2, EMA-trained jump policies.
+    """47-input V36 interface for 100 Hz control with a 95 ms action EMA.
 
-    Old checkpoints are NOT certified compatible. No artifact/weight semantics,
-    sensor freshness, deadlines, physical readiness or touchdown are checked.
+    V36 uses nominal PD gains of 80/2 in simulation and 30/2 in deployment.
+    These hooks do not check sensor freshness, physical readiness or touchdown.
     No motor, SDK, handler or thread operations are performed here.
 
     On the first *observed* CUSTOM_CTRL entry (and observed reentry), release ALL

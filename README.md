@@ -122,7 +122,7 @@ Some of the code has been worked on by an AI agent, in the case where code segme
 
 ## Go2 jump submission (V36)
 
-From the checkout on a CUDA-capable Linux training PC with Python 3.11 and uv:
+The policy learns a single operator-triggered jump on flat ground. From the repository root on a CUDA-capable Linux training PC with Python 3.11 and uv, run
 
 ```bash
 uv sync --frozen --extra gpu
@@ -130,16 +130,22 @@ source .venv/bin/activate
 python start_from_scratch_train.py
 ```
 
-The launcher trains the registered `go2jump` task for four fixed blocks of 1,000 PPO updates with 2,048 worlds and seed 17. It creates each predecessor locally and prints the final run name, checkpoint at `logs/go2jump/<run>/model_4000.pt`, and export command. Use `--smoke` (CPU) or `--smoke cuda:0` for two five-update blocks. Generic `scripts/train.py --task go2jump` uses the aligned task with permissive scheduling and a 500-update default. Use the root launcher for V36.
+The launcher trains the registered `go2jump` task for four fixed blocks of 1,000 PPO updates with 2,048 worlds and seed 17. It starts from random weights and prints the final checkpoint path and export command after 4,000 updates. Use `--smoke` (CPU) or `--smoke cuda:0` for two five-update blocks. Generic `scripts/train.py --task go2jump` uses the aligned task with permissive scheduling and a 500-update default. Use the root launcher for V36.
+
+Use the directory name containing the printed `model_4000.pt` as `RUN` for evaluation and export.
 
 ```bash
+RUN='<final run directory name under logs/go2jump>'
+test -f "logs/go2jump/$RUN/model_4000.pt"
 python -m scripts.evaluate_go2jump --load_run "$RUN" --checkpoint 4000 --original_cfg --device cpu --seed 17 --protocol manual --heights .45 .50 .55 .60 .65 --output manual.json
 python -m scripts.evaluate_go2jump --load_run "$RUN" --checkpoint 4000 --original_cfg --device cpu --seed 17 --protocol scheduled --output scheduled.json
 python -m scripts.export_go2_policy --task go2jump --run_name "$RUN" --name go2jump-v36
 ```
 
-Set `RUN` to the final run name. Manual evaluation triggers once at 0.30 s. Scheduled evaluation uses the task's random delay, readiness gate and sampled goal. Compare first-flight scored apex, control-sampled whole-episode peak, drift, landing and recovery through first done. The historical manual probes recovered through 0.55 m and timed out at 0.60–0.65 m.
+Manual evaluation triggers once at 0.30 s. Scheduled evaluation uses the task's random delay, readiness gate and sampled goal. Compare first-flight scored apex, control-sampled whole-episode peak, drift, landing and recovery through first done. The validated v0.1 checkpoint achieved qualified recovery at 0.45 m. It undershot 0.55 m and reached the deadline at 0.50–0.65 m in nominal manual trials.
 
 The actor reads 47 values in order: body gyro (3), projected gravity (3), elapsed trigger time (1), latched height (1), joint position offsets (12), joint velocity (12), previous EMA-filtered residual (12), phase sin/cos (2), frequency (1). Divide gyro by 0.3 and joint triples by [1.0472, 2.53075, 0.94247], [2, 2, 4] and [0.2, 0.3, 0.3] respectively. Other divisors are 1. The 12 canonical FL/FR/RL/RR hip/thigh/calf outputs scale by [0.2, 0.3, 0.3] rad per leg. The controller filters residuals at 100 Hz (95 ms EMA), adds [0, 0.75, −1.5] rad per leg and maps to Unitree order. Simulation uses 200 Hz physics and nominal PD 80/2. Deployment uses PD 30/2; transfer requires staff review.
 
-For staff-approved deployment use the course wireless install procedure with `logs/policies/go2jump-v36/`. Hold L1+R1 to start the installed service's policy and L2+R2 to stop. Press A to request custom control. On entry, release the mapped buttons and center the stick, press and release Select to rearm, then Start to trigger. Ly adjusts the pending 0.45–0.65 m height. Manual triggering relies on operator permission. The stock loader discovers `custom_implementation/go2jump.py` through the `CustomConfig` ABC. Physical operation remains unverified. [Course deployment](README_DEPLOY.md) · [Development branch](https://github.com/TieneSabor/BigRedGym/tree/rlee/final/dev/jump)
+For supervised testing, use the course wireless installation procedure with `logs/policies/go2jump-v36/`. The stock loader finds the `go2jump` subclass in `go2_deploy/custom_implementation/go2jump.py` and skips the abstract `custom_config.py`. [Course deployment](README_DEPLOY.md) · [Development branch](https://github.com/TieneSabor/BigRedGym/tree/rlee/final/dev/jump)
+
+Hold L1+R1 for one second to start the installed policy and L2+R2 for one second to stop it. Press A for custom control, release the mapped buttons and center the height stick. Press and release Select to arm, then press Start to trigger. Ly adjusts the pending height (0.45–0.65 m). After touchdown, Select sets actor elapsed time to `-1`, returns the actor to waiting behavior and rearms the next jump. Select is not an emergency stop. The course emergency-stop button is X. Residual sway and drift persisted in simulation. Physical stability, gain transfer and wireless operation require staff-supervised verification.
