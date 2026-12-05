@@ -66,10 +66,38 @@ def _(mo):
 
 
 @app.cell
-def _(mo, Path, os):
+def _(mo, Path, os, subprocess):
     # --- environment ---------------------------------------------------------
     WORK = mo.notebook_dir()
-    REPO = WORK / "BigRedGym"
+
+    def _is_checkout(path):
+        _result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+        )
+        return (
+            _result.returncode == 0
+            and Path(_result.stdout.strip()).resolve() == path.resolve()
+        )
+
+    # A previous failed clone can leave a non-Git directory behind. Preserve
+    # it and use the first reusable or empty location on every rerun.
+    for _suffix in ("", "_training", *(f"_training_{i}" for i in range(2, 100))):
+        _candidate = WORK / f"BigRedGym{_suffix}"
+        if (
+            not _candidate.exists()
+            or _is_checkout(_candidate)
+            or (_candidate.is_dir() and not any(_candidate.iterdir()))
+        ):
+            REPO = _candidate
+            break
+    else:
+        raise RuntimeError(
+            "No free BigRedGym checkout directory under the notebook folder"
+        )
+    if REPO != WORK / "BigRedGym":
+        print(f"Existing non-Git folder kept; using {REPO} for the checkout")
     WARP_CACHE = WORK / "warp_cache"
     WARP_CACHE.mkdir(parents=True, exist_ok=True)
 
@@ -127,7 +155,7 @@ def _(BRANCH, ENV, REPO, REPO_URL, re, subprocess, textwrap):
 
         command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 
-        if [ -d {REPO}/.git ]; then
+        if [ -e {REPO}/.git ]; then
             git -C {REPO} remote set-url origin {REPO_URL}
             git -C {REPO} fetch origin {BRANCH}
             git -C {REPO} checkout {BRANCH}
@@ -263,7 +291,10 @@ def _():
     MAX_ITERATIONS = 2000
     EXPERIMENT_NAME = ""  # blank -> the task's default
     RESUME = False  # resume the newest run for this experiment (if you stopped a training run)
-    USE_WANDB = False
+    USE_WANDB = True
+    UPLOAD_MODEL_TO_WANDB = (
+        True  # upload final checkpoint to the same W&B run, when enabled
+    )
 
     # WANDB Flags needed for sign-in
     WANDB_ENTITY = ""  # enter your W&B username if you enable the flag
@@ -275,6 +306,7 @@ def _():
         NUM_ENVS,
         RESUME,
         TASK,
+        UPLOAD_MODEL_TO_WANDB,
         USE_WANDB,
         WANDB_ENTITY,
         WANDB_PROJECT,
@@ -291,6 +323,7 @@ def _(
     REPO,
     RESUME,
     TASK,
+    UPLOAD_MODEL_TO_WANDB,
     USE_WANDB,
     WANDB_ENTITY,
     WANDB_PROJECT,
@@ -314,6 +347,8 @@ def _(
                 "USE_WANDB is True: set WANDB_ENTITY and WANDB_PROJECT in the cell above"
             )
         _cmd += ["--wandb_entity", WANDB_ENTITY, "--wandb_project", WANDB_PROJECT]
+        if UPLOAD_MODEL_TO_WANDB:
+            _cmd += ["--wandb_log_final_model"]
     else:
         _cmd += ["--disable_wandb"]
 
