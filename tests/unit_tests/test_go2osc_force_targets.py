@@ -31,13 +31,14 @@ def test_force_target_randomization_and_velocity_rewards():
     assert weights.tracking_lin_vel == 0
     assert weights.tracking_ang_vel == 0
     assert weights.ang_vel_xy == 0
-    assert weights.force_tracking == 12
-    assert weights.force_vector_tracking == 12
+    assert weights.force_vertical_tracking == 12
+    assert weights.force_forward_tracking == 24
+    assert weights.force_lateral_tracking == 24
     assert "commands" not in Go2OscRunnerCfg.actor.obs
     assert "target_force_vector" in Go2OscRunnerCfg.actor.obs
 
 
-def test_force_vector_reward_does_not_use_velocity():
+def test_separate_force_rewards_match_targets_without_velocity():
     target = torch.tensor([[[0.05, -0.02, 0.25]] * 4])
     env = SimpleNamespace(
         num_envs=1,
@@ -46,6 +47,20 @@ def test_force_vector_reward_does_not_use_velocity():
         feet_indices=torch.arange(4),
         base_quat=torch.tensor([[0.0, 0.0, 0.0, 1.0]]),
         target_force_vector=target.reshape(1, 12),
+        target_grf=target[:, :, 2],
+        measured_grf=target[:, :, 2].clone(),
     )
-    reward = Go2Osc._reward_force_vector_tracking(env)
-    torch.testing.assert_close(reward, torch.zeros(1), atol=1e-7, rtol=0)
+    for name in ("vertical", "forward", "lateral"):
+        reward = getattr(Go2Osc, f"_reward_force_{name}_tracking")(env)
+        torch.testing.assert_close(reward, torch.zeros(1), atol=1e-7, rtol=0)
+
+    env.contact_forces[:, :, :2] += 9.81
+    env.measured_grf += 0.1
+    errors = [
+        getattr(Go2Osc, f"_reward_force_{name}_tracking")(env).item()
+        for name in ("vertical", "forward", "lateral")
+    ]
+    for error in errors:
+        assert abs(error + 0.01) < 1e-7
+    assert abs(24 * errors[1] - 2 * 12 * errors[0]) < 1e-6
+    assert abs(24 * errors[2] - 2 * 12 * errors[0]) < 1e-6

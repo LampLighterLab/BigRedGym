@@ -72,6 +72,22 @@ def heading_from_quaternion(quaternion):
     return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
+def measured_force_vector(env):
+    """Four measured foot forces in the target's heading frame, in body weights."""
+    weight = 9.81 * env._backend.link_mass[0].sum()
+    world = (env.contact_forces[0, env.feet_indices] / weight).clamp(-3.0, 3.0)
+    heading = heading_from_quaternion(env.base_quat[0])
+    cosine, sine = math.cos(heading), math.sin(heading)
+    return torch.stack(
+        (
+            cosine * world[:, 0] + sine * world[:, 1],
+            -sine * world[:, 0] + cosine * world[:, 1],
+            world[:, 2],
+        ),
+        dim=-1,
+    )
+
+
 def plot_trace(trace, path):
     import matplotlib.pyplot as plt
 
@@ -124,6 +140,34 @@ def plot_trace(trace, path):
     axes[3, 1].legend()
     fig.savefig(path, dpi=160)
     print(f"Saved MPC plot: {path}")
+    return fig
+
+
+def plot_force_vectors(trace, path):
+    """Compare requested and measured 3D force on each foot."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    time = np.asarray(trace["time"])
+    requested = np.asarray(trace["target_force_vector"]).reshape(-1, 4, 3)
+    measured = np.asarray(trace["measured_force_vector"]).reshape(-1, 4, 3)
+    rmse = np.sqrt(np.mean((measured - requested) ** 2, axis=0))
+    fig, axes = plt.subplots(4, 3, figsize=(16, 12), sharex=True, constrained_layout=True)
+    for leg, leg_name in enumerate(("FL", "FR", "RL", "RR")):
+        for axis, axis_name in enumerate(("forward", "lateral", "vertical")):
+            chart = axes[leg, axis]
+            chart.plot(time, requested[:, leg, axis], label="Requested", linewidth=1.4)
+            chart.plot(time, measured[:, leg, axis], label="Measured", linewidth=1.0, alpha=0.8)
+            chart.set(
+                title=f"{leg_name} {axis_name}: RMSE {rmse[leg, axis]:.3f} body weights",
+                ylabel="Body weights",
+            )
+            if leg == 3:
+                chart.set_xlabel("Time (s)")
+    axes[0, 0].legend()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=160)
+    print(f"Saved force-vector comparison: {path}")
     return fig
 
 
@@ -267,7 +311,10 @@ def main():
     parser.add_argument(
         "--gait", choices=("free", "trot", "walk", "pace", "bound"), default="free"
     )
-    parser.add_argument("--seconds", type=float, default=8.0)
+    parser.add_argument(
+        "--seconds", type=float, default=8.0,
+        help="Headless run duration; the visual runner continues until Ctrl-C",
+    )
     parser.add_argument(
         "--no-mpc",
         action="store_true",
@@ -383,6 +430,8 @@ def main():
         estimated_speeds = []
         rates = []
         steps = 0
+        ever_terminated = False
+        episode_end_reported = False
         initial_xy = env.root_states[0, :2].tolist()
         target_xy = initial_xy.copy()
         estimated_xy_world = initial_xy.copy()
@@ -399,6 +448,7 @@ def main():
             "measured_grf": [],
             "target_grf": [],
             "target_force_vector": [],
+            "measured_force_vector": [],
             "target_xy": [initial_xy],
             "actual_xy": [initial_xy],
             "estimated_xy": [initial_xy],
@@ -409,7 +459,8 @@ def main():
             f"yaw={targets.yaw:.2f} rad/s; policy receives force targets only"
         )
         try:
-            for _ in range(round(options.seconds / env.dt)):
+            headless_step_limit = round(options.seconds / env.dt)
+            while not args.headless or steps < headless_step_limit:
                 target_vector = env.phase.new_tensor(
                     (targets.forward, targets.lateral, targets.yaw)
                 )
@@ -482,6 +533,7 @@ def main():
                 trace["measured_grf"].append(env.measured_grf[0].tolist())
                 trace["target_grf"].append(env.target_grf[0].tolist())
                 trace["target_force_vector"].append(env.target_force_vector[0].tolist())
+                trace["measured_force_vector"].append(measured_force_vector(env).tolist())
                 trace["target_xy"].append(target_xy.copy())
                 trace["actual_xy"].append(env.root_states[0, :2].tolist())
                 trace["estimated_xy"].append(estimated_xy_world.copy())
@@ -497,9 +549,20 @@ def main():
                     (controller.current_rate[0] - previous_rate).square().mean().item()
                 )
                 steps += 1
-                if env.terminated.item():
-                    print(f"Terminated after {steps * env.dt:.2f} s")
-                    break
+                terminated = bool(env.terminated.item())
+                timed_out = bool(env.timed_out.item())
+                ever_terminated |= terminated
+                if terminated or timed_out:
+                    if not episode_end_reported:
+                        reason = "Terminated" if terminated else "Episode timed out"
+                        print(f"{reason} after {steps * env.dt:.2f} s")
+                        if not args.headless:
+                            print("Visual simulation continues; press Ctrl-C to stop")
+                    episode_end_reported = True
+                    if args.headless:
+                        break
+                else:
+                    episode_end_reported = False
                 if env.exit:
                     print("Viewer closed")
                     break
@@ -529,19 +592,24 @@ def main():
                 f"Mean rate change {math.sqrt(rate_change / steps):.3f} Hz; "
                 f"last rates {rates[-1].tolist()} Hz"
             )
+            requested_forces = torch.tensor(trace["target_force_vector"]).reshape(-1, 4, 3)
+            measured_forces = torch.tensor(trace["measured_force_vector"])
+            force_rmse = (measured_forces - requested_forces).square().mean(dim=0).sqrt()
+            print(f"Foot-force RMSE (forward/lateral/vertical, body weights): {force_rmse.tolist()}")
             if options.summary_json is not None:
                 summary = {
                     "seed": args.seed,
                     "gait": options.gait,
                     "mpc": not options.no_mpc,
-                    "requested_seconds": options.seconds,
+                    "requested_seconds": options.seconds if args.headless else None,
                     "elapsed_seconds": steps * env.dt,
-                    "terminated": bool(env.terminated.item()),
+                    "terminated": ever_terminated,
                     "target": [targets.forward, targets.lateral, targets.yaw],
                     "velocity_rmse": tracking_rmse.tolist(),
                     "estimator_rmse": estimator_rmse.tolist(),
                     "mean_velocity": actual_mean.tolist(),
                     "mean_rate_change_hz": math.sqrt(rate_change / steps),
+                    "force_vector_rmse": force_rmse.tolist(),
                 }
                 options.summary_json.parent.mkdir(parents=True, exist_ok=True)
                 options.summary_json.write_text(json.dumps(summary, indent=2) + "\n")
@@ -559,6 +627,8 @@ def main():
                 f"{plot_path.stem}_gait_contact.png"
             )
             figures.append(plot_gait_contacts(trace, gait_contact_path, options.gait))
+            force_plot_path = plot_path.with_name(f"{plot_path.stem}_force_vectors.png")
+            figures.append(plot_force_vectors(trace, force_plot_path))
             import matplotlib.pyplot as plt
 
             try:

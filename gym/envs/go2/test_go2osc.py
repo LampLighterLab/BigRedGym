@@ -76,6 +76,7 @@ def test_supported_phase_samples_and_mpc_rate_cadence():
 def test_force_reward_remains_finite_under_contact_impulse():
     cfg = Go2OscCfg()
     task = SimpleNamespace(
+        num_envs=1,
         _backend=SimpleNamespace(link_mass=torch.ones(1, 1)),
         contact_forces=torch.full((1, 4, 3), 1e30),
         feet_indices=torch.arange(4),
@@ -83,16 +84,20 @@ def test_force_reward_remains_finite_under_contact_impulse():
         base_lin_vel=torch.tensor([[1e30, -1e30, 0.0]]),
         commands=torch.zeros(1, 3),
         target_grf=torch.full((1, 4), 0.5),
+        target_force_vector=torch.zeros(1, 12),
         cfg=cfg,
     )
     task.measured_grf = Go2Osc._vertical_grndforce(task)
     assert torch.isfinite(task.measured_grf).all()
-    assert torch.isfinite(Go2Osc._reward_force_vector_tracking(task)).all()
+    assert torch.isfinite(Go2Osc._reward_force_vertical_tracking(task)).all()
+    assert torch.isfinite(Go2Osc._reward_force_forward_tracking(task)).all()
+    assert torch.isfinite(Go2Osc._reward_force_lateral_tracking(task)).all()
 
 
 def test_vector_force_target_remains_world_up_when_body_tilts():
     cfg = Go2OscCfg()
     task = SimpleNamespace(
+        num_envs=1,
         _backend=SimpleNamespace(link_mass=torch.ones(1, 1)),
         contact_forces=torch.tensor([[[0.0, 0.0, 9.81 / 4]] * 4]),
         feet_indices=torch.arange(4),
@@ -101,9 +106,13 @@ def test_vector_force_target_remains_world_up_when_body_tilts():
         base_lin_vel=torch.zeros(1, 3),
         commands=torch.zeros(1, 3),
         target_grf=torch.full((1, 4), 0.25),
+        target_force_vector=torch.tensor([[[0.0, 0.0, 0.25]] * 4]).reshape(1, 12),
+        measured_grf=torch.full((1, 4), 0.25),
         cfg=cfg,
     )
-    assert Go2Osc._reward_force_vector_tracking(task).item() == pytest.approx(0.0)
+    assert Go2Osc._reward_force_vertical_tracking(task).item() == pytest.approx(0.0)
+    assert Go2Osc._reward_force_forward_tracking(task).item() == pytest.approx(0.0)
+    assert Go2Osc._reward_force_lateral_tracking(task).item() == pytest.approx(0.0)
 
 
 def test_oscillator_integration():
@@ -133,7 +142,9 @@ def test_oscillator_integration():
         assert env.phase.shape == (2, 4)
         assert torch.isfinite(env.phase).all()
         assert torch.isfinite(env.measured_grf).all()
-        assert torch.isfinite(env._reward_force_vector_tracking()).all()
+        assert torch.isfinite(env._reward_force_vertical_tracking()).all()
+        assert torch.isfinite(env._reward_force_forward_tracking()).all()
+        assert torch.isfinite(env._reward_force_lateral_tracking()).all()
         weights = class_to_dict(Go2OscRunnerCfg.critic.reward.weights)
         positive_terms = {
             "tracking_lin_vel", "tracking_ang_vel", "min_base_height",

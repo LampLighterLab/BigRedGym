@@ -6,6 +6,25 @@ from gym.envs.go2.go2_oscillators import phase_rate, step, desired_force
 from gym.utils.sampling import masked_update
 from gym.envs.go2.gait_phase_controller import sample_supported_offsets
 
+
+def _heading_horizontal_force_error(task):
+    """Measured minus requested foot force in heading axes, in body weights."""
+    weight = 9.81 * task._backend.link_mass.sum(dim=1, keepdim=True)
+    world_force = (
+        task.contact_forces[:, task.feet_indices, :2] / weight[:, None, :]
+    ).clamp(-3.0, 3.0)
+    x, y, z, w = task.base_quat.unbind(dim=-1)
+    yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
+    cos_yaw, sin_yaw = yaw.cos()[:, None], yaw.sin()[:, None]
+    world_x, world_y = world_force.unbind(dim=-1)
+    measured_heading = torch.stack(
+        (cos_yaw * world_x + sin_yaw * world_y,
+         -sin_yaw * world_x + cos_yaw * world_y), dim=-1,
+    )
+    target = task.target_force_vector.reshape(task.num_envs, 4, 3)[:, :, :2]
+    return measured_heading - target
+
+
 class Go2Osc(Go2):
 
     proprio_history_steps = 8
@@ -236,26 +255,14 @@ class Go2Osc(Go2):
         shortfall = ((0.020 - clearance) / 0.020).clamp(0.0, 1.0)
         return -(shortfall.square() * mid_swing).mean(dim=1)
 
-    def _reward_force_tracking(self):
+    def _reward_force_vertical_tracking(self):
         error = self.measured_grf - self.target_grf
         return -torch.mean(error**2, dim=1)
 
-    def _reward_force_vector_tracking(self):
-        """Track randomized, phase-dependent per-foot 3D force targets."""
-        weight = 9.81 * self._backend.link_mass.sum(dim=1, keepdim=True)
-        world_force = (
-            self.contact_forces[:, self.feet_indices, :] / weight[:, None, :]
-        ).clamp(-3.0, 3.0)
-        # Express measured world horizontal force in the same heading frame as
-        # the target; world vertical force remains the third component.
-        x, y, z, w = self.base_quat.unbind(dim=-1)
-        yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
-        cos_yaw, sin_yaw = yaw.cos()[:, None], yaw.sin()[:, None]
-        world_x, world_y = world_force[:, :, 0], world_force[:, :, 1]
-        measured_heading = torch.stack(
-            (cos_yaw * world_x + sin_yaw * world_y,
-             -sin_yaw * world_x + cos_yaw * world_y,
-             world_force[:, :, 2]), dim=-1,
-        )
-        target = self.target_force_vector.reshape(self.num_envs, 4, 3)
-        return -(measured_heading - target).square().mean(dim=(1, 2))
+    def _reward_force_forward_tracking(self):
+        error = _heading_horizontal_force_error(self)[:, :, 0]
+        return -error.square().mean(dim=1)
+
+    def _reward_force_lateral_tracking(self):
+        error = _heading_horizontal_force_error(self)[:, :, 1]
+        return -error.square().mean(dim=1)

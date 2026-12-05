@@ -119,8 +119,9 @@ penalties can make it much lower or negative.
 
 | Term | Weight | Measurement |
 | --- | ---: | --- |
-| `force_tracking` | 12.0 | Negative mean squared error of measured versus requested vertical force, across four feet, in body-weight fractions. Measured force is capped at 3 body weights per foot. The target is zero during swing and has a randomized 0.9–1.1 stance multiplier. |
-| `force_vector_tracking` | 12.0 | Negative mean squared error of measured versus requested per-foot 3D force, averaged across four feet and three axes, in body-weight fractions. Measured force is capped at ±3 body weights. Horizontal force is rotated into the robot's heading frame before comparison. The per-foot target direction is randomized independently of robot velocity. |
+| `force_vertical_tracking` | 12.0 | Negative mean squared vertical-force error averaged across four feet, in body-weight fractions. Measured force is capped at 3 body weights per foot. The target is zero during swing and has a randomized 0.9–1.1 stance multiplier. |
+| `force_forward_tracking` | 24.0 | Negative mean squared forward-force error averaged across four feet, in body-weight fractions. Measured force is capped at ±3 body weights. The forward axis follows the robot's heading. |
+| `force_lateral_tracking` | 24.0 | Negative mean squared lateral-force error averaged across four feet, in body-weight fractions. Measured force is capped at ±3 body weights. The lateral axis follows the robot's heading. |
 | `rear_swing_clearance` | 0.5 | Negative squared shortfall of rear-foot clearance below 0.020 m during mid-swing (`sin(phase) > 0.5`), averaged over RL and RR. Approximate foot radius is 0.022 m. |
 | `collision` | 2.0 | Negative count of thigh/calf contacts above 0.1 N; foot contacts are excluded. |
 | `min_base_height` | 1.5 | Exponential reward for reaching **0.35 m** base height, saturating at or above that height. Below target, shortfall is divided by 0.30 m. |
@@ -158,13 +159,16 @@ estimated-force and simulator-force oscillator feedback under the same seed.
 The measured-force mode is a simulator-only diagnostic; the robot cannot use
 ground-truth simulator force.
 
-The 3D force term is an initial experiment. The shared randomized horizontal
+The three force-tracking terms are an initial experiment. For equal squared
+error on one axis, forward and lateral each contribute **twice** the vertical
+penalty; the previous 3D term that also counted vertical error is disabled.
+The shared randomized horizontal
 component can produce net acceleration; the sinusoidal vertical profile does not
 guarantee that its sum equals body weight at every instant. Check force-vector
 error, slip, velocity tracking, and termination against a vertical-only
-ablation. Set
-`Go2OscRunnerCfg.critic.reward.weights.force_vector_tracking = 0.0` for that
-ablation. Existing checkpoints retain their previous reward behavior.
+ablation. Set both horizontal weights to zero for that ablation. The existing
+402-input Dec04 checkpoint remains loadable but was trained with the old reward
+weights; retrain to evaluate this new weighting.
 
 ## Optional gait-rate wrapper for simulation playback
 
@@ -241,6 +245,8 @@ and `0` to reset targets to `(0.5, 0, 0)`. Initial values can be set with
 `--target-speed`, `--target-lateral`, and `--target-yaw`. Limits come from the
 loaded task config (currently forward 0–1 m/s, lateral ±0.3 m/s, yaw
 ±0.6 rad/s). The former `--policy-command-speed` option remains obsolete.
+The visual simulation continues through falls and episode timeouts until
+Ctrl-C or the viewer is closed; `--seconds` limits headless runs only.
 After playback or
 Ctrl-C the script saves a PNG under `logs/go2osc/mpc_plots/` with the
 integrated target path, actual path, estimated odometry, target/actual/estimated
@@ -250,6 +256,10 @@ without opening plot windows by default, so a graphical display is not needed
 for plotting. Use `--plot-dir` to choose another output directory or
 `--show-plot` to open plot windows after saving when a display is available.
 For every gait, playback also saves `*_gait.png` and `*_gait_contact.png`.
+It also saves `*_force_vectors.png`, with requested and measured forward,
+lateral, and vertical foot force for each leg, plus per-axis RMSE. All force
+vectors are in a heading-aligned frame and normalized by body weight, matching
+the force reward. The same RMSE values are printed and added to `--summary-json`.
 The former plots each leg's desired vertical foot-force profile against measured
 simulator foot force, with RMSE in body weights. For selected fixed gaits it
 also plots target versus actual oscillator phase and phase RMSE. Free gait has

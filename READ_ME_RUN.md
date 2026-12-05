@@ -31,7 +31,10 @@ uv run --frozen python scripts/play_go2osc_mpc.py \
 ```
 
 Use `--no-mpc` with the same seed for comparison. The viewer accepts `I/K`
-for forward, `J/L` for lateral and `N/M` for yaw target changes.
+for forward, `J/L` for lateral and `N/M` for yaw target changes. Visual
+playback continues after falls and timeouts until Ctrl-C or viewer close;
+`--seconds` applies only to headless playback. On exit, the script saves
+trajectory, gait, and requested-versus-measured 3D foot-force plots.
 
 ## Export after training
 
