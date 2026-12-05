@@ -225,6 +225,34 @@ uv run --frozen --extra gpu python -m scripts.train \
   --max_iterations 6000 --run_name transfer --save_interval 100
 ```
 
+#### Fixed-start curriculum for MoLab
+
+Use `--handstand-reset-curriculum` in place of `--handstand-transfer` to
+start with a repeatable four-foot crouch and widen only sliding friction and
+initial roll/pitch. Roll and pitch are sampled independently and the reset
+adjusts joint angles to keep the four feet at the same ground height. If the
+joint geometry cannot realize the sampled tilt, the reset uses a level pose.
+Mass, actuator gains, yaw, and initial velocities stay fixed in this profile.
+
+| Stage | Sliding friction | Roll and pitch bounds | Continuous hold |
+| --- | --- | --- | --- |
+| 0 | 0.75 | 0° | 0.5 s |
+| 1 | 0.65–0.87 | ±1° | 1 s |
+| 2 | 0.55–0.99 | ±2° | 2 s |
+| 3 | 0.45–1.11 | ±3° | 3 s |
+| 4 | 0.35–1.23 | ±4° | 4 s |
+| 5 | 0.25–1.35 | ±6° | 5 s |
+
+Promotion uses the transfer profile's completed-episode hold criterion. A
+head contact interrupts the qualifying hold and incurs the training penalty.
+It leaves the episode active unless another termination condition applies.
+
+Open `notebooks/go2_reset_curriculum.ipynb` in MoLab, upload the matching
+`go2-reset-curriculum-source.zip` beside it, and select a GPU. The first
+code cell starts training in a separate process and prints the log and
+checkpoint paths. Run the second code cell while training to check progress.
+W&B is disabled in the launcher.
+
 For a quiet-catch experiment, add `--handstand-quiet-catch` to the transfer
 command. It adds a continuous reward for low angular rates, low front-foot
 slip and even front-foot loading while the rear feet are clear. The first

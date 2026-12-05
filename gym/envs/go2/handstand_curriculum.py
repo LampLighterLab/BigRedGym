@@ -134,6 +134,8 @@ class HandstandCurriculum:
             & ~self.terminated
             & ~self.timed_out
         )
+        if getattr(self, "fixed_shape_reset_curriculum", False):
+            held &= ~self._head_contact
         self._hold_time[:] = torch.where(held, self._hold_time + self.dt, 0.0)
         self._best_hold[:] = torch.maximum(self._best_hold, self._hold_time)
 
@@ -171,7 +173,10 @@ class HandstandCurriculum:
         nominal_pitch = pitch.clone()
         pitch += (2 * torch.rand(count, device=self.device) - 1) * tilt
         roll = (2 * torch.rand(count, device=self.device) - 1) * tilt
-        yaw = (2 * torch.rand(count, device=self.device) - 1) * math.pi
+        fixed_shape = getattr(self, "fixed_shape_reset_curriculum", False)
+        yaw = torch.zeros_like(roll)
+        if not fixed_shape:
+            yaw = (2 * torch.rand(count, device=self.device) - 1) * math.pi
         quat = quat_from_euler_xyz(roll, pitch, yaw)
         fraction = (nominal_pitch / (math.pi / 2)).clamp(0, 1)
         knee = (
@@ -200,7 +205,9 @@ class HandstandCurriculum:
             if getattr(robust, "four_foot_only", False):
                 # Opposite front/rear angles vary stance length at equal height.
                 low, high = robust.crouch_thigh_range
-                severity = 0.60 + 0.40 * level / (len(c.pitch_degrees) - 1)
+                severity = 0.0
+                if not fixed_shape:
+                    severity = 0.60 + 0.40 * level / (len(c.pitch_degrees) - 1)
                 thigh = STANDING_THIGH + severity * (
                     low
                     + (high - low) * torch.rand(count, device=self.device)
@@ -228,7 +235,8 @@ class HandstandCurriculum:
                     foot_y = x.new_tensor(GO2_FOOT_Y)
                     # Invert the world-Z row of the body rotation at fixed X/Y.
                     adjusted_z = (
-                        z + pitch.sin()[:, None] * hip_x
+                        z
+                        + pitch.sin()[:, None] * hip_x
                         - (pitch.cos() * roll.sin())[:, None] * foot_y
                     ) / (pitch.cos() * roll.cos())[:, None]
                     distance = torch.hypot(x, adjusted_z)
@@ -236,8 +244,12 @@ class HandstandCurriculum:
                     adjusted_calf = -2 * torch.acos(cosine)
                     adjusted_thigh = torch.atan2(-x, -adjusted_z) - adjusted_calf / 2
                     angles = torch.stack((adjusted_thigh, adjusted_calf), dim=-1)
-                    limits = self.dof_pos_limits[self.actuated_dof_indices].reshape(4, 3, 2)
-                    within_limits = (angles >= limits[:, 1:, 0]) & (angles <= limits[:, 1:, 1])
+                    limits = self.dof_pos_limits[self.actuated_dof_indices].reshape(
+                        4, 3, 2
+                    )
+                    within_limits = (angles >= limits[:, 1:, 0]) & (
+                        angles <= limits[:, 1:, 1]
+                    )
                     fits = within_limits.all(dim=(1, 2))
                     fits &= (distance <= 2 * LEG_LENGTH - 0.002).all(dim=1)
                     joints[:, :, 1] = torch.where(fits[:, None], adjusted_thigh, thigh)
@@ -254,7 +266,9 @@ class HandstandCurriculum:
         feet[:, :, 2] = -LEG_LENGTH * (thigh.cos() + (thigh + calf).cos())
         world_feet = quat_apply(quat[:, None, :].expand(-1, 4, -1), feet)
         root = torch.zeros(count, 13, device=self.device)
-        if getattr(getattr(self.cfg, "robustness", None), "four_foot_only", False):
+        if not fixed_shape and getattr(
+            getattr(self.cfg, "robustness", None), "four_foot_only", False
+        ):
             root[:, :2] = torch.rand(count, 2, device=self.device) - 0.5
         root[:, 2] = FOOT_RADIUS + c.ground_clearance - world_feet[:, :, 2].amin(dim=1)
         root[:, 3:7] = quat

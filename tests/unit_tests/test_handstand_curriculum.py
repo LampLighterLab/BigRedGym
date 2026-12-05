@@ -317,3 +317,43 @@ def test_measured_joint_excursion_terminates_training(env):
     assert env._joint_limit_violation[0]
     assert env._reward_handstand_joint_margin()[0] < 0
     assert env.terminated[0]
+
+
+def test_reset_curriculum_starts_fixed_then_varies_friction_and_pose():
+    cfg = Go2HandstandCfg()
+    cfg.seed = 42
+    cfg.env.num_envs = 16
+    cfg.robustness.enabled = True
+    cfg.robustness.four_foot_only = True
+    cfg.robustness.transfer_enabled = True
+    cfg.robustness.reset_curriculum = True
+    cfg.handstand_curriculum.pitch_degrees = [0.0] * 6
+    cfg.domain_randomization.startup.contact_friction_range = [0.75, 0.75]
+    cfg.domain_randomization.startup.link_mass_scale_range = None
+    cfg.domain_randomization.episode.scale_ranges = {}
+    task_registry.convert_frequencies_to_params(cfg, Go2HandstandRunnerCfg())
+    backend = MuJocoCPUBackend()
+    try:
+        env = Go2Handstand(cfg, "cpu", True, backend)
+        mask = torch.ones(env.num_envs, dtype=torch.bool)
+        env._reset_idx(mask)
+        first_pose = env.root_states.clone()
+        first_joints = env.dof_pos.clone()
+        env._reset_idx(mask)
+        torch.testing.assert_close(env.root_states, first_pose)
+        torch.testing.assert_close(env.dof_pos, first_joints)
+        torch.testing.assert_close(
+            backend.contact_friction, torch.full((env.num_envs,), 0.75)
+        )
+        assert torch.count_nonzero(env.root_states[:, 3:6]) == 0
+
+        env.curriculum_level = 5
+        env._reset_idx(mask)
+        friction = backend.contact_friction
+        assert friction.min() >= 0.25 and friction.max() <= 1.35
+        assert friction.max() - friction.min() > 0.5
+        assert env.projected_gravity[:, :2].abs().max() > 0.04
+        assert env.projected_gravity[:, :2].abs().max() <= 0.106
+        assert torch.count_nonzero(env.dof_vel) == 0
+    finally:
+        backend.close()

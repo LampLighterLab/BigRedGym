@@ -29,6 +29,23 @@ class Go2Handstand(
             robust, "four_foot_only", False
         )
         self.one_shot = getattr(robust, "one_shot", False)
+        self.fixed_shape_reset_curriculum = getattr(robust, "reset_curriculum", False)
+        if self.fixed_shape_reset_curriculum:
+            stages = len(self.cfg.handstand_curriculum.pitch_degrees)
+            if not (
+                self.four_foot_randomization
+                and robust.transfer_enabled
+                and stages
+                == len(robust.reset_friction_by_level)
+                == len(robust.transfer_start_tilt_deg)
+            ):
+                raise ValueError(
+                    "Reset curriculum requires a friction and tilt per stage"
+                )
+            if any(
+                not 0 <= low <= high for low, high in robust.reset_friction_by_level
+            ):
+                raise ValueError("Reset curriculum friction ranges must be ordered")
         if self.one_shot:
             self._lift_time = torch.zeros_like(self._lean_time)
             self._unstable_time = torch.zeros_like(self._lean_time)
@@ -106,6 +123,12 @@ class Go2Handstand(
 
     def _reset_robustness(self, mask):
         cfg = self.cfg.robustness
+        if self.fixed_shape_reset_curriculum:
+            ids = mask.nonzero(as_tuple=True)[0]
+            low, high = cfg.reset_friction_by_level[self.curriculum_level]
+            draws = torch.rand(ids.numel(), device=self.device)
+            self._backend.set_contact_friction(ids, low + (high - low) * draws)
+            return
         level = cfg.noise_multiplier[self.curriculum_level]
         self._sensor_noise_level[mask] = level
         if self.four_foot_randomization:

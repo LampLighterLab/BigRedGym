@@ -30,6 +30,16 @@ class Go2HandstandCfg(Go2Cfg):
         enabled = False
         four_foot_only = False
         transfer_enabled = False
+        reset_curriculum = False
+        # Uniform sliding-friction bounds for each fixed-shape reset stage.
+        reset_friction_by_level = [
+            [0.75, 0.75],
+            [0.65, 0.87],
+            [0.55, 0.99],
+            [0.45, 1.11],
+            [0.35, 1.23],
+            [0.25, 1.35],
+        ]
         quiet_catch = False
         hold_before_push_s = 0.5
         friction_range = [0.25, 1.35]

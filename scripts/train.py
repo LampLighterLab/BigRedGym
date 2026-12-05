@@ -108,6 +108,11 @@ def make_train_parser():
         help="Train four-foot capture with progressive simulated transfer conditions.",
     )
     parser.add_argument(
+        "--handstand-reset-curriculum",
+        action="store_true",
+        help="Train from a fixed four-foot reset, then ramp friction and roll/pitch.",
+    )
+    parser.add_argument(
         "--handstand-one-shot",
         action="store_true",
         help="Penalize rear-foot touchdowns and falls in four-foot handstand training.",
@@ -115,7 +120,7 @@ def make_train_parser():
     parser.add_argument(
         "--handstand-quiet-catch",
         action="store_true",
-        help="Reward stable catches and replay recorded capture states during transfer.",
+        help="Reward stable catches and replay capture states during transfer.",
     )
     parser.add_argument("--headless", action="store_true", default=False)
     # wandb
@@ -148,7 +153,8 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     elif args.original_cfg:
         raise ValueError("original_cfg cannot be combined with supplied configs")
 
-    transfer = getattr(args, "handstand_transfer", False)
+    reset_curriculum = getattr(args, "handstand_reset_curriculum", False)
+    transfer = getattr(args, "handstand_transfer", False) or reset_curriculum
     four_foot = getattr(args, "handstand_four_foot", False) or transfer
     if getattr(args, "handstand_robustness", False) or four_foot:
         if args.task != "go2handstand":
@@ -179,6 +185,13 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     if transfer:
         env_cfg.robustness.transfer_enabled = True
 
+    if reset_curriculum:
+        env_cfg.robustness.reset_curriculum = True
+        startup = env_cfg.domain_randomization.startup
+        startup.contact_friction_range = [0.75, 0.75]
+        startup.link_mass_scale_range = None
+        env_cfg.domain_randomization.episode.scale_ranges = {}
+
     if getattr(args, "handstand_capture_reward", False) or transfer:
         if not four_foot:
             raise ValueError(
@@ -189,7 +202,9 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     one_shot = getattr(args, "handstand_one_shot", False)
     if one_shot:
         if not four_foot:
-            raise ValueError("--handstand-one-shot requires four-foot or transfer training")
+            raise ValueError(
+                "--handstand-one-shot requires four-foot or transfer training"
+            )
         env_cfg.robustness.one_shot = True
         train_cfg.critic.reward.weights.handstand_rear_touchdown = 1.0
 
@@ -243,7 +258,9 @@ def setup(args=None, env_cfg=None, train_cfg=None):
     task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
     if one_shot:
         # The PPO runner multiplies even terminal rewards by the control timestep.
-        train_cfg.critic.reward.termination_weight.termination = 8.0 / env_cfg.control.ctrl_dt
+        train_cfg.critic.reward.termination_weight.termination = (
+            8.0 / env_cfg.control.ctrl_dt
+        )
     task_registry.set_log_dir_name(train_cfg)
     if one_shot or quiet_catch:
         print(f"Checkpoints will be saved in: {train_cfg.log_dir}", flush=True)
