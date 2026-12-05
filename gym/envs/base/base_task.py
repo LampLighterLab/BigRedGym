@@ -5,6 +5,9 @@ from gym.envs.base.task_skeleton import TaskSkeleton
 
 
 class BaseTask(TaskSkeleton):
+    # Optional scalar snapshots, read at iteration end rather than episode-averaged.
+    training_metric_names: tuple[str, ...] = ()
+
     def __init__(
         self,
         backend: SimBackend,

@@ -205,6 +205,10 @@ class OnPolicyRunner(BaseRunner):
             ["mean_value_loss", "mean_surrogate_loss", "learning_rate"],
         )
         logger.register_category("actor", self.alg.actor, ["action_std", "entropy"])
+        if self.env.training_metric_names:
+            logger.register_category(
+                "task", self.env, list(self.env.training_metric_names)
+            )
 
         logger.attach_torch_obj_to_wandb((self.alg.actor, self.alg.critic))
 

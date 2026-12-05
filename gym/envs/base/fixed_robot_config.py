@@ -11,6 +11,7 @@ class FixedRobotCfg(BaseConfig):
         pass
 
     class env:
+        randomize_initial_episode_counters = True
         num_envs = 4096
         num_actuators = 1
         env_spacing = 4.0
