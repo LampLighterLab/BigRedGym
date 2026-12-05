@@ -120,9 +120,9 @@ for what the retained tests cover.
 # Note on AI-generated files
 Some of the code has been worked on by an AI agent, in the case where code segments have been heavily edited by AI, the AI-generated files in [genAI_skills](genAI_skills/) may be of some value in understanding the code, especially [README_MUJOCO.md](genAI_skills/README_MUJOCO.md).
 
-## Go2 jump submission (v0.3)
+## Go2 jump provisional staff review
 
-The policy learns a single operator-triggered jump on flat ground. From the repository root on a CUDA-capable Linux training PC with Python 3.11 and uv, run
+The robot-facing task is `go2jump`. From the repository root on a CUDA-capable Linux PC with Python 3.11 and uv:
 
 ```bash
 uv sync --frozen --extra gpu
@@ -130,23 +130,23 @@ source .venv/bin/activate
 python start_from_scratch_train.py
 ```
 
-The launcher trains the registered `go2jump` task for 1,000 continuous PPO updates with 2,048 worlds and seed 17. It starts from random weights, saves every 100 updates in one run directory, and prints the final checkpoint path and export command. Experiment B (default) draws 0.45 and 0.50 m with equal probability after readiness acceptance. The simulation-only 80/2, 95 ms EMA reference uses `--experiment A` and logs under `go2jump_sim_reference`. Use `--smoke` (CPU) or `--smoke cuda:0` for ten continuous updates with four worlds. Generic `scripts/train.py --task go2jump` uses the aligned task with permissive scheduling and a 500-update default. Use the root launcher for v0.3.
+The default B recipe starts from random weights, uses seed 17 and 2,048 worlds, and completes 1,000 continuous PPO updates, saving every 100 under `logs/go2jump/`. **Select update 400 for provisional review.** It gave more consistent standing after Select than B1000. Use `--smoke` for ten CPU updates. The generic `scripts/train.py --task go2jump` has a 500-update default and permissive scheduling.
 
-Use the directory name containing the printed `model_1000.pt` as `RUN` for evaluation and export.
+Use the run name printed by the launcher below. The stock exporter selects the highest numbered checkpoint in its input directory, so stage only update 400:
 
 ```bash
-RUN='<final run directory name under logs/go2jump>'
-test -f "logs/go2jump/$RUN/model_1000.pt"
-python -m scripts.evaluate_go2jump --load_run "$RUN" --checkpoint 1000 --original_cfg --device cpu --seed 17 --protocol manual --heights .45 .50 --output manual.json
-python -m scripts.evaluate_go2jump --load_run "$RUN" --checkpoint 1000 --original_cfg --device cpu --seed 17 --protocol scheduled --output scheduled.json
-python -m scripts.export_go2_policy --task go2jump --run_name "$RUN" --name go2jump-v03
-python -m scripts.verify_go2jump_bundle --bundle logs/policies/go2jump-v03 --run "logs/go2jump/$RUN" --checkpoint 1000
+RUN='<run directory name under logs/go2jump>'
+SRC="logs/go2jump/$RUN"
+python -m scripts.evaluate_go2jump --load_run "$RUN" --checkpoint 400 --original_cfg --device cpu --seed 17 --protocol manual --heights .45 .50 --output manual.json
+STAGE=$(mktemp -d logs/go2jump/review-400-XXXXXXXX)
+cp -r "$SRC/files" "$SRC/branch_metadata.json" "$SRC/model_400.pt" "$STAGE/"
+NAME="$(basename "$STAGE")"
+python -m scripts.export_go2_policy --task go2jump --run_name "$NAME" --name "$NAME"
+python -m scripts.verify_go2jump_bundle --bundle "logs/policies/$NAME" --run "$SRC" --checkpoint 400
 ```
 
-Manual evaluation triggers once at 0.30 s. Scheduled evaluation uses the task's random delay, readiness gate and sampled goal. Compare first-flight scored apex, control-sampled whole-episode peak, drift, landing and recovery through first done. The exporter selects the highest numbered checkpoint. For a different update, pass a new sibling run directory containing only its model file and copies of the original source snapshot (`files/`) and `branch_metadata.json`. Verify the bundle against the original run and selected update.
+The 47 actor inputs are body gyro (3), projected gravity (3), elapsed trigger time (1), latched height (1), joint position offsets (12), joint velocities (12), previous applied residual (12), phase sine/cosine (2) and frequency (1). Divide gyro by 0.3 and the joint triples by [1.0472, 2.53075, 0.94247], [2, 2, 4] and [0.2, 0.3, 0.3] respectively. Other divisors are 1. The 12 FL/FR/RL/RR hip/thigh/calf outputs scale by [0.2, 0.3, 0.3] rad per leg and add to [0, 0.75, −1.5] rad before mapping to Unitree order. B uses unfiltered actions at 100 Hz, 200 Hz simulation physics and 30/2 nominal PD in both domains. Staff must set `exp_moving_avg = False` in onboard `go2_deploy/deploy_config.py`, keep `ctrl_freq = 100` and both gain multipliers at 1. The bundle omits frequency and EMA. The stock loader discovers the `go2jump` subclass in `go2_deploy/custom_implementation/go2jump.py`.
 
-The actor reads 47 values in order: body gyro (3), projected gravity (3), elapsed trigger time (1), latched height (1), joint position offsets (12), joint velocity (12), previous applied residual (12), phase sin/cos (2), frequency (1). Divide gyro by 0.3 and joint triples by [1.0472, 2.53075, 0.94247], [2, 2, 4] and [0.2, 0.3, 0.3] respectively. Other divisors are 1. The 12 canonical FL/FR/RL/RR hip/thigh/calf outputs scale by [0.2, 0.3, 0.3] rad per leg. At 100 Hz the controller applies the scaled residual directly, adds [0, 0.75, −1.5] rad per leg and maps to Unitree order. Simulation uses 200 Hz physics. B uses nominal PD 30/2 on every joint in training and deployment. Before enabling it, staff must set `self.exp_moving_avg = False` in onboard `go2_deploy/deploy_config.py`, keep `ctrl_freq = 100` and both gain multipliers at 1. The bundle stores gains but omits frequency and EMA. The task rejects the stock EMA-on setting.
+For staff-supervised testing, follow the course wireless procedure with the verified bundle. Hold L1+R1 for one second to start or L2+R2 to stop the deployment process. Press A for custom control, release the mapped buttons and center the stick. Press and release Select to arm, then Start to trigger. Ly adjusts pending height; training covered 0.45 and 0.50 m. After touchdown, Select returns actor time to −1 and rearms the next jump. Use X for the course emergency stop. Select has no emergency-stop function. B400 under-reached both heights. In 16 paired simulation trials it held standing with Select at touchdown +0.20 s. Delaying Select to +0.50 s produced another flight in all 16; missing Select caused drift, zero sustained holds and seven safety stops. These timings describe simulation trials. Request staff review before physical jumping. [Course deployment](README_DEPLOY.md) · [Development branch](https://github.com/TieneSabor/BigRedGym/tree/rlee/final/dev/jump)
 
-For supervised testing, use the course wireless installation procedure with `logs/policies/go2jump-v03/`. The stock loader finds the `go2jump` subclass in `go2_deploy/custom_implementation/go2jump.py` and skips the abstract `custom_config.py`. [Course deployment](README_DEPLOY.md) · [Development branch](https://github.com/TieneSabor/BigRedGym/tree/rlee/final/dev/jump)
-
-Hold L1+R1 for one second to start the installed policy and L2+R2 for one second to stop it. Press A for custom control, release the mapped buttons and center the height stick. Press and release Select to arm, then press Start to trigger. Ly adjusts the pending height (0.45–0.65 m). After touchdown, Select sets actor elapsed time to `-1`, returns the actor to waiting behavior and rearms the next jump. Select is not an emergency stop. The course emergency-stop button is X. Training covered only 0.45 and 0.50 m. The 30/2 policy under-reached both heights in held-out simulation and relied on Select for sustained standing. Current checkpoints are development candidates. Physical stability, gain transfer and wireless operation remain unverified.
+The v0.4 simulation comparisons use `python start_from_scratch_train.py --experiment R1` or `--experiment R2`. Both generate their bank locally at startup, train for 1,000 updates and evaluate from ordinary standing. R1 saves under `logs/go2jump_reference_init/`, R2 under `logs/go2jump_complete_reference/`. Both train at **80/2 with 95 ms EMA**. The robot adapter expects **30/2 without EMA**. The simulations exhibit unwanted subsequent flights and sensitivity to Select timing. Keep these checkpoints in simulation pending staff review.

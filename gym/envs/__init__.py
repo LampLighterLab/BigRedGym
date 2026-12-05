@@ -21,6 +21,8 @@ class_dict = {
     "Go2": ".go2.go2",
     "Go2Trot": ".go2.go2trot",
     "Go2Jump": ".go2.go2jump",
+    "Go2JumpCompleteReference": ".go2.jump_complete_reference",
+    "Go2JumpReferenceInit": ".go2.jump_reference",
 }
 
 config_dict = {
@@ -95,6 +97,16 @@ task_dict = {
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
     "go2jump": ["Go2Jump", "Go2JumpHardwareCfg", "Go2JumpAlignedRunnerCfg"],
+    "go2jump_complete_reference": [
+        "Go2JumpCompleteReference",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
+    "go2jump_reference_init": [
+        "Go2JumpReferenceInit",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
     "go2jump_sim_reference": [
         "Go2Jump",
         "Go2JumpAlignedCfg",

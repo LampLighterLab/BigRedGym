@@ -30,10 +30,12 @@ class TrainingPlan:
     seed: int
 
 
-def training_plan(smoke=None):
+def training_plan(smoke=None, experiment="B"):
     settings = Go2JumpAlignedRunnerCfg.submission
     if smoke:
-        return TrainingPlan(smoke, 4, 10, 5, settings.seed)
+        return TrainingPlan(
+            smoke, 32 if experiment in ("R", "R1", "R2") else 4, 10, 5, settings.seed
+        )
     env, _ = task_registry.get_cfgs(TASK)
     return TrainingPlan(
         "cuda:0",
@@ -55,9 +57,16 @@ def finite_state(value):
 
 
 def train_from_scratch(plan, *, smoke, experiment="B"):
-    task = TASK if experiment == "B" else "go2jump_sim_reference"
+    task = {
+        "A": "go2jump_sim_reference",
+        "B": TASK,
+        "R": "go2jump_reference_init",
+        "R1": "go2jump_reference_init",
+        "R2": "go2jump_complete_reference",
+    }[experiment]
     env_cfg, runner_cfg = deepcopy(task_registry.get_cfgs(task))
-    label = f"v03-{experiment}-{'smoke-' if smoke else ''}{uuid4().hex[:12]}"
+    version = "v04" if experiment in ("R", "R1", "R2") else "v03"
+    label = f"{version}-{experiment}-{'smoke-' if smoke else ''}{uuid4().hex[:12]}"
     if smoke:
         runner_cfg.algorithm.rollout_size = plan.worlds * 32
         runner_cfg.algorithm.batch_size = plan.worlds * 16
@@ -107,6 +116,25 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
             "env_cfg": class_to_dict(runner.env.cfg),
             "train_cfg": class_to_dict(cfg),
         }
+        if experiment in ("R", "R1", "R2"):
+            boundaries = (4, 8) if smoke else (400, 800)
+            if experiment == "R2":
+                boundaries = (4, 7) if smoke else (400, 700)
+            runner.env.enable_reference_initialization(
+                lambda: max(1, runner.it), boundaries
+            )
+            metadata["recipe"] = "v36-reference-init-v04"
+            metadata["reference_initialization"] = {
+                "boundaries": boundaries,
+                "training_only": True,
+            }
+            if experiment == "R2":
+                metadata["recipe"] = "v04-R2-complete-reference"
+                metadata["reference_initialization"].update(
+                    categories=runner.env.categories,
+                    reset_probabilities=runner.env.probabilities,
+                    capture_ticks=runner.env.capture_ticks,
+                )
         (run / "branch_metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
         train.train(cfg, runner)
     finally:
@@ -118,7 +146,7 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
     if saved["iter"] != runner.it or not finite_state(saved):
         raise RuntimeError(f"Invalid iteration or nonfinite checkpoint: {endpoint}")
     print(f"Final checkpoint: {endpoint}")
-    if experiment == "A":
+    if experiment != "B":
         print("Simulation reference only.")
         return
     print(
@@ -138,12 +166,12 @@ def main():
     )
     parser.add_argument(
         "--experiment",
-        choices=("A", "B"),
+        choices=("A", "B", "R", "R1", "R2"),
         default="B",
-        help="A: simulation reference; B: hardware-compatible controller (default).",
+        help="R/R1: original; R2: complete reference; A: sim control; B: deployment.",
     )
     args = parser.parse_args()
-    plan = training_plan(args.smoke)
+    plan = training_plan(args.smoke, args.experiment)
     if plan.device.startswith("cuda") and not torch.cuda.is_available():
         parser.error("V36 requires CUDA and MuJoCo Warp. Use --smoke for a CPU check.")
     train_from_scratch(plan, smoke=args.smoke is not None, experiment=args.experiment)

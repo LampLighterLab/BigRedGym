@@ -826,7 +826,14 @@ def main():
     parser.add_argument("--checkpoint", type=int, required=True)
     parser.add_argument("--device", required=True)
     parser.add_argument(
-        "--task", choices=("go2jump", "go2jump_sim_reference"), default="go2jump"
+        "--task",
+        choices=(
+            "go2jump",
+            "go2jump_sim_reference",
+            "go2jump_reference_init",
+            "go2jump_complete_reference",
+        ),
+        default="go2jump",
     )
     parser.add_argument("--protocol", choices=("manual", "scheduled"), default="manual")
     parser.add_argument("--original_cfg", action="store_true")
