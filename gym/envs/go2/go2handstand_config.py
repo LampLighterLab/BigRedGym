@@ -117,13 +117,13 @@ class Go2HandstandRunnerCfg(Go2RunnerCfg):
                 action_rate2 = 0.1
                 handstand_request_error = 2.0
                 handstand_joint_margin = 4.0
+                handstand_head_contact = 8.0
                 dof_pos_limits = 1.0
                 feet_contact_forces = 0.2
                 collision = 1.0
 
             class termination_weight:
                 termination = 2.0
-                handstand_head_contact = 8.0
                 handstand_command_failure = 4.0
 
     class runner(Go2RunnerCfg.runner):

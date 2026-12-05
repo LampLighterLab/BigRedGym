@@ -396,9 +396,7 @@ class Go2Handstand(
 
     def _check_terminations_and_timeouts(self):
         super()._check_terminations_and_timeouts()
-        self.terminated |= (
-            self._head_contact | self._infeasible_target | self._joint_limit_violation
-        )
+        self.terminated |= self._infeasible_target | self._joint_limit_violation
         if self.one_shot:
             gravity = self.projected_gravity
             excessive_tilt = (gravity[:, 1].abs() > 0.65) | (gravity[:, 2] > 0.55)

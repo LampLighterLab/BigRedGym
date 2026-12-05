@@ -284,7 +284,7 @@ def test_training_caps_policy_requests_and_terminates_an_empty_interval(env):
     assert env._reward_handstand_command_failure()[0] * env.dt == pytest.approx(-1.0)
 
 
-def test_floor_contact_on_head_is_latched_and_penalized(env):
+def test_floor_contact_on_head_is_penalized_without_termination(env):
     # Pitch the robot nose down near the floor so the head cylinder intersects it.
     env.root_states[0, 2] = 0.30
     env.root_states[0, 3:7] = torch.tensor([0.0, 0.7071068, 0.0, 0.7071068])
@@ -293,12 +293,18 @@ def test_floor_contact_on_head_is_latched_and_penalized(env):
     env._backend.step(torch.zeros_like(env.torques))
     env._post_physics_step()
     assert env._head_contact[0]
+    env._check_terminations_and_timeouts()
+    assert not env.terminated[0]
 
     env.contact_forces.zero_()
     env._post_physics_step()
     env._check_terminations_and_timeouts()
-    assert env.terminated[0]
-    assert env._reward_handstand_head_contact()[0] * env.dt == pytest.approx(-1.0)
+    assert not env.terminated[0]
+    assert env._reward_handstand_head_contact()[0] == pytest.approx(-1.0)
+    assert Go2HandstandRunnerCfg.critic.reward.weights.handstand_head_contact == 8.0
+
+    env._apply_training_target()
+    assert env._reward_handstand_head_contact()[0] == 0.0
 
 
 def test_measured_joint_excursion_terminates_training(env):

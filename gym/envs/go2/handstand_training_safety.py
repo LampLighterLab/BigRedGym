@@ -73,8 +73,7 @@ class HandstandTrainingSafety:
         return -self._joint_margin_cost
 
     def _reward_handstand_head_contact(self):
-        # Runner integrates rewards with dt. This charge is per episode event.
-        return -self._head_contact.float() / self.dt
+        return -self._head_contact.float()
 
     def _reward_handstand_command_failure(self):
         return -(self._infeasible_target | self._joint_limit_violation).float() / self.dt
