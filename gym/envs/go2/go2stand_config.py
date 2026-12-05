@@ -487,8 +487,8 @@ class Go2StandCfg(Go2Cfg):
         # the only clock the env has.
         #
         # CONVERSION, which moves if rollout_size or the actor frequency moves:
-        # steps per iteration = num_steps_per_env * n_policy_steps = 8 * 1 = 8,
-        # so 80 steps is 10 iterations (2 s of simulated time at 40 Hz).
+        # steps per iteration = num_steps_per_env * n_policy_steps = 20 * 1,
+        # so 80 steps is 4 iterations (0.8 s of simulated time at 100 Hz).
         #
         # This floor is a guard, not the pacer, and it is worth knowing what
         # the pacer is. A window needs EVERY env to finish an episode begun
@@ -1164,6 +1164,15 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
                 termination = 0.01
 
     class algorithm(Go2RunnerCfg.algorithm):
+        # 20 control steps per env per iteration (0.2 s at 100 Hz) with the
+        # default 4096 envs, in ONE optimizer batch per epoch: each iteration
+        # then covers the same simulated time and makes the same number of
+        # gradient steps as the 40 Hz runs did with 8 steps. The curriculum
+        # costs time, not steps, so this keeps it on the 40 Hz run's
+        # iteration count (stage 8 at 2359, stage 10 at 2758). Each iteration
+        # simulates as many physics steps as before (20 x 5 vs 8 x 12).
+        rollout_size = 20 * 2**12
+        batch_size = 20 * 2**12
         # Derive gamma from a time horizon rather than inheriting 0.99, which
         # at 100 Hz gives the critic only 1.0 s of lookahead (2.5 s at 40 Hz)
         # -- shorter than
@@ -1179,16 +1188,14 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
 
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2stand"
-        # Sized against the curriculum, not picked round. An honest review
+        # The course staff train 3000 iterations. An honest curriculum review
         # costs TWO episode horizons -- see curriculum.min_review_steps --
-        # which at 100 Hz is 2000 control steps, 250 iterations of 8 steps.
-        # The 40 Hz run (100 iterations per review) reached stage 8 at
-        # iteration 2359 and stage 12 at 4755, about 400 iterations per stage
-        # once failed reviews are counted; at 100 Hz the same climb takes
-        # 2.5 times the iterations, each a little cheaper (5 physics steps
-        # per action instead of 12). The kick-up needs stage 8-11.
+        # 2000 control steps, 100 iterations of 20 steps (algorithm above).
+        # The 40 Hz run, at the same simulated time per iteration, reached
+        # stage 8 at iteration 2359 and stage 10 at 2758; the kick-up needs
+        # stage 8 or more.
         #
         # This is the dominant cost of the curriculum and it is set by
         # episode_length_s, not by the gate: halving the episode to 5 s would
         # halve it. Cut this budget only with that in mind.
-        max_iterations = 12000
+        max_iterations = 3000

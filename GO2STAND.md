@@ -16,7 +16,7 @@ the network live inside the exported `policy.pt`
 uv run --frozen scripts/train.py --task go2stand --headless --seed 1 --run_name go2stand_v1
 ```
 
-- **Task:** `go2stand`. **Iterations:** 12000 (the config default).
+- **Task:** `go2stand`. **Iterations:** 3000 (the config default).
 - Training climbs a curriculum of harder and harder starting states. The
   kick-up hands over only inside the stage the run reached, and catches
   reliably from **stage 8** up. To check the stage:
