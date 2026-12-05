@@ -925,17 +925,22 @@ def test_drift_past_the_limit_is_charged_and_the_limit_separates_the_two_policie
 GO2_RATINGS = torch.tensor(4 * [30.1, 30.1, 15.7])
 
 
-def _target_task(target, previous=None, alpha=None):
+def _target_task(target, previous=None, alpha=None, slew=None, margin=None):
     """A Go2Stand carrying just what _pre_decimation_step reads.
 
     ``previous`` is last control step's commanded target, which the filter
     and the slew limit work from; it defaults to zero, the posture a reset
     leaves. ``alpha`` is the low-pass coefficient, off by default so each
     test isolates one mechanism; pass the config's to test the filter.
+    ``slew`` and ``margin`` switch on the slew limit and the joint-range
+    clamp, which the course-deploy config leaves off (the deploy has
+    neither) but the env still implements.
     """
     task = Go2Stand.__new__(Go2Stand)
     task.cfg = Go2StandCfg()
     task.cfg.control.target_filter_alpha = alpha
+    task.cfg.control.target_slew_fraction = slew
+    task.cfg.control.target_range_margin = margin
     task.num_envs = 1
     task.device = "cpu"
     task.num_actuators = 12
@@ -943,7 +948,9 @@ def _target_task(target, previous=None, alpha=None):
     task.dof_vel_limits = GO2_RATINGS.clone()
     task.dt = 1.0 / Go2StandCfg.control.ctrl_frequency
     task.dof_pos_target = torch.tensor([list(target)], dtype=torch.float)
-    previous = torch.zeros(1, 12) if previous is None else torch.tensor([list(previous)])
+    previous = (
+        torch.zeros(1, 12) if previous is None else torch.tensor([list(previous)])
+    )
     task.dof_pos_history = previous.tile(1, 3)
     # Joint stops far away unless a test sets real ones, so each test
     # isolates the mechanism it is about.
@@ -953,13 +960,12 @@ def _target_task(target, previous=None, alpha=None):
     return task
 
 
+SLEW = 0.7  # the fraction the 40 Hz configuration used
+
+
 def _slew_step():
-    """Per-joint target slew allowed in one control step."""
-    return (
-        Go2StandCfg.control.target_slew_fraction
-        * GO2_RATINGS
-        / Go2StandCfg.control.ctrl_frequency
-    )
+    """Per-joint target slew allowed in one control step at SLEW."""
+    return SLEW * GO2_RATINGS / Go2StandCfg.control.ctrl_frequency
 
 
 def test_the_pd_target_is_clipped_to_something_a_joint_can_reach():
@@ -973,7 +979,9 @@ def test_the_pd_target_is_clipped_to_something_a_joint_can_reach():
     request = [131.8, -121.3, 0.39, -0.96, 0.0, 2.0] + 6 * [0.0]
     # Start from where the clip would land, so the slew limit is idle and
     # this tests the clip alone.
-    task = _target_task(request, previous=[limit, -limit, 0.39, -0.96, 0.0, limit] + 6 * [0.0])
+    task = _target_task(
+        request, previous=[limit, -limit, 0.39, -0.96, 0.0, limit] + 6 * [0.0]
+    )
     task._pre_decimation_step()
 
     assert task.dof_pos_target.abs().max().item() <= limit
@@ -996,32 +1004,30 @@ def test_the_target_cannot_outrun_the_joint():
     step = _slew_step()
     # Far past the slew in both directions on alternate joints.
     request = [1.4 * (-1) ** i for i in range(12)]
-    task = _target_task(request)
+    task = _target_task(request, slew=SLEW)
     task._pre_decimation_step()
     expected = step * torch.tensor([(-1.0) ** i for i in range(12)])
     torch.testing.assert_close(task.dof_pos_target[0], expected, atol=1e-6, rtol=0)
 
     # Works from the previous target, not from zero.
     previous = [0.5] * 12
-    task = _target_task([1.4] * 12, previous=previous)
+    task = _target_task([1.4] * 12, previous=previous, slew=SLEW)
     task._pre_decimation_step()
     torch.testing.assert_close(task.dof_pos_target[0], 0.5 + step, atol=1e-6, rtol=0)
 
     # Small corrections -- what balancing actually asks for -- pass untouched.
     small = [0.02 * (-1) ** i for i in range(12)]
-    task = _target_task(small)
+    task = _target_task(small, slew=SLEW)
     task._pre_decimation_step()
     torch.testing.assert_close(
         task.dof_pos_target[0], torch.tensor(small), atol=1e-6, rtol=0
     )
-    # The calf, the slowest joint, can still swing a quarter radian a step.
-    assert step[2].item() > 0.25
 
 
 def test_the_clip_survives_the_slew_limit():
     """Clip first, then slew: both endpoints are inside the clip."""
     limit = Go2StandCfg.control.max_dof_pos_target
-    task = _target_task([100.0] * 12, previous=[limit - 0.01] * 12)
+    task = _target_task([100.0] * 12, previous=[limit - 0.01] * 12, slew=SLEW)
     task._pre_decimation_step()
     assert task.dof_pos_target.max().item() <= limit + 1e-6
 
@@ -1034,7 +1040,7 @@ def test_the_low_pass_shrinks_step_to_step_dithering():
     a = 0.05
     task = _target_task([a] * 12, alpha=alpha)
     out = []
-    for k in range(40):
+    for k in range(200):
         task.dof_pos_target[:] = a * (-1) ** k
         task._pre_decimation_step()
         out.append(task.dof_pos_target[0, 0].item())
@@ -1044,15 +1050,25 @@ def test_the_low_pass_shrinks_step_to_step_dithering():
     assert steady < 0.4 * a
 
 
-def test_the_low_pass_passes_a_held_command_within_a_few_steps():
-    """Balance needs the correction to arrive: a held command reaches 90%
-    within 4 steps (100 ms at 40 Hz) against a 0.26 s pendulum time constant."""
+def test_the_low_pass_is_the_course_deploys_moving_average():
+    """go2_deploy smooths every policy output with its own moving average
+    (DeployConfig.ema_time_const at ctrl_freq), so training must apply the
+    very same one: same alpha, same recursion, the policy observing its
+    output. A held command then reaches 90% in 22 steps (0.22 s)."""
+    from go2_deploy.deploy_config import DeployConfig
+    from go2_deploy.utility.import_custom_impl import load_custom_impl
+
+    deploy = DeployConfig(load_custom_impl("go2stand"))
     alpha = Go2StandCfg.control.target_filter_alpha
+    assert deploy.exp_moving_avg
+    assert alpha == pytest.approx(deploy.ema_smoothing_factor, rel=1e-12)
     task = _target_task([0.1] * 12, alpha=alpha)
-    for _ in range(4):
+    for k in range(22):
         task.dof_pos_target[:] = 0.1
         task._pre_decimation_step()
         task.dof_pos_history[:, :12] = task.dof_pos_target
+        if k == 20:
+            assert task.dof_pos_target[0, 0].item() < 0.09
     assert task.dof_pos_target[0, 0].item() > 0.09
 
 
@@ -1067,10 +1083,9 @@ def test_the_low_pass_stays_inside_the_clip():
 def test_the_target_stays_off_the_joint_stops():
     """The Dec03_04 policy drove a rear calf into its -0.838 rad stop and
     rested it there; the grader's range check latches on the first touch."""
-    margin = Go2StandCfg.control.target_range_margin
-    # Start from the edge of the legal range, so the slew limit is idle.
+    margin = 0.05  # the 40 Hz configuration's; the course config is off
     edge = -0.838 - margin + 1.44
-    task = _target_task([1.4] * 12, previous=[edge] * 12)
+    task = _target_task([1.4] * 12, previous=[edge] * 12, margin=margin)
     # A calf posture at -1.44 with its stop at -0.838: 0.60 rad of room.
     task.dof_pos_limits = torch.tensor([[-2.7, -0.838]] * 12)
     task.default_dof_pos = torch.full((1, 12), -1.44)
@@ -1079,7 +1094,7 @@ def test_the_target_stays_off_the_joint_stops():
     assert absolute.max().item() == pytest.approx(-0.838 - margin, abs=1e-6)
 
     # Inside the range, untouched.
-    task = _target_task([0.3] * 12, previous=[0.3] * 12)
+    task = _target_task([0.3] * 12, previous=[0.3] * 12, margin=margin)
     task.dof_pos_limits = torch.tensor([[-2.7, -0.838]] * 12)
     task.default_dof_pos = torch.full((1, 12), -1.44)
     task._pre_decimation_step()
@@ -1107,24 +1122,33 @@ def test_resting_on_a_stop_is_charged_and_clearance_is_free():
     assert reward(-2.7 + 0.5 * margin) == pytest.approx(-0.5, abs=1e-4)
 
 
-def test_control_runs_at_40_hz_on_2_ms_physics():
-    """The real pipeline's policy rate, and a physics step near the 2 ms the
-    released handstand was validated at. The decimation must be an integer
-    or task_registry silently rounds the physics step."""
+def test_control_is_the_course_deploys_on_2_ms_physics():
+    """The policy runs inside the unmodified course deploy, so it trains at
+    that deploy's rate and gains; physics near the 2 ms the released
+    handstand was validated at. The decimation must be an integer or
+    task_registry silently rounds the physics step."""
+    from go2_deploy.deploy_config import DeployConfig
+    from go2_deploy.utility.import_custom_impl import load_custom_impl
+
+    deploy = DeployConfig(load_custom_impl("go2stand"))
     control = Go2StandCfg.control
-    assert control.ctrl_frequency == 40
+    assert control.ctrl_frequency == deploy.ctrl_freq
+    assert set(control.stiffness.values()) == {deploy.kp}
+    assert set(control.damping.values()) == {deploy.kd}
     assert control.desired_sim_frequency % control.ctrl_frequency == 0
     sim_dt = 1.0 / control.desired_sim_frequency
     assert 0.0019 < sim_dt < 0.0022
 
 
-def test_the_slew_limit_bounds_the_actuation_penalties():
+def test_the_moving_average_bounds_the_actuation_penalties():
     """The reason the alive bonus does not have to cover them.
 
-    Each penalty is a mean square of target differences. With the slew limit
-    s per joint, the one-step difference cannot exceed s, the half two-step
-    difference s, and the second difference 2s, which puts a floor under all
-    of them far tighter than the clip's (2C, C, 4C) did.
+    Each penalty is a mean square of target differences. The clip keeps
+    every target within C of the default, and the moving average moves the
+    target at most alpha * 2C a step: s = 2 alpha C per joint bounds the
+    one-step difference by s, the half two-step difference by s and the
+    second difference by 2s -- a floor far tighter than the clip's (2C, C,
+    4C) alone.
 
     Bounded, not small: at weights raised to charge chatter, a policy that
     slews every joint flat out every step pays about -10.5 per second. That
@@ -1132,16 +1156,17 @@ def test_the_slew_limit_bounds_the_actuation_penalties():
     comment -- and these very terms push it away from it.
     """
     w = Go2StandRunnerCfg().critic.reward.weights
-    s2 = _slew_step().square().mean().item()
+    alpha = Go2StandCfg.control.target_filter_alpha
+    s2 = (2.0 * alpha * Go2StandCfg.control.max_dof_pos_target) ** 2
     rate_floor = -(s2 + s2) * w.action_rate
     rate2_floor = -((2.0**2) * s2) * w.action_rate2
 
     c = Go2StandCfg.control.max_dof_pos_target
     assert rate_floor > -((2 * c) ** 2 + c**2) * w.action_rate, (
-        "the slew limit must be tighter than the clip"
+        "the moving average must be tighter than the clip"
     )
     assert rate_floor + rate2_floor > -12.0, (
-        "the slew limit no longer bounds the actuation penalties usefully"
+        "the moving average no longer bounds the actuation penalties usefully"
     )
     # Big enough that excluding them from the positivity inequality is a
     # real decision rather than a rounding error.
@@ -1150,7 +1175,7 @@ def test_the_slew_limit_bounds_the_actuation_penalties():
 
 def test_smoothness_penalties_charge_chatter_not_motion():
     """The measured 100 Hz chatter must cost something; a smooth balance
-    correction at 40 Hz must cost almost nothing."""
+    correction must cost almost nothing."""
     w = Go2StandRunnerCfg().critic.reward.weights
     task = Go2Stand.__new__(Go2Stand)
     task.num_actuators = 12
@@ -1165,7 +1190,7 @@ def test_smoothness_penalties_charge_chatter_not_motion():
 
     # Newest first: +a, -a, +a on every joint.
     chatter = per_second(12 * [0.05] + 12 * [-0.05] + 12 * [0.05])
-    # A 1 rad/s sweep sampled at 40 Hz.
+    # A 1 rad/s sweep sampled at the control rate.
     sweep = per_second(12 * [2 * dt] + 12 * [dt] + 12 * [0.0])
     assert chatter > 0.3
     assert sweep < 0.05
@@ -1303,14 +1328,26 @@ def _gate_task(body_rate=0.0, slip=0.0, front_load=0.5):
     "name, inside, edge, outside",
     [
         # body rate, rad/s
-        ("gate_body_rate", dict(body_rate=0.3), dict(body_rate=0.5), dict(body_rate=0.8)),
+        (
+            "gate_body_rate",
+            dict(body_rate=0.3),
+            dict(body_rate=0.5),
+            dict(body_rate=0.8),
+        ),
         # loaded front-foot slip, m/s
         ("gate_foot_slip", dict(slip=0.03), dict(slip=0.05), dict(slip=0.08)),
         # lighter front foot, fraction of body weight
-        ("gate_front_load", dict(front_load=0.3), dict(front_load=0.05), dict(front_load=0.02)),
+        (
+            "gate_front_load",
+            dict(front_load=0.3),
+            dict(front_load=0.05),
+            dict(front_load=0.02),
+        ),
     ],
 )
-def test_gate_hinges_are_free_inside_and_charge_past_the_edge(name, inside, edge, outside):
+def test_gate_hinges_are_free_inside_and_charge_past_the_edge(
+    name, inside, edge, outside
+):
     reward = lambda **state: getattr(_gate_task(**state), f"_reward_{name}")().item()  # noqa: E731
     assert reward(**inside) == 0.0
     assert reward(**edge) == pytest.approx(0.0, abs=1e-6)
@@ -1351,9 +1388,11 @@ def test_gate_thresholds_are_the_graders():
 
 def _actuator_task(num_envs=1, delay=0, offset=0.0, strength=1.0):
     """A Go2Stand carrying what _compute_torques reads: 12 joints at zero,
-    kp 60 / kd 3, previous target 0, new target 0.1 on every joint."""
+    kp 60 / kd 3, previous target 0, new target 0.1 on every joint, five
+    physics steps per control step."""
     task = Go2Stand.__new__(Go2Stand)
     task.cfg = Go2StandCfg()
+    task.cfg.control.decimation = 5
     task.num_envs = num_envs
     task.device = "cpu"
     task.num_actuators = 12
@@ -1386,6 +1425,20 @@ def test_command_latency_holds_the_previous_target_for_the_delay():
     # Previous target 0 for three physics steps, then the new 0.1 (6 Nm).
     assert applied[:3] == [0.0, 0.0, 0.0]
     assert applied[3:] == pytest.approx([6.0, 6.0, 6.0])
+
+
+def test_latency_past_one_control_step_reaches_two_targets_back():
+    """20 ms at 100 Hz is two control steps: for a delay of 7 physics steps
+    the target from two steps ago holds for 2 of them, the previous one for
+    the next 5 -- here 0.05 and 0.08, then the new 0.1."""
+    task = _actuator_task(delay=7)
+    task.dof_pos_history[:, :12] = 0.08  # last step's target
+    task.dof_pos_history[:, 12:24] = 0.05  # the one before
+    applied = []
+    for substep in range(5):
+        task._substep = substep
+        applied.append(task._compute_torques()[0, 0].item())
+    assert applied == pytest.approx([3.0, 3.0, 4.8, 4.8, 4.8])
 
 
 def test_no_latency_applies_the_new_target_at_once():
@@ -1423,7 +1476,9 @@ def test_measured_gravity_is_biased_by_a_small_rotation():
     task._sample_sim2real(torch.ones(256, dtype=torch.bool))
     task._update_measurements()
 
-    error = torch.acos((task.projected_gravity_meas * task.projected_gravity).sum(1).clamp(max=1.0))
+    error = torch.acos(
+        (task.projected_gravity_meas * task.projected_gravity).sum(1).clamp(max=1.0)
+    )
     bias = Go2StandCfg.sim2real.attitude_bias
     assert error.max().item() <= math.sqrt(2) * bias + 1e-5
     assert error.mean().item() > 0.3 * bias, "the bias must actually be drawn"
@@ -1434,7 +1489,10 @@ def test_measured_gravity_is_biased_by_a_small_rotation():
     assert offsets.abs().max().item() <= Go2StandCfg.sim2real.joint_offset
     delays = task._delay_substeps
     assert delays.min().item() == 0
-    assert delays.max().item() * task.cfg.sim_dt <= Go2StandCfg.sim2real.max_command_delay + 1e-3
+    assert (
+        delays.max().item() * task.cfg.sim_dt
+        <= Go2StandCfg.sim2real.max_command_delay + 1e-3
+    )
 
 
 def test_disabled_sim2real_leaves_the_robot_nominal():

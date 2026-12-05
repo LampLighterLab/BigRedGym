@@ -34,13 +34,15 @@ def test_exams_act_on_the_mean_and_stay_out_of_the_update(runner, monkeypatch):
         return original_set_actions(names, actions, disable)
 
     monkeypatch.setattr(runner, "set_actions", record_actions)
-    original_update = runner.alg.update
+    # What PPO actually learns from, after Go2StandRunner has dropped the
+    # exam envs from the rollout.
+    original_update_critic = runner.alg.update_critic
 
     def record_update(data):
         updated.append(data.clone())
-        return original_update(data)
+        return original_update_critic(data)
 
-    monkeypatch.setattr(runner.alg, "update", record_update)
+    monkeypatch.setattr(runner.alg, "update_critic", record_update)
     monkeypatch.setattr(runner, "burn_in_normalization", lambda *a, **k: None)
     runner.num_learning_iterations = 1
     runner.learn()

@@ -51,11 +51,6 @@ def main():
     actor = setup_actor(args.run_name, cfg)
     out_dir = os.path.join(args.out_root, args.name)
     provenance = {"run_dir": cfg.run_dir, "git_commit": git_commit()}
-    # Optional CustomConfig.bundle_provenance: facts about the run the deploy
-    # needs (go2stand: the curriculum stage reached, for its kick-up)
-    extra = getattr(custom_impl, "bundle_provenance", None)
-    if extra is not None:
-        provenance.update(extra(cfg.run_dir))
     meta_path = export_bundle(actor, cfg, out_dir, provenance)
     print(f"Wrote {meta_path}")
 

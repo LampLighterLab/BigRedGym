@@ -24,14 +24,6 @@ class DeployConfig:
         # Apply exponential moving average to actions
         self.exp_moving_avg = True
         self.ema_time_const = 0.095  # seconds
-
-        # A task trained at another rate or gains says so here (optional
-        # CustomConfig.deploy_settings, e.g. go2stand: 40 Hz, kp 60 / kd 3)
-        for key, value in getattr(custom_impl, "deploy_settings", {}).items():
-            if key not in ("ctrl_freq", "kp", "kd", "exp_moving_avg", "ema_time_const"):
-                raise KeyError(f"deploy_settings: '{key}' is not a deploy setting")
-            setattr(self, key, value)
-
         self.ema_smoothing_factor = -np.expm1(
             -(1 / self.ctrl_freq) / self.ema_time_const
         )  # alpha in EMA

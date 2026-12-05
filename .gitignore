@@ -16,7 +16,6 @@ gym/wandb
 *.DS_Store
 *.zip
 *.npz
-!go2_deploy/go2stand/kickup_plan.npz
 user/wandb_config.json
 *trajectories/
 

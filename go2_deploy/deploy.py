@@ -64,12 +64,6 @@ def main():
         policy, cfg = None, DeployConfig(custom_impl)
     print(f"Using custom implementation {type(cfg.custom_impl).__name__}")
     rl_controller = RLController(cfg, policy)
-    # A task that runs more than its policy (optional
-    # CustomConfig.make_controller, e.g. go2stand's kick-up) wraps it here.
-    make_controller = getattr(cfg.custom_impl, "make_controller", None)
-    if make_controller is not None:
-        rl_controller = make_controller(cfg, rl_controller)
-        print(f"Using controller {type(rl_controller).__name__}")
 
     # CycloneDDS 0.10.2 bug workaround
     channel.ChannelConfigHasInterface = channel.ChannelConfigHasInterface.replace(

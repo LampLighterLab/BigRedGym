@@ -153,40 +153,29 @@ class RCHandler:
             #    self.controller.request_intermediate()
             elif self.rc.A == [1, 0]:
                 self.controller.request_custom_ctrl()
-            elif self.rc.B == [1, 0]:
-                # Only for a controller that uses B (go2stand: kick-up)
-                on_b = getattr(self.controller.rl_controller, "on_button_b", None)
-                if on_b is None:
-                    pass
-                elif self.controller._state == State.CUSTOM_CTRL:
-                    on_b()
-                else:
-                    print("B ignored: press A first")
 
-        # A controller trained at one kp / kd (go2stand) turns these off
-        if not getattr(self.controller.rl_controller, "fixed_gains", False):
-            if self.rc.Up == [1, 0]:
-                self.controller.kp_mult += 0.1
-                print(
-                    f"kp increased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"  # noqa: E501
-                )
-            if self.rc.Down == [1, 0]:
-                if self.controller.kp_mult >= 0.1:
-                    self.controller.kp_mult -= 0.1
-                print(
-                    f"kp decreased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"  # noqa: E501
-                )
-            if self.rc.Right == [1, 0]:
-                self.controller.kd_mult += 0.1
-                print(
-                    f"kd increased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"  # noqa: E501
-                )
-            if self.rc.Left == [1, 0]:
-                if self.controller.kd_mult >= 0.1:
-                    self.controller.kd_mult -= 0.1
-                print(
-                    f"kd decreased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"  # noqa: E501
-                )
+        if self.rc.Up == [1, 0]:
+            self.controller.kp_mult += 0.1
+            print(
+                f"kp increased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"
+            )
+        if self.rc.Down == [1, 0]:
+            if self.controller.kp_mult >= 0.1:
+                self.controller.kp_mult -= 0.1
+            print(
+                f"kp decreased to {self.controller.kp_mult * self.controller.cfg.kp:.4}"
+            )
+        if self.rc.Right == [1, 0]:
+            self.controller.kd_mult += 0.1
+            print(
+                f"kd increased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"
+            )
+        if self.rc.Left == [1, 0]:
+            if self.controller.kd_mult >= 0.1:
+                self.controller.kd_mult -= 0.1
+            print(
+                f"kd decreased to {self.controller.kd_mult * self.controller.cfg.kd:.4}"
+            )
 
         if self.rc.F1 == [1, 0]:
             if self.controller._state != State.RECOVERY and self.ABXY_on:

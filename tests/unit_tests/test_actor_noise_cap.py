@@ -1,12 +1,15 @@
-"""Actor.max_noise_std: a ceiling on the exploration std, off by default."""
+"""Go2StandActor.max_noise_std: a ceiling on the exploration std, off by
+default."""
 
 import torch
 
-from learning.modules.actor import Actor
+from gym.envs.go2.go2stand_runner import Go2StandActor
 
 
 def _actor(**kwargs):
-    return Actor(3, 2, [8], init_noise_std=1.0, normalize_obs=False, **kwargs)
+    return Go2StandActor(
+        3, 2, 3, hidden_dims=[8], init_noise_std=1.0, normalize_obs=False, **kwargs
+    )
 
 
 def test_no_cap_by_default():

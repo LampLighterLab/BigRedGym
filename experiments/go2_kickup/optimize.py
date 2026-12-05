@@ -20,12 +20,15 @@ is a constraint), exact derivatives from CasADi, solved by IPOPT.
 
     .venv/bin/python -m experiments.go2_kickup.optimize
 
-writes go2_deploy/go2stand/kickup_plan.npz, the plan the deploy plays on B
-(about 6 s; IPOPT is deterministic, so a rerun gives the identical file).
-Check it on the full 3D robot with experiments/go2_kickup/replay.py.
+writes gym/envs/go2/go2stand_kickup_plan.json, the plan the exported policy
+plays on B (gym/envs/go2/go2stand_kickup.py; about 6 s; IPOPT is
+deterministic, so a rerun gives the identical plan). Check it on the full 3D
+robot, through the course deploy's own loop, with
+experiments/go2_kickup/closed_loop.py --untrained.
 """
 
 import argparse
+import json
 import math
 from dataclasses import dataclass, field
 
@@ -290,19 +293,74 @@ def report(r):
     )
 
 
+def static_hold_torque(plan, kp=300.0, kd=8.0, settle_s=2.0):
+    """Per-motor torques (canonical joint order) that hold the plan's start
+    pose on four feet, measured on the 3D MuJoCo robot.
+
+    The plan's own first torques are not a static hold -- it accelerates
+    from t = 0 -- so the crouch before the kick holds the start pose with
+    these instead. A stiff PD (0.02 rad error) holds the pose and the torque
+    it settles to is read off; a static torque does not depend on the gain,
+    so the policy converts it to a target offset for whatever kp it runs.
+    """
+    import mujoco
+
+    from experiments.go2_kickup.deploy_sim import Joints
+    from experiments.go2_kickup.model import build_mujoco
+    from experiments.go2_kickup.validate import mujoco_state
+
+    model = build_mujoco()
+    joints = Joints(model)
+    data = mujoco.MjData(model)
+    q_start = np.asarray(plan["q0"], dtype=float)
+    q0 = np.zeros(12)
+    for leg in range(4):  # FL FR RL RR; planar joints 3, 4 front and 5, 6 rear
+        front = leg < 2
+        q0[3 * leg + 1] = q_start[3 if front else 5]
+        q0[3 * leg + 2] = q_start[4 if front else 6]
+    qpos, _, _ = mujoco_state(model, q_start, np.zeros(7))
+    data.qpos[:] = qpos
+    data.qpos[2] += 0.002
+    mujoco.mj_forward(model, data)
+    torques = []
+    steps = int(settle_s / model.opt.timestep)
+    for k in range(steps):
+        q, qd = data.qpos[joints.qpos], data.qvel[joints.dof]
+        tau = kp * (q0 - q) - kd * qd
+        data.qfrc_applied[:] = 0.0
+        data.qfrc_applied[joints.dof] = tau
+        mujoco.mj_step(model, data)
+        if k >= steps // 2:
+            torques.append(tau)
+    return np.mean(torques, axis=0)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", default="go2_deploy/go2stand/kickup_plan.npz")
+    parser.add_argument("--out", default="gym/envs/go2/go2stand_kickup_plan.json")
     parser.add_argument("--warm", default=None, help="previous result to start from")
     args = parser.parse_args()
-    warm = dict(np.load(args.warm)) if args.warm else None
+    warm = None
+    if args.warm:
+        with open(args.warm) as f:
+            warm = {k: np.asarray(v) for k, v in json.load(f).items()}
     r = solve(warm=warm)
     report(r)
-    # Saved either way: a failed iterate is still a warm start.
+    r["tau_static"] = static_hold_torque(r)
+    # Saved either way: a failed iterate is still a warm start. JSON, so the
+    # training run's source snapshot (*.py, *.json) carries the plan along.
     path = (
-        args.out if r["status"] == "solved" else args.out.replace(".npz", "_failed.npz")
+        args.out
+        if r["status"] == "solved"
+        else args.out.replace(".json", "_failed.json")
     )
-    np.savez(path, **{k: np.asarray(v) for k, v in r.items()})
+
+    def plain(v):
+        v = np.asarray(v)
+        return v.item() if v.shape == () else v.tolist()
+
+    with open(path, "w") as f:
+        json.dump({k: plain(v) for k, v in r.items()}, f)
     print(f"saved {path}")
 
 

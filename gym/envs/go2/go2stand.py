@@ -50,6 +50,9 @@ import torch
 
 from gym.envs.go2.go2 import Go2
 from gym.envs.go2.go2stand_curriculum import HandstandPendulum
+
+# Registers Go2StandRunner (runner_class_name in Go2StandRunnerCfg).
+import gym.envs.go2.go2stand_runner  # noqa: E402, F401
 from gym.utils.sampling import masked_update
 from gym.utils.torch_quat import quat_apply
 
@@ -141,6 +144,13 @@ class Go2Stand(Go2):
             [self.cfg.reward_settings.target_projected_gravity],
             dtype=torch.float,
             device=self.device,
+        )
+        # The deploy's (seconds since A, B pressed) -- the last actor obs
+        # piece, read only by the kick-up in the exported policy
+        # (go2stand_kickup.py). Training starts every episode already in a
+        # handstand, so it stays zero, and the network never sees it.
+        self.kick_command = torch.zeros(
+            self.num_envs, 2, dtype=torch.float, device=self.device
         )
 
         # The pendulum's pivot, tracked live -- see _update_support_frame.
@@ -332,9 +342,7 @@ class Go2Stand(Go2):
         exam = self.cfg.curriculum.exam_fraction
         n_exam = 0 if not exam else max(1, round(exam * self.num_envs))
         self.exam_env_mask = (
-            torch.arange(self.num_envs, device=self.device) < n_exam
-            if n_exam
-            else None
+            torch.arange(self.num_envs, device=self.device) < n_exam if n_exam else None
         )
         self._review_population = n_exam or self.num_envs
         # max_episode_length comes from _parse_cfg, which LeggedRobot.__init__
@@ -827,7 +835,9 @@ class Go2Stand(Go2):
         min_front = front.amin(dim=1)
 
         illegal = (
-            torch.norm(self.contact_forces.index_select(1, self._non_foot_bodies), dim=-1)
+            torch.norm(
+                self.contact_forces.index_select(1, self._non_foot_bodies), dim=-1
+            )
             .amax(dim=1)
             .gt(gate.contact_force_threshold)
         )
@@ -855,7 +865,9 @@ class Go2Stand(Go2):
         )
         torch.maximum(self._step_max_body_rate, body_rate, out=self._step_max_body_rate)
         torch.maximum(self._step_max_slip, slip, out=self._step_max_slip)
-        torch.minimum(self._step_min_front_load, min_front, out=self._step_min_front_load)
+        torch.minimum(
+            self._step_min_front_load, min_front, out=self._step_min_front_load
+        )
 
     def _update_strict_gate(self):
         """The slow conditions, then advance the unbroken-hold clock.
@@ -890,7 +902,9 @@ class Go2Stand(Go2):
         stepping = self.cfg.curriculum.gate == "stepping"
         inside = self.gate_in_stepping if stepping else self.gate_in
         self._gate_hold_s[:] = (self._gate_hold_s + self.dt) * inside
-        torch.maximum(self._gate_best_hold_s, self._gate_hold_s, out=self._gate_best_hold_s)
+        torch.maximum(
+            self._gate_best_hold_s, self._gate_hold_s, out=self._gate_best_hold_s
+        )
         # The scored tail, as _accumulate_hold_quality defines it.
         scoring = (self.episode_length_buf >= self._hold_start_step).float()
         self._tail_gate_steps += inside * scoring
@@ -930,8 +944,12 @@ class Go2Stand(Go2):
         pitch = uniform(-s2r.attitude_bias, s2r.attitude_bias, n)
         cr, sr, cp, sp = roll.cos(), roll.sin(), pitch.cos(), pitch.sin()
         zero, one = torch.zeros_like(roll), torch.ones_like(roll)
-        rx = torch.stack((one, zero, zero, zero, cr, -sr, zero, sr, cr), 1).view(n, 3, 3)
-        ry = torch.stack((cp, zero, sp, zero, one, zero, -sp, zero, cp), 1).view(n, 3, 3)
+        rx = torch.stack((one, zero, zero, zero, cr, -sr, zero, sr, cr), 1).view(
+            n, 3, 3
+        )
+        ry = torch.stack((cp, zero, sp, zero, one, zero, -sp, zero, cp), 1).view(
+            n, 3, 3
+        )
         self._attitude_bias_rot[reset_mask] = ry @ rx
 
         self._joint_offset[reset_mask] = uniform(
@@ -970,9 +988,20 @@ class Go2Stand(Go2):
         pos = self.dof_pos.index_select(1, act) + self._actuator_offset
         vel = self.dof_vel.index_select(1, act)
         default_pos = self.default_dof_pos.index_select(1, act)
-        previous = self.dof_pos_history[:, : self.num_actuators]
+        # During the physics steps dof_pos_history still holds the two
+        # previous control steps' targets (it is rolled afterwards, in
+        # _post_decimation_step), so a delay of up to two control steps
+        # (20 ms at 100 Hz) picks the target that was really in force.
+        n = self.num_actuators
+        lag = self._delay_substeps - self._substep
         target = torch.where(
-            self._substep < self._delay_substeps, previous, self.dof_pos_target
+            lag <= 0,
+            self.dof_pos_target,
+            torch.where(
+                lag <= self.cfg.control.decimation,
+                self.dof_pos_history[:, :n],
+                self.dof_pos_history[:, n : 2 * n],
+            ),
         )
         torques = (
             self.p_gains * (target + default_pos - pos)

@@ -177,9 +177,7 @@ def test_action_target_roundtrip_uses_static_default_pose(task_name):
 def test_existing_lowcmd_receives_permuted_unrestricted_targets_and_scaled_gains():
     controller = _controller()
     controller.default_lowcmd = SimpleNamespace(
-        motor_cmd=[
-            SimpleNamespace(q=0.0, dq=0.0, tau=0.0, kp=0.0, kd=0.0) for _ in range(20)
-        ]
+        motor_cmd=[SimpleNamespace(q=0.0, kp=0.0, kd=0.0) for _ in range(20)]
     )
     canonical_target = torch.arange(12, dtype=torch.float) - 6
     action = canonical_target - controller.cfg.default_dof_pos
@@ -196,26 +194,3 @@ def test_existing_lowcmd_receives_permuted_unrestricted_targets_and_scaled_gains
     assert all(motor.kp == controller.cfg.kp * 0.5 for motor in command.motor_cmd[:12])
     assert all(motor.kd == controller.cfg.kd * 0.25 for motor in command.motor_cmd[:12])
     assert all(motor.q == 0.0 for motor in command.motor_cmd[12:])
-    assert all(motor.dq == 0.0 and motor.tau == 0.0 for motor in command.motor_cmd[:12])
-
-
-def test_feedforward_reaches_the_motors_permuted_and_is_cleared_after():
-    controller = _controller()
-    controller.default_lowcmd = SimpleNamespace(
-        motor_cmd=[
-            SimpleNamespace(q=0.0, dq=0.0, tau=0.0, kp=0.0, kd=0.0) for _ in range(20)
-        ]
-    )
-    action = torch.zeros(12)
-    speed = torch.arange(12, dtype=torch.float)
-    torque = torch.arange(12, dtype=torch.float) + 100
-    command = deploy_utility.action_to_lowcmd(controller, action, dq=speed, tau=torque)
-    torch.testing.assert_close(
-        torch.tensor([m.dq for m in command.motor_cmd[:12]]), speed[SDK_IN_QGYM_ORDER]
-    )
-    torch.testing.assert_close(
-        torch.tensor([m.tau for m in command.motor_cmd[:12]]), torque[SDK_IN_QGYM_ORDER]
-    )
-    # The LowCmd_ is reused: a tick without feedforward must zero it again.
-    command = deploy_utility.action_to_lowcmd(controller, action)
-    assert all(m.dq == 0.0 and m.tau == 0.0 for m in command.motor_cmd[:12])

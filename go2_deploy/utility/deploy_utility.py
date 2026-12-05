@@ -108,30 +108,13 @@ def target_pos_to_action(main_controller, target_pos):
 
 # Returns LowCmd_ from the actor output action_qgm_convention, kp_mult
 # Adds the static default posture and maps targets to Unitree motor order.
-# dq, tau: optional joint speed targets and feedforward torques (QGym order);
-# both are written every call, as zero when not given, because the LowCmd_
-# object is reused from tick to tick.
-def action_to_lowcmd(
-    main_controller, action_qgym_convention, kp_mult=1.0, kd_mult=1.0, dq=None, tau=None
-):
+def action_to_lowcmd(main_controller, action_qgym_convention, kp_mult=1.0, kd_mult=1.0):
     target_pos_qgym = action_to_target_pos(main_controller, action_qgym_convention)
     target_pos = target_pos_qgym[QGYM_TO_UNITREE_JOINT_IDX]
-    dq = (
-        torch.zeros(12)
-        if dq is None
-        else torch.as_tensor(dq)[QGYM_TO_UNITREE_JOINT_IDX]
-    )
-    tau = (
-        torch.zeros(12)
-        if tau is None
-        else torch.as_tensor(tau)[QGYM_TO_UNITREE_JOINT_IDX]
-    )
 
     lowcmd = main_controller.default_lowcmd
     for i in range(12):
         lowcmd.motor_cmd[i].q = target_pos[i].item()
-        lowcmd.motor_cmd[i].dq = dq[i].item()
-        lowcmd.motor_cmd[i].tau = tau[i].item()
         lowcmd.motor_cmd[i].kp = main_controller.cfg.kp * kp_mult
         lowcmd.motor_cmd[i].kd = main_controller.cfg.kd * kd_mult
 

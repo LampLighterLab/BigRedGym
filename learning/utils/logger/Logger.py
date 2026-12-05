@@ -1,33 +1,11 @@
 import json
 import os
 
-import numpy as np
 import wandb
 
 from .EpisodicLogs import EpisodicLogs
 from .PerIterationLogs import PerIterationLogs
 from .TimeKeeper import TimeKeeper
-
-# Below this a two-decimal rendering is all zeros and carries no information.
-_FIXED_POINT_FLOOR = 0.005
-
-
-def format_scalar(v):
-    """Render one logged number: fixed point where that says something,
-    scientific where it does not.
-
-    Two decimals alone turn every nonzero value under 0.005 into "0.00",
-    which is indistinguishable both from a real zero and from every other
-    small value. The learning rate starts at 1e-3, so it printed "0.00" for
-    whole runs -- including one where PPO's adaptive schedule was moving it
-    between 2e-5 and 2.6e-3, and the ambiguous zero sent a debugging session
-    after a learning rate that had never been zero. The torque penalty, at
-    5e-6 weight, was never legible either.
-
-    Exact zero keeps the plain "0.00": it is not ambiguous, and the reward
-    block is full of terms that are genuinely zero.
-    """
-    return f"{v:.2f}" if v == 0.0 or abs(v) >= _FIXED_POINT_FLOOR else f"{v:.2e}"
 
 
 class Logger:
@@ -146,7 +124,7 @@ class Logger:
             if v is None:
                 log_string += f"{key:>{pad}}: {append}\n"
             else:
-                log_string += f"{key:>{pad}}: {format_scalar(v)} {append}\n"
+                log_string += f"{key:>{pad}}: {v:.2f} {append}\n"
 
         def separator(subtitle="", marker="-"):
             nonlocal log_string
@@ -192,44 +170,6 @@ class Logger:
         for category in self.iteration_logs.logs.keys():
             self.iteration_logs.log(category)
 
-    def reward_histograms(self):
-        """Per-episode reward distributions behind this iteration's averages.
-
-        ``EpisodicLogs.finished_episodes`` already buffers the last
-        ``window_size`` finished episodes for every reward term (plus "time",
-        the episode lengths), and ``get_average_rewards`` reduces each buffer
-        to the scalar that is otherwise the only thing logged. These are the
-        same samples, unreduced, so a mean of 0.5 can be told apart from a
-        bimodal split either side of it.
-
-        Only the filled prefix of each buffer is used: before the window has
-        turned over once, the tail is still zeros and would show as a spike at
-        the origin. Returns {} until at least one episode has finished.
-        """
-        filled = min(
-            self.reward_logs.finished_episode_count,
-            self.reward_logs.window_size,
-        )
-        if filled == 0:
-            return {}
-        histograms = {}
-        for key, buffer in self.reward_logs.finished_episodes.items():
-            # float64 before binning, because numpy chooses the bin dtype from
-            # the input. A term that is near-constant across episodes -- a
-            # constant reward averages to its weight every time, differing
-            # only by float32 accumulation noise of about one ulp -- spans a
-            # range that 64 float32 bin edges cannot divide, and np.histogram
-            # raises instead of coping. Exactly-equal samples are fine, numpy
-            # widens those by +/-0.5; it is the nearly-equal case that breaks.
-            samples = buffer[:filled].detach().cpu().numpy().astype(np.float64)
-            # A NaN reward is worth finding out about, but not by killing a
-            # GPU run inside the logger. Drop the histogram and let the scalar
-            # average carry the NaN into wandb where it is visible.
-            if not np.isfinite(samples).all():
-                continue
-            histograms[f"rewards_hist/{key}"] = wandb.Histogram(samples)
-        return histograms
-
     def log_to_wandb(self):
         def prepend_to_keys(prefix, dictionary):
             return {prefix + "/" + key: val for key, val in dictionary.items()}
@@ -242,7 +182,7 @@ class Logger:
             for key, val in self.iteration_logs.get_all_logs(category).items()
         }
 
-        wandb.log({**averages, **category_logs, **self.reward_histograms()})
+        wandb.log({**averages, **category_logs})
 
     def tic(self, category="default"):
         self.timer.tic(category)

@@ -89,15 +89,21 @@ CURRICULUM_RATIO = 1.5
 CURRICULUM_MAX_LEAN_STEP = 0.0436  # 2.5 degrees
 
 # The held posture (joint angles the robot actually sits at, PD sag included)
-# and the PD targets that hold it at kp 60 / kd 3 (control.stiffness): action
-# 0 commands the targets, and resets place the joints at the posture, so a
-# reset starts at the PD equilibrium instead of sagging into it. The front
-# calves sag 0.14 rad under the robot's weight. Left hips are negative and
-# right positive at the front (feet splayed out), the reverse at the rear.
+# and the PD targets that hold it at the course deploy's kp 30 (control.
+# stiffness): action 0 commands the targets, and resets place the joints at
+# the posture, so a reset starts at the PD equilibrium instead of sagging into
+# it. Left hips are negative and right positive at the front (feet splayed
+# out), the reverse at the rear.
+#
+# The targets were measured at kp 60 as (0.1084, -1.0070, -0.9869) front and
+# (0.0273, 0.8458, -1.4358) rear. The static joint torques that hold the
+# posture do not depend on the gain, so at kp 30 each target sits twice as
+# far from the posture: target_30 = 2 target_60 - posture. The front calves
+# now sag 0.29 rad under the robot's weight (8.6 Nm each).
 FRONT_HIP, FRONT_THIGH, FRONT_CALF = 0.1094, -1.0050, -1.1306
 REAR_HIP, REAR_THIGH, REAR_CALF = 0.0275, 0.8320, -1.4402
-FRONT_HIP_TARGET, FRONT_THIGH_TARGET, FRONT_CALF_TARGET = 0.1084, -1.0070, -0.9869
-REAR_HIP_TARGET, REAR_THIGH_TARGET, REAR_CALF_TARGET = 0.0273, 0.8458, -1.4358
+FRONT_HIP_TARGET, FRONT_THIGH_TARGET, FRONT_CALF_TARGET = 0.1074, -1.0090, -0.8432
+REAR_HIP_TARGET, REAR_THIGH_TARGET, REAR_CALF_TARGET = 0.0271, 0.8596, -1.4314
 
 # Reset jitter. Symmetric now: the calves sit 0.29 rad (front) and 0.60 rad
 # (rear) inside their stop at -0.838, so there is room both ways.
@@ -180,7 +186,12 @@ class Go2StandCfg(Go2Cfg):
         # reset_mode to "reset_to_basic", and that path reads pos/rot rather
         # than the ranges below; the inherited rot is level, so without this a
         # trained policy would be evaluated from a flat drop.
-        rot = [0.0, math.sin(0.5 * HANDSTAND_PITCH), 0.0, math.cos(0.5 * HANDSTAND_PITCH)]
+        rot = [
+            0.0,
+            math.sin(0.5 * HANDSTAND_PITCH),
+            0.0,
+            math.cos(0.5 * HANDSTAND_PITCH),
+        ]
 
         # SUPERSEDED for the root by reset_to_curriculum, which samples the
         # lean and lean rate together from an energy manifold -- a correlated
@@ -243,93 +254,50 @@ class Go2StandCfg(Go2Cfg):
         foot_slip_max = FOOT_SLIP_MAX
 
     class control(Go2Cfg.control):
-        # Two legs carry the whole 16.3 kg (160 N) inverted. 60 / 3 are the
-        # gains the released handstand controller holds this posture with in
-        # simulation (and the posture's PD targets are computed for them);
-        # they were 30 / 1 with the straight-leg posture. The calf torque
-        # limit is 45.4 Nm; holding the posture takes about 8.5 Nm per front
-        # calf. A deploy bundle must carry these gains: go2_deploy defaults to
-        # kp 30 / kd 2.
-        stiffness = {"hip": 60.0, "thigh": 60.0, "calf": 60.0}
-        damping = {"hip": 3.0, "thigh": 3.0, "calf": 3.0}
-        # Control at 40 Hz (25 ms per action), the fastest policy rate the
-        # real-robot pipeline runs reliably. The PD target is held for the
-        # whole 25 ms (zero-order hold), as on the robot, where the motor
-        # drivers keep running PD between commands.
+        # THE COURSE DEPLOY (go2_deploy, unmodified) fixes the loop the policy
+        # runs in, so training reproduces it exactly:
+        #   * 100 Hz (DeployConfig.ctrl_freq);
+        #   * kp 30 / kd 2 on every joint (DeployConfig.kp, kd), position
+        #     targets only -- no joint speed or torque feedforward;
+        #   * an exponential moving average on the target offset,
+        #     y = alpha u + (1 - alpha) y_prev, alpha = 1 - exp(-dt / 0.095 s)
+        #     (DeployConfig.ema_time_const), and the policy observes y as
+        #     dof_pos_target.
         #
-        # Physics at 480 Hz (2.08 ms): twelve physics steps per action, each
-        # with its own PD update -- the stand-in for the motor's own PD loop,
-        # which runs far faster than the policy. 480 rather than 500 because
-        # the decimation must be an integer. Go2's default is one 10 ms step
-        # per action, too coarse for a contact-held balance -- the 173 rad/s
-        # joint speeds and accelerations 2.4x what a motor can produce noted
-        # below were measured at 10 ms. The released handstand was trained
-        # and validated at 2 ms.
-        #
-        # A balance policy has time at 40 Hz: the pendulum diverges at about
-        # 3.8 rad/s, a time constant of 0.26 s, which is ten control steps.
-        # What 40 Hz cannot do is the 33 Hz target chatter the 100 Hz policy
-        # learned -- that is above its Nyquist rate, and good riddance.
-        #
-        # DEPLOY: run the policy at 40 Hz and apply the same target clip and
-        # slew limit (below) before sending targets, or the robot sees
-        # commands the policy never saw in training.
-        ctrl_frequency = 40
-        desired_sim_frequency = 480
-
-        # Slew limit on the PD target, as a fraction of each joint's rated
-        # speed: a target may move at most fraction * rating * ctrl_dt per
-        # control step (0.27 rad for a calf, 0.53 for a hip or thigh at
-        # 40 Hz), applied in Go2Stand._pre_decimation_step after the clip.
-        # A target that jumps further than the joint can follow in one step
-        # only buys a torque spike and a speed overshoot. The 100 Hz policy's
-        # worst per-step jumps were 0.47 rad (p99), the steps that set off
-        # front-foot slip. None disables it.
-        target_slew_fraction = 0.7
-        # First-order low-pass on the PD target, applied after the clip and
-        # before the slew limit:
-        #     target = alpha * action + (1 - alpha) * previous target.
-        # The Dec03_03-00-41_ policy, trained with the slew limit and the
-        # raised action_rate weights, STILL reversed its targets on 77% of
-        # control steps -- dithering at the 20 Hz Nyquist rate -- and each
-        # flip kicked a front foot off the ground for about one control step
-        # (30 ms, 1.2 times a second per foot, both feet at once 1.2% of the
-        # time). That was nearly all of its remaining gate breaks.
-        #
-        # At 0.5 a step-to-step alternation comes out at a third of its
-        # amplitude (alpha / (2 - alpha)), while a balance correction lags by
-        # one 25 ms step, against the pendulum's 0.26 s time constant. The
-        # filter state is the previous target, which the actor already
-        # observes, so the policy stays Markov. DEPLOY: apply the same filter
-        # at 40 Hz. None (or 1.0) disables it.
-        target_filter_alpha = 0.5
-        # Radians the ABSOLUTE PD target must stay inside each joint's range,
-        # applied after the clip. The Dec03_04-11-27_ policy drove a rear calf
-        # into its -0.838 rad stop and rested it there (every robot at
-        # checkpoint 2000, half at 900): the stop is a free rigid support, and
-        # touching it trips the grader's latching joint-range check. Nothing
-        # else stops it -- the in-env gate saw it, but the gate feeds only the
-        # curriculum, not the reward. DEPLOY: apply the same clamp. None
-        # disables it.
-        target_range_margin = 0.05
+        # Two legs carry the whole 16.3 kg (160 N) inverted; holding the
+        # posture takes about 8.6 Nm per front calf (limit 45.4 Nm), which at
+        # kp 30 is the 0.29 rad of sag the default targets above allow for.
+        stiffness = {"hip": 30.0, "thigh": 30.0, "calf": 30.0}
+        damping = {"hip": 2.0, "thigh": 2.0, "calf": 2.0}
+        # Physics at 500 Hz (2 ms, five steps per action), each with its own
+        # PD update -- the stand-in for the motor's own PD loop, which runs
+        # far faster than the policy. The released handstand was trained and
+        # validated at 2 ms; Go2's default of one 10 ms step per action is too
+        # coarse for a contact-held balance.
+        ctrl_frequency = 100
+        desired_sim_frequency = 500
+        # The deploy's moving average, applied in Go2Stand._pre_decimation_step
+        # after the clip below: target = alpha * action + (1 - alpha) *
+        # previous target. Its state is the previous target, which the actor
+        # observes, so the policy stays Markov.
+        ema_time_const = 0.095
+        target_filter_alpha = -math.expm1(-(1.0 / ctrl_frequency) / ema_time_const)
+        # The deploy has neither a slew limit nor a joint-range clamp on the
+        # target, so neither does training. (The kp-30 front calf target sits
+        # 5 mm inside the calf's stop, as a target -- the joint itself is
+        # 0.29 rad away.)
+        target_slew_fraction = None
+        target_range_margin = None
 
         # Radians the PD target may sit from the default pose, clipped in
-        # Go2Stand._pre_decimation_step. The actor is an UNSQUASHED Gaussian
-        # and nothing downstream bounds it, so without this the action is
-        # limited only by what the network happens to output.
-        #
-        # It stopped being hypothetical. Measured on two trained policies:
-        # the good one (Nov25 iteration 1450) commands |target| of 0.39 rad at
-        # p99 and 0.96 at its worst, while the policy that followed commanded
-        # 121 rad at p99 and 132 at its worst -- twenty-one full revolutions
-        # of a joint that physically travels about two. That drove joints to
-        # 173 rad/s against a URDF rating of 15.7 for the calf, with torque
-        # pinned at the clip 89.5% of the time.
-        #
-        # 1.5 is 1.6x the good policy's observed worst case, so it is not a
-        # constraint on anything that works, and 80x below what the blown-up
-        # policy was asking for. It also BOUNDS the three actuation penalties
-        # below, which an unclipped action does not -- see the weights block.
+        # Go2Stand._pre_decimation_step -- and, identically, by the exported
+        # policy itself (go2stand_kickup.py, BALANCE), since the deploy does
+        # not clip. The actor is an UNSQUASHED Gaussian, so without this the
+        # action is limited only by what the network happens to output: one
+        # policy without it commanded 121 rad at p99 (twenty revolutions of a
+        # joint that travels about two), driving joints to 173 rad/s and the
+        # torque into its limit 89.5% of the time. 1.5 is 1.6x the worst a
+        # good policy commanded, and it also bounds the actuation penalties.
         max_dof_pos_target = 1.5
 
     class domain_randomization(Go2Cfg.domain_randomization):
@@ -366,14 +334,52 @@ class Go2StandCfg(Go2Cfg):
         # DDS transport and the motor driver. Measure the real pipeline and
         # make sure it sits inside this range. 20 ms: a real go2_deploy log
         # (INTERMEDIATE entry at kp 20) showed joints first moving 10-20 ms
-        # after the first LowCmd. Must stay below one control step (25 ms):
-        # the delay only ever holds the PREVIOUS target, never an older one.
+        # after the first LowCmd. At most two control steps (20 ms at 100 Hz):
+        # Go2Stand._compute_torques reaches back two targets, no further.
         max_command_delay = 0.020
         # Per-joint encoder zero offset, radians, uniform: the measured joint
         # angle AND the motor's own PD both see q + offset.
         joint_offset = 0.02
         # Motor strength: torque (after the limit) scaled by this per episode.
         motor_strength_range = [0.9, 1.05]
+
+    class kickup:
+        """The kick-up the exported policy runs before the network takes
+        over (gym/envs/go2/go2stand_kickup.py). Training never runs it: it
+        lives only in the policy's forward(), which is what the deploy
+        calls. Plan: gym/envs/go2/go2stand_kickup_plan.json."""
+
+        # After A: ease from Unitree's stand into the plan's crouch over this
+        # long (smoothstep, zero speed at both ends), then hold the crouch.
+        stance_ramp_s = 2.0
+        # B kicks once the ramp is this far behind AND the robot is still
+        # and upright; pressed earlier, the kick waits for both.
+        settle_s = 0.5
+        still_body_rate = 0.3  # rad/s, gyro norm
+        still_joint_speed = 0.5  # rad/s, every joint
+        min_upright = 0.9  # -projected_gravity z
+        # Pitch feedback during the swing, added to both front thigh
+        # targets: radians per radian of pitch error and per rad/s of pitch
+        # rate error against the plan, clipped to +/-max_correction. Tuned in
+        # MuJoCo over 40 draws of the sim-to-real errors (sim2real below):
+        # 3-4 / 0.5-0.6 all hand over inside stage 4 at the median and 11 at
+        # worst; rate gains of 0.8 and above start to oscillate.
+        pitch_gain = 3.5
+        rate_gain = 0.5
+        rear_pitch_gain = 0.0
+        rear_rate_gain = 0.0
+        max_correction = 0.6
+        # Hand-over to the network, checked every tick after lift-off: the
+        # state is inside a curriculum stage it reached; or, once the plan is
+        # within near_handstand (rad) of the handstand pitch, the state has
+        # got worsen_stages stages worse than the best it reached (the kick
+        # is past its best moment); or the plan ended grace_s ago.
+        worsen_stages = 2
+        near_handstand = 0.2
+        grace_s = 0.25
+        # Tipped this far (rad) from the handstand attitude in BALANCE: the
+        # policy stops driving the joints and lets the motors damp.
+        fall_tilt = 0.6
 
     class termination:
         # Radians of attitude error past which the fall is unrecoverable. The
@@ -825,6 +831,10 @@ class Go2StandCfg(Go2Cfg):
 
 
 class Go2StandRunnerCfg(Go2RunnerCfg):
+    # gym/envs/go2/go2stand_runner.py: OnPolicyRunner plus exam envs, the
+    # curriculum stage in checkpoints, and the kick-up in the actor.
+    runner_class_name = "Go2StandRunner"
+
     class actor(Go2RunnerCfg.actor):
         hidden_dims = [256, 256, 128]
         activation = "elu"
@@ -864,6 +874,11 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
             # checkpoint with it zeroed drops from 11/16 to 9/16 five-second
             # strict-gate holds (orientation failures 0.4% -> 3.7%). Every
             # actor input must be something the robot's own sensors report.
+            #
+            # LAST, and not seen by the network: the deploy's (seconds since
+            # A, B pressed), zero in training. Only the kick-up in the
+            # exported policy reads it (go2stand_runner.Go2StandActor).
+            "kick_command",
         ]
         normalize_obs = False
         actions = ["dof_pos_target"]
@@ -1165,13 +1180,15 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2stand"
         # Sized against the curriculum, not picked round. An honest review
-        # costs TWO episode horizons -- see curriculum.min_review_steps -- so a
-        # stage costs about 250 iterations, measured. Reaching the frontier
-        # found at stage 12-13 therefore costs roughly 3250, on top of the
-        # ~210 that learning the handstand at all took last time. 5000 leaves
-        # about 1500 iterations to consolidate once it settles.
+        # costs TWO episode horizons -- see curriculum.min_review_steps --
+        # which at 100 Hz is 2000 control steps, 250 iterations of 8 steps.
+        # The 40 Hz run (100 iterations per review) reached stage 8 at
+        # iteration 2359 and stage 12 at 4755, about 400 iterations per stage
+        # once failed reviews are counted; at 100 Hz the same climb takes
+        # 2.5 times the iterations, each a little cheaper (5 physics steps
+        # per action instead of 12). The kick-up needs stage 8-11.
         #
         # This is the dominant cost of the curriculum and it is set by
         # episode_length_s, not by the gate: halving the episode to 5 s would
         # halve it. Cut this budget only with that in mind.
-        max_iterations = 5000
+        max_iterations = 12000
