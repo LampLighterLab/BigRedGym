@@ -55,7 +55,14 @@ def reference_amplitude(tick):
     return 0.0
 
 
-def generate_complete_bank(training_cfg):
+def generate_complete_bank(
+    training_cfg,
+    *,
+    captures=CAPTURES,
+    flight_roll=None,
+    amplitude=reference_amplitude,
+    synthetic_lift_tick=None,
+):
     cfg = deepcopy(training_cfg)
     cfg.env.num_envs = 2
     apply_domain_randomization_override(cfg, "off")
@@ -73,11 +80,11 @@ def generate_complete_bank(training_cfg):
             env.set_pending_goal(mask, goals)
             if not env.trigger(mask, goals).all():
                 raise RuntimeError("Reference trigger rejected")
-            ticks = [tick for pair in CAPTURES.values() for tick in pair]
+            ticks = [tick for pair in captures.values() for tick in pair]
             bank = {name: [] for name in FIELDS + EVENT_FIELDS}
             for tick in range(max(ticks) + 1):
                 if tick:
-                    a = reference_amplitude(tick)
+                    a = amplitude(tick)
                     residual = torch.zeros_like(env.dof_pos)
                     residual[:, 1::3] = a
                     residual[:, 2::3] = -2 * a
@@ -87,11 +94,41 @@ def generate_complete_bank(training_cfg):
                     env.step()
                 if env.to_be_reset.any() or env._forbidden_step.any():
                     raise RuntimeError(f"Invalid reference trajectory at tick {tick}")
+                if tick == (synthetic_lift_tick or 78) and flight_roll is not None:
+                    # Synthetic airborne branch. Translation leaves room to simulate
+                    # the falling limb/EMA trajectory beyond nominal touchdown.
+                    if (
+                        synthetic_lift_tick is None
+                        and not (env.flight_confirmed & ~env.touchdown).all()
+                    ):
+                        raise RuntimeError("Synthetic landing seed is not in flight")
+                    env.root_states[:, 2] += 0.30
+                    q = env.root_states[:, 3:7].clone()
+                    sin, cos = (
+                        torch.tensor(flight_roll / 2).sin(),
+                        torch.tensor(flight_roll / 2).cos(),
+                    )
+                    x, y, z, w = q.unbind(1)
+                    env.root_states[:, 3:7] = torch.stack(
+                        (
+                            cos * x + sin * w,
+                            cos * y - sin * z,
+                            cos * z + sin * y,
+                            cos * w - sin * x,
+                        ),
+                        1,
+                    )
+                    env.root_states[:, 10] += 5 * flight_roll
+                    env._backend.reset_state(mask)
                 if tick not in ticks:
                     continue
                 if tick == 78 and not (env.flight_confirmed & ~env.touchdown).all():
                     raise RuntimeError("Reference never entered flight")
-                if tick >= 89 and not (env.apex_recorded & env.touchdown).all():
+                if (
+                    flight_roll is None
+                    and tick >= 89
+                    and not (env.apex_recorded & env.touchdown).all()
+                ):
                     raise RuntimeError("Reference failed to reach apex and touchdown")
                 for name, rows in bank.items():
                     value = getattr(env, name).clone()

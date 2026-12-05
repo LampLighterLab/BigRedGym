@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gym.utils.interfaces.MujocoJumpKeyboardInterface import MujocoJumpKeyboardInterface
+from gym.utils.interfaces.MujocoJumpKeyboardInterface import (
+    MujocoJumpKeyboardInterface,
+    VsimJumpKeyboardInterface,
+)
 from scripts import play
 
 
@@ -155,6 +158,97 @@ def test_not_ready_trigger_is_discarded():
     assert env.accepted == 0
 
 
+class DeployJump(Jump):
+    _deploy_aligned = True
+
+    def __init__(self):
+        super().__init__()
+        self.jump_armed = torch.zeros(1, dtype=torch.bool)
+        self.time_since_trigger[:] = -1
+        self.physical_state = torch.tensor([0.33])
+
+    def rearm(self, mask):
+        self.mutation_threads.append(get_ident())
+        self.jump_armed[mask] = True
+        self.active[mask] = False
+        self.ready[mask] = False
+        self.outcome[mask] = 0
+        self.time_since_trigger[mask] = -1
+
+    def trigger(self, mask, heights):
+        self.mutation_threads.append(get_ident())
+        accepted = mask & self.jump_armed & ~self.active & (self.outcome == 0)
+        self.goal_height[accepted] = heights[accepted]
+        self.active[accepted] = True
+        self.jump_armed[accepted] = False
+        self.time_since_trigger[accepted] = 0
+        self.accepted += int(accepted.sum())
+        return accepted
+
+
+def test_deploy_ready_without_arming_rejects_and_does_not_queue_trigger():
+    env = DeployJump()
+    ui = MujocoJumpKeyboardInterface(env)
+    ui._on_key(299)
+    ui.drain()
+    assert env.accepted == 0
+    assert "not armed" in ui.last_input
+    assert "Armed: False" in ui.status_text()
+    ui._on_key(301)
+    ui.drain()
+    assert env.jump_armed.all()
+    assert "Armed: True" in ui.status_text()
+    assert env.accepted == 0
+    assert env.time_since_trigger.item() == -1
+    # deploy_v1 uses explicit arming, not physical readiness, as permission.
+    assert not env.ready.any()
+    ui._on_key(299)
+    ui.drain()
+    assert env.accepted == 1
+    assert not env.jump_armed.any()
+    assert env.time_since_trigger.item() == 0
+
+
+def test_deploy_rearm_is_queued_resets_actor_timer_and_preserves_physics_and_goal():
+    env = DeployJump()
+    env.active[:] = True
+    env.time_since_trigger[:] = 2
+    ui = MujocoJumpKeyboardInterface(env)
+    thread = Thread(target=lambda: ui._on_key(301))
+    thread.start()
+    thread.join()
+    assert env.active.all()
+    assert env.time_since_trigger.item() == 2
+    ui.drain()
+    assert not env.active.any()
+    assert env.jump_armed.all()
+    assert env.time_since_trigger.item() == -1
+    assert env.physical_state.item() == pytest.approx(0.33)
+    assert env.goal_height.item() == pytest.approx(0.45)
+    assert ui.pending_height == 0.55
+    assert env.mutation_threads == [get_ident()]
+
+
+@pytest.mark.parametrize("flag", ["timed_out", "terminated"])
+def test_deploy_rearm_does_not_bypass_finished_trial_reset(flag):
+    env = DeployJump()
+    getattr(env, flag)[:] = True
+    ui = MujocoJumpKeyboardInterface(env)
+    ui._on_key(301)
+    ui.drain()
+    assert not env.jump_armed.any()
+    assert "trial finished" in ui.last_input
+
+
+def test_legacy_rearm_key_is_a_noop():
+    env = Jump()
+    ui = MujocoJumpKeyboardInterface(env)
+    ui._on_key(301)
+    ui.drain()
+    assert env.accepted == 0
+    assert "requires deploy_v1" in ui.last_input
+
+
 def test_overlay_shows_legend_and_state():
     env = Jump()
     MujocoJumpKeyboardInterface(env)
@@ -187,15 +281,22 @@ def test_parser_keeps_generic_defaults_and_jump_defaults_to_one():
 )
 def test_unsupported_jump_mode_fails_before_constructing_simulator(options):
     args = play.get_play_args(["--task", "go2jump", *options])
-    with pytest.raises(ValueError, match="requires --backend mujoco"):
+    with pytest.raises(ValueError, match="MuJoCo CPU or VSim CUDA"):
         play.setup(args)
 
 
 @pytest.mark.parametrize(
-    "task,original", [("go2jump", False), ("go2jump", True), ("go2trot", False)]
+    "task,original,backend",
+    [
+        ("go2jump", False, "mujoco"),
+        ("go2jump", True, "mujoco"),
+        ("go2jump_standing_reference", True, "mujoco"),
+        ("go2jump_standing_reference", True, "vsim"),
+        ("go2trot", False, "mujoco"),
+    ],
 )
 def test_setup_preserves_jump_training_settings_and_checkpoint_path(
-    monkeypatch, task, original
+    monkeypatch, task, original, backend
 ):
     env_cfg = SimpleNamespace(
         env=SimpleNamespace(num_envs=4096, episode_length_s=7),
@@ -223,6 +324,8 @@ def test_setup_preserves_jump_training_settings_and_checkpoint_path(
     monkeypatch.setattr(play.task_registry, "make_alg_runner", lambda *a: runner)
     monkeypatch.setattr(play, "set_seed", lambda *a: None)
     argv = ["--task", task, "--load_run", "saved-run", "--checkpoint", "42"]
+    if backend == "vsim":
+        argv.extend(["--backend", "vsim", "--device", "cuda:0"])
     if original:
         argv.append("--original_cfg")
     play.setup(play.get_play_args(argv))
@@ -232,7 +335,8 @@ def test_setup_preserves_jump_training_settings_and_checkpoint_path(
     assert train_cfg.runner.checkpoint == 42
     assert calls[-1] == "eval"
     assert not env_cfg.push_robots.toggle
-    if task == "go2jump":
+    if task != "go2trot":
+        assert env_cfg.env.num_envs == 1
         assert env_cfg.env.episode_length_s == 7
         assert env_cfg.init_state.reset_mode == "training_reset"
         assert env_cfg.commands.resampling_time == 2
@@ -266,3 +370,41 @@ def test_viewer_close_exits_without_another_inference():
     env._backend._viewer = SimpleNamespace(is_running=lambda: False)
     ui = MujocoJumpKeyboardInterface(env)
     play.play_jump(env, None, ui)
+
+
+def test_vsim_render_hook_uses_edges_and_preserves_jump_lifecycle():
+    env = DeployJump()
+    backend = env._backend
+    hooks = []
+    backend.add_render_hook = hooks.append
+    backend.escape_key = "Escape"
+    env.device = "cuda:0"
+    ui = VsimJumpKeyboardInterface(env)
+    held = set()
+    render = SimpleNamespace(is_key_down=held.__contains__)
+
+    def frame(*keys):
+        held.clear()
+        held.update(keys)
+        hooks[0](render)
+        ui.drain()
+
+    frame("I")
+    assert env.accepted == 0
+    frame("L", "R")
+    frame("L", "R")
+    assert ui.pending_height == 0.57
+    assert env.jump_armed.all() and env.time_since_trigger.item() == -1
+    frame("I")
+    assert env.accepted == 1 and env.goal_height.item() == pytest.approx(0.57)
+    frame("I")
+    assert env.accepted == 1
+    frame("R", "J", "Escape")
+    assert env.time_since_trigger.item() == -1 and ui.pending_height == 0.55
+    assert env.exit
+    backend.window_closed = True
+    play.play_jump(env, None, ui, backend="vsim")
+    closed = []
+    backend.close = lambda: closed.append(True)
+    play.close_jump_playback(env, "vsim")
+    assert closed == [True]

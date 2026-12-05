@@ -18,7 +18,7 @@ from go2_deploy.utility.import_custom_impl import load_custom_impl
 def controller(impl=None):
     impl = load_custom_impl("go2jump") if impl is None else impl
     cfg = DeployConfig(impl)
-    cfg.exp_moving_avg = False
+    cfg.exp_moving_avg = impl.EMA_ENABLED
     c = SimpleNamespace(
         cfg=cfg,
         obs_vec_size=47,
@@ -624,3 +624,18 @@ def test_disabled_filter_ignores_unused_ema_coefficients():
     c.cfg.ema_smoothing_factor = 0.1
     enable(c)
     assert c.jump_armed
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("exp_moving_avg", False),
+        ("ema_time_const", 0.020),
+        ("ema_smoothing_factor", 1.0),
+    ],
+)
+def test_standing_reference_rejects_wrong_onboard_filter(field, value):
+    c = controller(load_custom_impl("go2jump_standing_reference"))
+    setattr(c.cfg, field, value)
+    with pytest.raises(ValueError):
+        tick(c, 0)

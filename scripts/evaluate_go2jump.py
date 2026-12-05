@@ -832,6 +832,7 @@ def main():
             "go2jump_sim_reference",
             "go2jump_reference_init",
             "go2jump_complete_reference",
+            "go2jump_standing_reference",
         ),
         default="go2jump",
     )

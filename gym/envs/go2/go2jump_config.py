@@ -130,6 +130,17 @@ class Go2JumpHardwareCfg(Go2JumpAlignedCfg):
         action_ema_enabled = False
 
 
+class Go2JumpStandingCfg(Go2JumpAlignedCfg):
+    """Soft PD with the aligned action filter and longer ordinary waiting."""
+
+    class control(Go2JumpAlignedCfg.control):
+        stiffness = {"hip": 30.0, "thigh": 30.0, "calf": 30.0}
+
+    class jump(Go2JumpAlignedCfg.jump):
+        no_trigger_probability = 0.25
+        auto_wait_range = [0.0, 2.7]  # added to auto_trigger_delay of 0.3 s
+
+
 class Go2JumpAlignedRunnerCfg(Go2JumpRunnerCfg):
     class submission:
         seed = 17

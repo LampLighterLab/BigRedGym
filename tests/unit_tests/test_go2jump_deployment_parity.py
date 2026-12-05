@@ -7,12 +7,13 @@ not motor safety or evidence of a learned jump.
 from copy import deepcopy
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from go2_deploy.rl_controller import RLController
 from go2_deploy.utility.deploy_utility import action_to_lowcmd, lowstate_to_obs
 from gym.envs.base.domain_randomization import apply_domain_randomization_override
-from gym.envs.go2.go2jump_config import Go2JumpHardwareCfg, Go2JumpAlignedRunnerCfg
+from go2_deploy.utility.import_custom_impl import load_custom_impl
 from gym.utils.task_registry import task_registry
 from tests.unit_tests.test_go2jump_deployment import controller, tick
 
@@ -34,23 +35,28 @@ def _lowstate_from_task(env):
     )
 
 
-def test_two_operator_cycles_match_deployment_observations_and_applied_actions():
-    cfg, runner_cfg = deepcopy((Go2JumpHardwareCfg(), Go2JumpAlignedRunnerCfg()))
+@pytest.mark.parametrize(
+    "task, ema", [("go2jump", False), ("go2jump_standing_reference", True)]
+)
+def test_two_operator_cycles_match_deployment_observations_and_applied_actions(
+    task, ema
+):
+    cfg, runner_cfg = deepcopy(task_registry.get_cfgs(task))
     cfg.env.num_envs = 1
     cfg.seed = 17
     cfg.push_robots.toggle = False
     apply_domain_randomization_override(cfg, "off")
     task_registry.convert_frequencies_to_params(cfg, runner_cfg)
     env = task_registry.make_env(
-        "go2jump", cfg, device="cpu", headless=True, backend="mujoco"
+        task, cfg, device="cpu", headless=True, backend="mujoco"
     )
-    custom = controller()
+    custom = controller(load_custom_impl(task))
     custom.default_lowcmd = SimpleNamespace(
         motor_cmd=[SimpleNamespace() for _ in range(12)]
     )
     policy = RLController(custom.cfg, policy=lambda obs: obs[:12])
     mask = torch.ones(1, dtype=torch.bool)
-    assert not cfg.control.action_ema_enabled and not custom.cfg.exp_moving_avg
+    assert cfg.control.action_ema_enabled is ema and custom.cfg.exp_moving_avg is ema
     assert (env.p_gains == custom.cfg.kp).all() and (env.d_gains == custom.cfg.kd).all()
     try:
         env.set_interactive_mode(True)
@@ -87,7 +93,8 @@ def test_two_operator_cycles_match_deployment_observations_and_applied_actions()
             torch.testing.assert_close(env.dof_pos_target, old_applied)
             scaled = policy.act(raw[0])
             custom.last_action[1] = custom.last_action[0].clone()
-            custom.last_action[0] = scaled
+            alpha = custom.cfg.ema_smoothing_factor if ema else 1.0
+            custom.last_action[0] = alpha * scaled + (1 - alpha) * custom.last_action[1]
             env.step()
             torch.testing.assert_close(
                 env.dof_pos_target[0], custom.last_action[0], rtol=2e-6, atol=2e-7

@@ -1,4 +1,4 @@
-"""Train the v0.3 Go2 jump policy in one continuous PPO run."""
+"""Train the v0.5 Go2 jump policy in one continuous PPO run."""
 
 import argparse
 from copy import deepcopy
@@ -30,17 +30,23 @@ class TrainingPlan:
     seed: int
 
 
-def training_plan(smoke=None, experiment="B"):
+def training_plan(smoke=None, experiment="B", iterations=None):
+    if iterations is not None and (experiment != "R3" or smoke or iterations < 1):
+        raise ValueError("--iterations requires a positive non-smoke R3 budget")
     settings = Go2JumpAlignedRunnerCfg.submission
     if smoke:
         return TrainingPlan(
-            smoke, 32 if experiment in ("R", "R1", "R2") else 4, 10, 5, settings.seed
+            smoke,
+            32 if experiment in ("R", "R1", "R2", "R3", "V05") else 4,
+            10,
+            5,
+            settings.seed,
         )
     env, _ = task_registry.get_cfgs(TASK)
     return TrainingPlan(
         "cuda:0",
         env.env.num_envs,
-        settings.total_updates,
+        (iterations or 2000) if experiment == "R3" else settings.total_updates,
         settings.save_interval,
         settings.seed,
     )
@@ -62,10 +68,16 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
         "B": TASK,
         "R": "go2jump_reference_init",
         "R1": "go2jump_reference_init",
+        "V05": "go2jump_standing_reference",
+        "R3": "go2jump_persistent_reference",
         "R2": "go2jump_complete_reference",
     }[experiment]
     env_cfg, runner_cfg = deepcopy(task_registry.get_cfgs(task))
-    version = "v04" if experiment in ("R", "R1", "R2") else "v03"
+    if experiment in ("R3", "V05"):
+        runner_cfg.submission.total_updates = plan.total_updates
+    version = "v04" if experiment in ("R", "R1", "R2", "R3", "V05") else "v03"
+    if experiment == "V05":
+        version = "v05"
     label = f"{version}-{experiment}-{'smoke-' if smoke else ''}{uuid4().hex[:12]}"
     if smoke:
         runner_cfg.algorithm.rollout_size = plan.worlds * 32
@@ -116,10 +128,12 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
             "env_cfg": class_to_dict(runner.env.cfg),
             "train_cfg": class_to_dict(cfg),
         }
-        if experiment in ("R", "R1", "R2"):
+        if experiment in ("R", "R1", "R2", "R3", "V05"):
             boundaries = (4, 8) if smoke else (400, 800)
             if experiment == "R2":
                 boundaries = (4, 7) if smoke else (400, 700)
+            if experiment in ("R3", "V05"):
+                boundaries = (4, 7) if smoke else (400, 1000)
             runner.env.enable_reference_initialization(
                 lambda: max(1, runner.it), boundaries
             )
@@ -128,12 +142,22 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
                 "boundaries": boundaries,
                 "training_only": True,
             }
-            if experiment == "R2":
+            if experiment in ("R2", "R3", "V05"):
                 metadata["recipe"] = "v04-R2-complete-reference"
                 metadata["reference_initialization"].update(
                     categories=runner.env.categories,
                     reset_probabilities=runner.env.probabilities,
                     capture_ticks=runner.env.capture_ticks,
+                )
+            if experiment in ("R3", "V05"):
+                metadata["recipe"] = (
+                    "v05-standing-reference"
+                    if experiment == "V05"
+                    else "v04-R3-persistent-reference"
+                )
+                metadata["reference_initialization"].update(
+                    airborne_heights=runner.env.heights,
+                    height_weights=runner.env.height_weights,
                 )
         (run / "branch_metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
         train.train(cfg, runner)
@@ -146,11 +170,11 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
     if saved["iter"] != runner.it or not finite_state(saved):
         raise RuntimeError(f"Invalid iteration or nonfinite checkpoint: {endpoint}")
     print(f"Final checkpoint: {endpoint}")
-    if experiment != "B":
+    if experiment not in ("B", "V05"):
         print("Simulation reference only.")
         return
     print(
-        f"Export: python -m scripts.export_go2_policy --task {TASK} "
+        f"Export: python -m scripts.export_go2_policy --task {task} "
         f"--run_name {run.name} --name {label}"
     )
 
@@ -162,16 +186,22 @@ def main():
         nargs="?",
         const="cpu",
         choices=("cpu", "cuda:0"),
-        help="Run ten continuous updates with four worlds (default: CPU).",
+        help="Run ten reduced-size continuous updates (default: CPU).",
     )
     parser.add_argument(
         "--experiment",
-        choices=("A", "B", "R", "R1", "R2"),
-        default="B",
-        help="R/R1: original; R2: complete reference; A: sim control; B: deployment.",
+        choices=("A", "B", "R", "R1", "R2", "R3", "V05"),
+        default="V05",
+        help="V05: soft PD with waiting episodes (default). R1/R2/R3: prior curricula.",
+    )
+    parser.add_argument(
+        "--iterations", type=int, help="Continuous R3 updates (default 2000)."
     )
     args = parser.parse_args()
-    plan = training_plan(args.smoke, args.experiment)
+    try:
+        plan = training_plan(args.smoke, args.experiment, args.iterations)
+    except ValueError as exc:
+        parser.error(str(exc))
     if plan.device.startswith("cuda") and not torch.cuda.is_available():
         parser.error("V36 requires CUDA and MuJoCo Warp. Use --smoke for a CPU check.")
     train_from_scratch(plan, smoke=args.smoke is not None, experiment=args.experiment)

@@ -16,8 +16,11 @@ def verify(bundle, run, iteration, check_local_settings=False):
     env, train = metadata["env_cfg"], metadata["train_cfg"]
     control = env["control"]
     impl = deploy.custom_impl
-    if metadata["task"] != "go2jump" or metadata["experiment"] != "B":
-        raise ValueError("Only hardware-controller experiment B is eligible")
+    if (metadata["task"], metadata["experiment"]) not in {
+        ("go2jump", "B"),
+        ("go2jump_standing_reference", "V05"),
+    }:
+        raise ValueError("Run is not a supported deployment experiment")
     if (
         control["stiffness"] != dict.fromkeys(("hip", "thigh", "calf"), deploy.kp)
         or control["damping"] != dict.fromkeys(("hip", "thigh", "calf"), deploy.kd)
@@ -26,6 +29,8 @@ def verify(bundle, run, iteration, check_local_settings=False):
         or control["ctrl_frequency"] != impl.CONTROL_HZ
         or train["actor"]["frequency"] != impl.CONTROL_HZ
         or control["action_ema_enabled"] is not impl.EMA_ENABLED
+        or (impl.EMA_ENABLED and control["action_ema_tau"] != impl.EMA_TAU)
+        or control["desired_sim_frequency"] != 200
         or deploy.task_name != metadata["task"]
         or deploy.obs_vector != train["actor"]["obs"]
     ):
@@ -34,7 +39,11 @@ def verify(bundle, run, iteration, check_local_settings=False):
         deploy.ctrl_freq != impl.CONTROL_HZ
         or deploy.exp_moving_avg is not impl.EMA_ENABLED
     ):
-        raise ValueError("Set local DeployConfig to 100 Hz and exp_moving_avg=False")
+        raise ValueError(
+            "Local DeployConfig frequency or action filter does not match training"
+        )
+    if check_local_settings and impl.EMA_ENABLED:
+        impl.validate_filter(deploy)
     for key in deploy.obs_vector + ["dof_pos_target"]:
         torch.testing.assert_close(
             torch.as_tensor(getattr(deploy.DeployScaling, key, 1.0)).float(),
@@ -60,7 +69,8 @@ def verify(bundle, run, iteration, check_local_settings=False):
         "and 128 actor outputs (12 joints each)."
     )
     print(
-        "Required onboard: 100 Hz, exp_moving_avg=False, gain multipliers 1. "
+        f"Required onboard: 100 Hz, exp_moving_avg={impl.EMA_ENABLED}, "
+        "gain multipliers 1. "
         f"Local: {deploy.ctrl_freq} Hz, exp_moving_avg={deploy.exp_moving_avg}."
     )
 

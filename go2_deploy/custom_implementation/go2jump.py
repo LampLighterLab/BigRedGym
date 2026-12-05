@@ -195,7 +195,9 @@ class Go2Jump(CustomConfig):
             ):
                 raise ValueError(f"go2jump requires {name}={expected}")
         if cfg.exp_moving_avg is not self.EMA_ENABLED:
-            raise ValueError("go2jump requires exp_moving_avg=False")
+            raise ValueError(
+                f"{self.task_name} requires exp_moving_avg={self.EMA_ENABLED}"
+            )
         if controller.kp_mult != 1.0 or controller.kd_mult != 1.0:
             raise ValueError("go2jump requires kp_mult=kd_mult=1")
         if cfg.task_name != self.task_name or cfg.custom_impl is not self:
@@ -388,3 +390,24 @@ class Go2Jump(CustomConfig):
             return observation
 
         return {name: guarded(piece) for name, piece in pieces.items()}
+
+
+class Go2JumpStandingReference(Go2Jump):
+    """v0.5 uses the same actor and wireless interface with filtered actions."""
+
+    task_name = "go2jump_standing_reference"
+    EMA_ENABLED = True
+    EMA_TAU = 0.095
+
+    def validate_filter(self, cfg):
+        alpha = -math.expm1(-1 / (self.CONTROL_HZ * self.EMA_TAU))
+        if (
+            cfg.exp_moving_avg is not True
+            or not math.isclose(cfg.ema_time_const, self.EMA_TAU, rel_tol=1e-12)
+            or not math.isclose(cfg.ema_smoothing_factor, alpha, rel_tol=1e-12)
+        ):
+            raise ValueError("v0.5 requires a 95 ms action EMA at 100 Hz")
+
+    def validate_runtime(self, controller):
+        super().validate_runtime(controller)
+        self.validate_filter(controller.cfg)

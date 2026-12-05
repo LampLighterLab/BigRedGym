@@ -212,3 +212,183 @@ def test_complete_reference_resets(device):
         assert (e.time_since_trigger == -1).all()
     finally:
         e._backend.close()
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.warp)]
+)
+@pytest.mark.parametrize(
+    "task", ["go2jump_persistent_reference", "go2jump_standing_reference"]
+)
+def test_persistent_reference_bank_and_schedule(device, task):
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from start_from_scratch_train import training_plan
+
+    assert training_plan(experiment="R3").total_updates == 2000
+    assert training_plan(experiment="R3", iterations=4000).total_updates == 4000
+    assert training_plan(experiment="R2").total_updates == 1000
+    e, tr = make_env(task, 64, device)
+    try:
+        update = 1
+        e.enable_reference_initialization(lambda: update)
+        mask = torch.arange(64, device=device) < 56
+        select = e._select_starts
+
+        def force(mask):
+            select(mask)
+            ids = mask.nonzero().flatten()
+            rows = torch.arange(ids.numel(), device=device)
+            e._assisted_ids, e._rows = ids, rows
+            e.category[ids] = (1 + rows // 4).clamp(max=5)
+            e._air[ids] = rows >= 16
+
+        e._select_starts = force
+        others = e.root_states[~mask].clone()
+        e.to_be_reset[mask] = True
+        e._reset_idx(mask)
+        assert torch.equal(e.root_states[~mask], others) and e.to_be_reset[mask].all()
+        torch.testing.assert_close(
+            e.root_states[16:56, 2],
+            e.root_states.new_tensor(e.heights).repeat_interleave(8),
+        )
+        assert not e.contact_forces[16:56].abs().gt(0.001).any()
+        assert not e.touchdown[16:56].any() and e.apex_recorded[16:56].all()
+        assert not e.launch_complete[16:56].any() and e._inherited[16:56, :2].all()
+        assert (e.dof_pos[16:56] >= e.dof_pos_limits[:, 0] - 1e-6).all()
+        assert (e.dof_pos[16:56] <= e.dof_pos_limits[:, 1] + 1e-6).all()
+        assert all(
+            torch.isfinite(e.get_states(net.obs)).all() for net in (tr.actor, tr.critic)
+        )
+        if device == "cpu":
+            for data in e._backend._datas[16:56]:
+                assert not (data.contact.dist < 0).any()
+        for name in (
+            "dof_pos_target",
+            "raw_dof_pos_target",
+            "_previous_action",
+            "dof_pos_history",
+            "phase",
+        ):
+            torch.testing.assert_close(getattr(e, name)[:56], e.references[name])
+        e.step()
+        for value in (
+            e._apex_pulse,
+            e._landing_pulse,
+            e._ready_progress_pulse,
+            e._ready_completion_pulse,
+            e._integrals["launch_velocity"],
+            e._integrals["launch_delay"],
+        ):
+            assert not value[16:56].any()
+        # Inspect each absolute transition with sampled rows and actual frequencies.
+        e._select_starts = select
+        for update, stage in [
+            (1, 0),
+            (400, 0),
+            (401, 1),
+            (1000, 1),
+            (1001, 2),
+            (4000, 2),
+        ]:
+            before = e._starts.clone()
+            for _ in range(80):
+                select(mask)
+            proportions = (e._starts - before).float() / (80 * 56)
+            torch.testing.assert_close(
+                proportions,
+                e.root_states.new_tensor(e.probabilities[stage]),
+                rtol=0,
+                atol=0.035,
+            )
+        # A sustained hold followed by a second flight exercises both bounds.
+        e._air[:] = True
+        e.active[:] = True
+        e.touchdown[:] = True
+        e._forbidden_step[:] = False
+        e.flight_confirmed[:] = True
+        e._touchdown_stability_best[:] = 1
+        e._touchdown_stability_pulse.zero_()
+        stable = torch.ones_like(e.ready)
+        for _ in range(250):
+            e._update_touchdown_stability_reward(0.005, stable, stable)
+        torch.testing.assert_close(
+            e._touchdown_stability_pulse, torch.full_like(e.peak_height, 0.30)
+        )
+        for _ in range(8):
+            e._update_launch_complete(stable)
+        torch.testing.assert_close(
+            e._touchdown_stability_pulse, torch.full_like(e.peak_height, 0.10)
+        )
+        assert not e.launch_complete.any()
+    finally:
+        e._backend.close()
+
+
+def test_soft_wait_schedule_horizon_and_readiness():
+    e, tr = make_env("go2jump_standing_reference", 48, "cpu")
+    try:
+        assert e.cfg.control.stiffness == dict.fromkeys(("hip", "thigh", "calf"), 30.0)
+        assert (
+            e.cfg.control.action_ema_enabled and e.cfg.control.action_ema_tau == 0.095
+        )
+        assert e.dt == 0.01 and e.cfg.control.decimation == 2
+        assert e.p_gains.min() >= 27 and e.p_gains.max() <= 33
+        assert e.d_gains.min() >= 1.6 and e.d_gains.max() <= 2.4
+        e.set_scheduled_training_trigger("ready_or_terminate")
+        e.enable_reference_initialization(lambda: 1)
+        ids = torch.arange(e.num_envs)
+        all_rows = torch.ones_like(e.ready)
+        e._select_starts = lambda mask: None
+        e.category.zero_()
+        e._assisted_ids = e._rows = ids[:0]
+        never = 0
+        for _ in range(40):
+            e._reset_idx(all_rows)
+            assert (e.no_trigger == e._auto_consumed).all()
+            never += int(e.no_trigger.sum())
+            delay = e.cfg.jump.auto_trigger_delay + e._auto_wait
+            assert delay.min() >= 0.3 and delay.max() <= 3.0
+        assert 0.21 < never / (40 * 48) < 0.29
+        no = e.no_trigger.clone()
+        e._software_age.fill_(3.1)
+        e._readiness_elapsed.fill_(3.1)
+        e.ready[:] = ids % 2 == 0
+        ready = e.ready.clone()
+        e._post_decimation_step()
+        assert (e.time_since_trigger[no] == -1).all() and not e._actor_triggered[
+            no
+        ].any()
+        assert e._actor_triggered[~no & ready].all()
+        assert (e.outcome[~no & ~ready] == 4).all()
+        # Pending ordinary episodes with a missed readiness deadline still
+        # time out at tick 700. A physical stop has priority at the horizon.
+        e._update_jump_state()
+        assert (e.outcome[no] == 0).all()
+        e.episode_length_buf.fill_(699)
+        e._check_terminations_and_timeouts()
+        assert not e.to_be_reset[no].any()
+        e.outcome[ids[no][0]] = 2
+        e.episode_length_buf.add_(1)
+        e._check_terminations_and_timeouts()
+        assert e.terminated[ids[no][0]] and e.timed_out[ids[no][1:]].all()
+        assert (e.get_states(tr.actor.obs)[no, 6] == -1).all()
+    finally:
+        e._backend.close()
+
+
+def test_default_submission_command_selects_trained_standing_recipe(monkeypatch):
+    import sys
+    from unittest.mock import Mock
+    import start_from_scratch_train as launcher
+
+    execute = Mock()
+    monkeypatch.setattr(sys, "argv", ["start_from_scratch_train.py"])
+    monkeypatch.setattr(launcher.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(launcher, "train_from_scratch", execute)
+    launcher.main()
+    execute.assert_called_once_with(
+        launcher.TrainingPlan("cuda:0", 2048, 1000, 100, 17),
+        smoke=False,
+        experiment="V05",
+    )

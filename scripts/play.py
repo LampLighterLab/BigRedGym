@@ -19,6 +19,10 @@ from gym.utils.helpers import set_seed
 from gym.utils.task_registry import task_registry
 
 
+def _is_jump_task(task):
+    return task == "go2jump" or task.startswith("go2jump_")
+
+
 def get_play_args(argv=None):
     parser = argparse.ArgumentParser(description="Play a policy trained with Q2")
     parser.add_argument("--task", type=str, required=True)
@@ -76,23 +80,24 @@ def get_play_args(argv=None):
         default=True,
         help="keyboard teleop in the MuJoCo viewer (see "
         "gym/utils/interfaces/MujocoKeyboardInterface.py for key bindings). "
-        "Go2 jump uses F8/F9 for pending height and F10 to trigger. "
+        "Go2 jump uses F8/F9 for pending height, F12 to arm/rearm, "
+        "and F10 to trigger. VSim uses J/L, R and I respectively. "
         "Use --no-keyboard to disable.",
     )
     args = parser.parse_args(argv)
     if args.num_envs is None:
-        args.num_envs = 1 if args.task == "go2jump" else 32
+        args.num_envs = 1 if _is_jump_task(args.task) else 32
     return args
 
 
 def setup(args):
-    if args.task == "go2jump" and (
-        args.backend != "mujoco"
-        or torch.device(args.device).type != "cpu"
-        or args.num_envs != 1
+    if _is_jump_task(args.task) and (
+        args.num_envs != 1
+        or torch.device(args.device).type
+        != {"mujoco": "cpu", "vsim": "cuda"}[args.backend]
     ):
         raise ValueError(
-            "Go2 jump playback requires --backend mujoco --device cpu --num_envs 1"
+            "Go2 jump playback requires one environment and MuJoCo CPU or VSim CUDA"
         )
     # Register tasks (imports the task classes).
     import gym.envs  # noqa: F401
@@ -106,7 +111,7 @@ def setup(args):
 
     # Play-time overrides — small batch, long episodes, no pushes.
     env_cfg.env.num_envs = args.num_envs
-    if args.task != "go2jump":
+    if not _is_jump_task(args.task):
         env_cfg.env.episode_length_s = 50
         if hasattr(env_cfg, "commands"):
             env_cfg.commands.resampling_time = 9999
@@ -144,7 +149,7 @@ def setup(args):
         headless=args.headless,
         backend=args.backend,
     )
-    if args.task == "go2jump":
+    if _is_jump_task(args.task) and args.backend == "mujoco":
         # MuJoCo launches a daemon render thread during constructor reset. Its
         # public close() requests exit but does not join it; interpreter/GLFW
         # teardown can otherwise race render-loop cleanup. Only capture threads
@@ -172,10 +177,14 @@ def play(env, runner):
         env.check_exit()
 
 
-def play_jump(env, runner, interface, *, headless=False):
+def play_jump(env, runner, interface, *, headless=False, backend="mujoco"):
     """Manual trials; headless smoke playback never invents keyboard triggers."""
     remaining = 10 * int(env.max_episode_length)
-    while headless or env._backend._viewer.is_running():
+    while headless or (
+        not env._backend.window_closed
+        if backend == "vsim"
+        else env._backend._viewer.is_running()
+    ):
         if headless and remaining <= 0:
             break
         interface.drain()
@@ -190,8 +199,11 @@ def play_jump(env, runner, interface, *, headless=False):
         remaining -= 1
 
 
-def close_jump_playback(env):
+def close_jump_playback(env, backend="mujoco"):
     """Finish the owned passive viewer before Python's GLFW atexit teardown."""
+    if backend == "vsim":
+        env._backend.close()
+        return
     if env._backend._viewer is not None:
         env._backend._viewer.close()
     for thread in env._jump_viewer_threads:
@@ -205,18 +217,26 @@ if __name__ == "__main__":
     args = get_play_args()
     with torch.no_grad():
         env, runner = setup(args)
-        if args.task == "go2jump":
+        if _is_jump_task(args.task):
             from gym.utils.interfaces.MujocoJumpKeyboardInterface import (
                 MujocoJumpKeyboardInterface,
+                VsimJumpKeyboardInterface,
             )
 
             try:
-                interface = MujocoJumpKeyboardInterface(
+                interface_cls = (
+                    VsimJumpKeyboardInterface
+                    if args.backend == "vsim"
+                    else MujocoJumpKeyboardInterface
+                )
+                interface = interface_cls(
                     env, attach_viewer=not args.headless, keyboard=args.keyboard
                 )
-                play_jump(env, runner, interface, headless=args.headless)
+                play_jump(
+                    env, runner, interface, headless=args.headless, backend=args.backend
+                )
             finally:
-                close_jump_playback(env)
+                close_jump_playback(env, args.backend)
             raise SystemExit(0)
         # The MuJoCo warp (GPU) backend is headless-only: render() is a no-op and
         # it has no passive viewer, so nothing draws.  Point the user at cpu.
