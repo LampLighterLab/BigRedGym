@@ -129,8 +129,8 @@ penalties can make it much lower or negative.
 | Term | Weight | Measurement |
 | --- | ---: | --- |
 | `force_vertical_tracking` | 12.0 | Negative mean squared vertical-force error averaged across four feet, in body-weight fractions. Measured force is capped at 3 body weights per foot. The target is zero during swing and uses the shared randomized 0.9–1.1 stance multiplier. |
-| `force_forward_tracking` | 24.0 | Negative mean squared forward-force error averaged across four feet, in body-weight fractions. Measured force is capped at ±3 body weights. The forward axis follows the robot's heading. |
-| `force_lateral_tracking` | 24.0 | Negative mean squared lateral-force error averaged across four feet, in body-weight fractions. Measured force is capped at ±3 body weights. The lateral axis follows the robot's heading. |
+| `force_forward_tracking` | 24.0 | Negative mean smooth L1 loss of **3 × forward-force error**, averaged across four feet. The smooth L1 transition is at 0.5 scaled units (0.167 body weights of raw error). Measured force is capped at ±3 body weights. The forward axis follows the robot's heading. |
+| `force_lateral_tracking` | 24.0 | Same scaled smooth L1 loss for lateral force. The lateral axis follows the robot's heading. |
 | `rear_swing_clearance` | 0.5 | Negative squared shortfall of rear-foot clearance below 0.020 m during mid-swing (`sin(phase) > 0.5`), averaged over RL and RR. Approximate foot radius is 0.022 m. |
 | `collision` | 2.0 | Negative count of thigh/calf contacts above 0.1 N; foot contacts are excluded. |
 | `min_base_height` | 1.5 | Exponential reward for reaching **0.35 m** base height, saturating at or above that height. Below target, shortfall is divided by 0.30 m. |
@@ -168,16 +168,26 @@ estimated-force and simulator-force oscillator feedback under the same seed.
 The measured-force mode is a simulator-only diagnostic; the robot cannot use
 ground-truth simulator force.
 
-The three force-tracking terms are an initial experiment. For equal squared
-error on one axis, forward and lateral each contribute **twice** the vertical
-penalty; the previous 3D term that also counted vertical error is disabled.
+The horizontal tracking losses use a 3× error gain and smooth L1 with
+`beta=0.5`: below **0.167 body weights** of raw error, each loss is
+`9 × error²`; above that threshold it grows linearly as
+`3 × |error| − 0.25`. This makes ordinary horizontal tracking errors nine
+times more costly than before without squaring large contact impulses.
+For the 8-second, 0.5 m/s MPC trace of the 500-iteration Dec05 checkpoint,
+the measured forward-force error would incur about **0.95 reward units/s**
+under this loss versus **0.11 units/s** under the old squared loss. These
+figures are a retrospective calculation; that checkpoint was not trained
+with the new reward. The vertical reward is unchanged, and the previous 3D
+term that also counted vertical error remains disabled.
 The shared randomized horizontal
 component can produce net acceleration; the sinusoidal vertical profile does not
 guarantee that its sum equals body weight at every instant. Check force-vector
 error, slip, velocity tracking, and termination against a vertical-only
-ablation. Set both horizontal weights to zero for that ablation. The existing
-402-input Dec04 checkpoint remains loadable but was trained with different
-force commands and reward weights; retrain to evaluate this configuration.
+ablation. Set both horizontal weights to zero for that ablation. Existing
+402-input checkpoints remain loadable, but retraining is required to evaluate
+the new horizontal reward. A larger reward does not make every requested
+horizontal force physically feasible or fix the MPC's approximate response
+model.
 
 ## Optional gait-rate wrapper for simulation playback
 

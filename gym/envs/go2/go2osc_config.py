@@ -25,6 +25,8 @@ class Go2OscCfg(Go2Cfg):
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = 0.35
+        horizontal_force_error_gain = 3.0
+        horizontal_force_huber_beta = 0.5
 
     class force_vector_training:
         # Forces are in fractions of body weight, in a heading-aligned frame.

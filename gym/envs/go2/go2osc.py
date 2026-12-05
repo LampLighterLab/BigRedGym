@@ -1,4 +1,5 @@
 import torch
+import torch.nn.functional as F
 import math
 
 from gym.envs.go2.go2 import Go2
@@ -23,6 +24,16 @@ def _heading_horizontal_force_error(task):
     )
     target = task.target_force_vector.reshape(task.num_envs, 4, 3)[:, :, :2]
     return measured_heading - target
+
+
+def _horizontal_force_tracking_loss(task, axis):
+    """Emphasize small horizontal errors without squaring contact spikes."""
+    error = _heading_horizontal_force_error(task)[:, :, axis]
+    gain = task.cfg.reward_settings.horizontal_force_error_gain
+    beta = task.cfg.reward_settings.horizontal_force_huber_beta
+    return F.smooth_l1_loss(
+        gain * error, torch.zeros_like(error), beta=beta, reduction="none"
+    ).mean(dim=1)
 
 
 class Go2Osc(Go2):
@@ -271,9 +282,7 @@ class Go2Osc(Go2):
         return -torch.mean(error**2, dim=1)
 
     def _reward_force_forward_tracking(self):
-        error = _heading_horizontal_force_error(self)[:, :, 0]
-        return -error.square().mean(dim=1)
+        return -_horizontal_force_tracking_loss(self, 0)
 
     def _reward_force_lateral_tracking(self):
-        error = _heading_horizontal_force_error(self)[:, :, 1]
-        return -error.square().mean(dim=1)
+        return -_horizontal_force_tracking_loss(self, 1)

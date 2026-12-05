@@ -94,6 +94,25 @@ def test_force_reward_remains_finite_under_contact_impulse():
     assert torch.isfinite(Go2Osc._reward_force_lateral_tracking(task)).all()
 
 
+def test_horizontal_force_reward_scales_small_errors_and_bounds_large_ones():
+    cfg = Go2OscCfg()
+    task = SimpleNamespace(
+        num_envs=1,
+        _backend=SimpleNamespace(link_mass=torch.ones(1, 1)),
+        contact_forces=torch.tensor([[[0.1 * 9.81, 0.0, 0.0]] * 4]),
+        feet_indices=torch.arange(4),
+        base_quat=torch.tensor([[0.0, 0.0, 0.0, 1.0]]),
+        target_force_vector=torch.zeros(1, 12),
+        cfg=cfg,
+    )
+    # Smooth L1 of 3 * 0.1 with beta 0.5: (0.3)^2 / (2 * 0.5).
+    assert Go2Osc._reward_force_forward_tracking(task).item() == pytest.approx(-0.09)
+    assert Go2Osc._reward_force_lateral_tracking(task).item() == pytest.approx(0.0)
+    task.contact_forces[:, :, 0] = 3.0 * 9.81
+    # Above the transition the loss is linear, despite the large contact.
+    assert Go2Osc._reward_force_forward_tracking(task).item() == pytest.approx(-8.75)
+
+
 def test_vector_force_target_remains_world_up_when_body_tilts():
     cfg = Go2OscCfg()
     task = SimpleNamespace(
