@@ -70,8 +70,39 @@ def test_mpc_commands_horizontal_force_and_keeps_each_foot_within_training_limit
     ratios = mpc.force_ratios()
     assert mpc.current_force_command[0] > 0
     assert ratios[:, 0].mean() > 0
+    torch.testing.assert_close(ratios, ratios[:1].expand(4, -1))
     assert ratios[:, :2].norm(dim=-1).max() <= 0.25 + 1e-6
-    assert torch.all(ratios[:, 2] == 1.0)
+    assert ((ratios[:, 2] >= 0.9) & (ratios[:, 2] <= 1.1)).all()
+
+
+def test_mpc_can_change_shared_vertical_force_and_individual_leg_rates():
+    mpc = FreePhaseRateMPC(SimpleNamespace(dt=0.02, device="cpu"))
+    mpc.warmup_steps = 0
+    mpc.update_interval = 1
+    phase = torch.tensor([4.7, 1.5, 1.5, 1.5])
+    feet = foot_positions(torch.tensor([0.0, 0.66, -1.36] * 4))
+    rate = mpc.plan(
+        phase, feet, torch.zeros(2), torch.tensor(0.0),
+        torch.zeros(3), torch.full((4,), 2.0),
+    )
+    assert mpc.current_force_command[2] != 1.0
+    assert not torch.allclose(rate, rate[:1].expand(4))
+    torch.testing.assert_close(
+        mpc.force_ratios(), mpc.force_ratios()[:1].expand(4, -1)
+    )
+
+
+def test_mpc_supports_backward_horizontal_force():
+    mpc = FreePhaseRateMPC(SimpleNamespace(dt=0.02, device="cpu"))
+    phase = torch.tensor([4.2, 4.0, 4.5, 4.3])
+    feet = foot_positions(torch.tensor([0.0, 0.66, -1.36] * 4))
+    for _ in range(80):
+        rate = mpc.plan(
+            phase, feet, torch.zeros(2), torch.tensor(0.0),
+            torch.tensor([-1.0, 0.0, 0.0]), torch.full((4,), 2.0),
+        )
+        mpc.set_rate(rate)
+    assert (mpc.force_ratios()[:, 0] < 0).all()
 
 
 def test_v3_custom_buffers_use_estimates_and_keep_commands_in_training_range():
@@ -98,7 +129,7 @@ def test_v3_custom_buffers_use_estimates_and_keep_commands_in_training_range():
     cfg.update_custom_buffers(controller, 10.0)
     initial_phase = controller.phase.clone()
     cfg.update_custom_buffers(controller, 10.02)
-    torch.testing.assert_close(controller.last_command, torch.tensor([0.0, 0.2, -0.3]))
+    torch.testing.assert_close(controller.last_command, torch.tensor([-0.4, 0.2, -0.3]))
     assert not torch.allclose(controller.phase, initial_phase)
     assert torch.allclose(
         controller.phase_rate_mpc.filtered_speed,

@@ -84,7 +84,7 @@ class PhaseRateMPC:
 
 
 class FreePhaseRateMPC(PhaseRateMPC):
-    """Search leg rates and foot-force targets without prescribed gait offsets.
+    """Search leg rates and one shared 3D force ratio without gait offsets.
 
     Forward response is calibrated locally. Lateral/yaw response uses a
     phase-dependent force proxy and has not been identified for this policy.
@@ -102,7 +102,9 @@ class FreePhaseRateMPC(PhaseRateMPC):
                 -0.10 * identity,
             )
         )
-        self.current_force_command = torch.zeros(3, device=env.device)
+        self.current_force_command = torch.tensor(
+            [0.0, 0.0, 1.0], device=env.device
+        )
         force_eye = torch.eye(3, device=env.device)
         self.force_candidate_offsets = torch.cat(
             (torch.zeros(1, 3, device=env.device),
@@ -111,22 +113,22 @@ class FreePhaseRateMPC(PhaseRateMPC):
 
     def reset(self, mask):
         self.current_rate[mask] = self.frequency_hz
-        self.current_force_command.zero_()
+        self.current_force_command[:] = self.current_force_command.new_tensor(
+            (0.0, 0.0, 1.0)
+        )
         self.filtered_speed = None
         self.control_steps = 0
 
     @staticmethod
     def _force_ratios(commands):
-        side = commands.new_tensor([1.0, -1.0, 1.0, -1.0])
-        x = commands[..., 0, None] - commands[..., 2, None] * side
-        y = commands[..., 1, None].expand_as(x)
-        horizontal = torch.stack((x, y), dim=-1)
+        horizontal = commands[..., :2]
         norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         horizontal = horizontal * (0.25 / norm).clamp(max=1.0)
-        return torch.cat((horizontal, torch.ones_like(horizontal[..., :1])), dim=-1)
+        shared = torch.cat((horizontal, commands[..., 2:3]), dim=-1)
+        return shared.unsqueeze(-2).expand(*shared.shape[:-1], 4, 3)
 
     def force_ratios(self):
-        """Per-foot heading-frame force ratios for the policy target."""
+        """Repeat the same heading-frame force ratio for all four feet."""
         return self._force_ratios(self.current_force_command)
 
     def rate(self, phase, natural_rate_hz):
@@ -159,10 +161,11 @@ class FreePhaseRateMPC(PhaseRateMPC):
 
         current = self.current_rate[0]
         candidates = (current + self.candidate_offsets).clamp(1.5, 2.5)
-        force_limits = self.current_force_command.new_tensor((0.18, 0.18, 0.10))
+        force_lower = self.current_force_command.new_tensor((-0.18, -0.18, 0.9))
+        force_upper = self.current_force_command.new_tensor((0.18, 0.18, 1.1))
         force_candidates = (
             self.current_force_command + self.force_candidate_offsets
-        ).clamp(-force_limits, force_limits)
+        ).clamp(force_lower, force_upper)
         force_ratios = self._force_ratios(force_candidates)
         effective_rates = (candidates + observed_rate_hz - current).clamp(1.0, 3.0)
         future_phase = phase[None, None, :] + (
@@ -175,14 +178,18 @@ class FreePhaseRateMPC(PhaseRateMPC):
         baseline_phase = phase[None, :] + (
             2 * math.pi * self.prediction_times[:, None] * observed_rate_hz[None, :]
         )
-        baseline_forces = (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
+        baseline_forces = (
+            (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
+            * self.current_force_command[2]
+        )
+        vertical_force = forces[:, None] * force_ratios[None, :, None, :, 2]
         leg_height = (-feet_relative[:, 2]).clamp_min(0.10)
         horizontal_slope = (-feet_relative[:, :2] / leg_height[:, None]).clamp(
             -0.6, 0.6
         )
-        force_delta = forces - baseline_forces[None]
+        force_delta = vertical_force - baseline_forces[None, None]
         force_acceleration = 0.25 * 9.81 * (force_delta @ horizontal_slope)
-        force_speed_change = (0.05 * force_acceleration).cumsum(dim=1)
+        force_speed_change = (0.05 * force_acceleration).cumsum(dim=2)
         response = 1 - torch.exp(-self.prediction_times / 0.40)
         shared_speed_change = (0.48 * (candidates.mean(dim=1) - current.mean()))[
             :, None
@@ -196,10 +203,10 @@ class FreePhaseRateMPC(PhaseRateMPC):
         )
         predicted_xy = (
             self.filtered_speed[:2]
-            + force_speed_change[:, None]
+            + force_speed_change
             + force_command_speed_change
         )
-        predicted_xy[:, :, :, 0] += shared_speed_change[:, None]
+        predicted_xy[..., 0] += shared_speed_change[:, None, :]
         # Vertical support imbalance across the left/right feet is only a
         # rough yaw proxy: actual yaw depends on unmodeled tangential forces.
         yaw_acceleration = 12.0 * (force_delta @ feet_relative[:, 1])
@@ -209,21 +216,23 @@ class FreePhaseRateMPC(PhaseRateMPC):
         ).sum(dim=3)
         predicted_yaw = (
             self.filtered_speed[2]
-            + (0.05 * yaw_acceleration).cumsum(dim=1)[:, None]
+            + (0.05 * yaw_acceleration).cumsum(dim=2)
             + (12.0 * 0.05 * horizontal_yaw_moment).cumsum(dim=2)
         )
         error = predicted_xy - targets[:2]
         speed_cost = error[:, :, :, 0].square().mean(dim=2)
         speed_cost += 3.0 * error[:, :, :, 1].square().mean(dim=2)
         speed_cost += 0.5 * (predicted_yaw - targets[2]).square().mean(dim=2)
-        support_cost = (forces.sum(dim=-1) - 1.0).square().mean(dim=1)
+        support_cost = (vertical_force.sum(dim=-1) - 1.0).square().mean(dim=2)
         rate_cost = (candidates - current).square().mean(dim=1)
-        force_cost = force_candidates.square().mean(dim=1)
+        force_cost = (
+            force_candidates - force_candidates.new_tensor((0.0, 0.0, 1.0))
+        ).square().mean(dim=1)
         force_change_cost = (
             force_candidates - self.current_force_command
         ).square().mean(dim=1)
         cost = (
-            speed_cost + 0.08 * support_cost[:, None]
+            speed_cost + 0.08 * support_cost
             + 0.002 * rate_cost[:, None]
             + 0.01 * force_cost[None]
             + 0.01 * force_change_cost[None]

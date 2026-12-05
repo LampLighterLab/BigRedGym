@@ -2,7 +2,7 @@
 
 The actor receives 402 proprioceptive and target-force inputs. Estimated vertical foot force
 drives the oscillator; estimated planar velocity and IMU yaw rate drive a
-phase-rate-only MPC. True velocity and force are training targets only.
+phase-rate and shared-force MPC. True velocity and force are training targets only.
 """
 
 import math
@@ -42,7 +42,7 @@ class _FreePhaseRateMPC:
             torch.zeros(1, 4), 0.10 * torch.ones(1, 4),
             -0.10 * torch.ones(1, 4), 0.10 * eye, -0.10 * eye,
         ))
-        self.current_force_command = torch.zeros(3)
+        self.current_force_command = torch.tensor([0.0, 0.0, 1.0])
         force_eye = torch.eye(3)
         self.force_candidate_offsets = torch.cat((
             torch.zeros(1, 3), 0.05 * force_eye, -0.05 * force_eye,
@@ -50,13 +50,11 @@ class _FreePhaseRateMPC:
 
     @staticmethod
     def _force_ratios(commands):
-        side = commands.new_tensor([1.0, -1.0, 1.0, -1.0])
-        x = commands[..., 0, None] - commands[..., 2, None] * side
-        y = commands[..., 1, None].expand_as(x)
-        horizontal = torch.stack((x, y), dim=-1)
+        horizontal = commands[..., :2]
         norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         horizontal = horizontal * (0.25 / norm).clamp(max=1.0)
-        return torch.cat((horizontal, torch.ones_like(horizontal[..., :1])), dim=-1)
+        shared = torch.cat((horizontal, commands[..., 2:3]), dim=-1)
+        return shared.unsqueeze(-2).expand(*shared.shape[:-1], 4, 3)
 
     def force_ratios(self):
         return self._force_ratios(self.current_force_command)
@@ -74,10 +72,11 @@ class _FreePhaseRateMPC:
 
         current = self.current_rate
         candidates = (current + self.candidate_offsets).clamp(1.5, 2.5)
-        force_limits = self.current_force_command.new_tensor((0.18, 0.18, 0.10))
+        force_lower = self.current_force_command.new_tensor((-0.18, -0.18, 0.9))
+        force_upper = self.current_force_command.new_tensor((0.18, 0.18, 1.1))
         force_candidates = (
             self.current_force_command + self.force_candidate_offsets
-        ).clamp(-force_limits, force_limits)
+        ).clamp(force_lower, force_upper)
         force_ratios = self._force_ratios(force_candidates)
         effective = (candidates + observed_rate - current).clamp(1.0, 3.0)
         future_phase = phase[None, None, :] + (
@@ -87,12 +86,16 @@ class _FreePhaseRateMPC:
         baseline_phase = phase[None, :] + (
             2 * math.pi * self.prediction_times[:, None] * observed_rate[None, :]
         )
-        baseline = (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
+        baseline = (
+            (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
+            * self.current_force_command[2]
+        )
+        vertical_force = forces[:, None] * force_ratios[None, :, None, :, 2]
         leg_height = (-feet[:, 2]).clamp_min(0.10)
         slope = (-feet[:, :2] / leg_height[:, None]).clamp(-0.6, 0.6)
-        force_delta = forces - baseline[None]
+        force_delta = vertical_force - baseline[None, None]
         acceleration = 0.25 * 9.81 * (force_delta @ slope)
-        speed_change = (0.05 * acceleration).cumsum(dim=1)
+        speed_change = (0.05 * acceleration).cumsum(dim=2)
         response = 1 - torch.exp(-self.prediction_times / 0.40)
         shared_change = (0.48 * (candidates.mean(dim=1) - current.mean()))[:, None] * response
         horizontal_force = (
@@ -100,8 +103,8 @@ class _FreePhaseRateMPC:
             * force_ratios[None, :, None, :, :2]
         )
         command_speed_change = 9.81 * 0.05 * horizontal_force.sum(dim=3).cumsum(dim=2)
-        predicted_xy = self.filtered_speed[:2] + speed_change[:, None] + command_speed_change
-        predicted_xy[:, :, :, 0] += shared_change[:, None]
+        predicted_xy = self.filtered_speed[:2] + speed_change + command_speed_change
+        predicted_xy[..., 0] += shared_change[:, None, :]
         yaw_acceleration = 12.0 * (force_delta @ feet[:, 1])
         yaw_moment = (
             feet[None, None, None, :, 0] * horizontal_force[..., 1]
@@ -109,16 +112,18 @@ class _FreePhaseRateMPC:
         ).sum(dim=3)
         predicted_yaw = (
             self.filtered_speed[2]
-            + (0.05 * yaw_acceleration).cumsum(dim=1)[:, None]
+            + (0.05 * yaw_acceleration).cumsum(dim=2)
             + (12.0 * 0.05 * yaw_moment).cumsum(dim=2)
         )
         error = predicted_xy - target[:2]
         cost = error[:, :, :, 0].square().mean(dim=2)
         cost += 3.0 * error[:, :, :, 1].square().mean(dim=2)
         cost += 0.5 * (predicted_yaw - target[2]).square().mean(dim=2)
-        cost += 0.08 * (forces.sum(dim=-1) - 1.0).square().mean(dim=1)[:, None]
+        cost += 0.08 * (vertical_force.sum(dim=-1) - 1.0).square().mean(dim=2)
         cost += 0.002 * (candidates - current).square().mean(dim=1)[:, None]
-        cost += 0.01 * force_candidates.square().mean(dim=1)[None]
+        cost += 0.01 * (
+            force_candidates - force_candidates.new_tensor((0.0, 0.0, 1.0))
+        ).square().mean(dim=1)[None]
         cost += 0.01 * (
             force_candidates - self.current_force_command
         ).square().mean(dim=1)[None]
@@ -187,7 +192,7 @@ class CustomDeployConfig(CustomConfig):
             raise ValueError("Invalid oscillator update interval")
 
         # The MPC target range matches the simulated controller's limits.
-        controller.last_command[0].clamp_(0.0, 1.0)
+        controller.last_command[0].clamp_(-1.0, 1.0)
         controller.last_command[1].clamp_(-0.3, 0.3)
         controller.last_command[2].clamp_(-0.6, 0.6)
         feedback = controller.rl_controller.last_grf.clamp(0.0, 1.0)

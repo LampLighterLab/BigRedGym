@@ -28,13 +28,13 @@ class Go2OscCfg(Go2Cfg):
 
     class force_vector_training:
         # Forces are in fractions of body weight, in a heading-aligned frame.
-        # Shared translation and leg-specific offsets cover the MPC's
-        # translation and yaw force commands during training.
+        # One shared 3D ratio is applied to every leg's phase-dependent
+        # stance envelope. MPC changes this ratio and the four phase rates.
         horizontal_ratio_limit = 0.25
         horizontal_common_limit = 0.18
-        horizontal_leg_offset_limit = 0.10
         vertical_scale_range = [0.9, 1.1]
-        resample_interval_s = [0.4, 1.2]
+        command_step = 0.05
+        resample_interval_s = [0.2, 0.2]
 
     class estimator_sensors:
         # Physical units before scaling; used in training and estimator evaluation.
@@ -73,7 +73,7 @@ class Go2OscCfg(Go2Cfg):
         small_command_threshold = 0.0
 
         class ranges(Go2Cfg.commands.ranges):
-            lin_vel_x = [0.0, 1.0]
+            lin_vel_x = [-1.0, 1.0]
             lin_vel_y = 0.3
             yaw_vel = 0.6
 

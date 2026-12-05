@@ -1,4 +1,4 @@
-"""Try phase-rate-only MPC with a Go2Osc policy's own velocity estimator.
+"""Try per-leg phase-rate and shared-force MPC with Go2Osc's velocity estimator.
 
 Example:
     uv run --frozen scripts/play_go2osc_mpc.py \
@@ -26,7 +26,7 @@ class MPCTargets:
     forward: float = 0.5
     lateral: float = 0.0
     yaw: float = 0.0
-    forward_limits: tuple[float, float] = (0.0, 1.0)
+    forward_limits: tuple[float, float] = (-1.0, 1.0)
     lateral_limit: float = 0.3
     yaw_limit: float = 0.6
 
@@ -398,8 +398,12 @@ def main():
             env.phase[0] = (env.phase[0, 0] + offsets).remainder(2 * math.pi)
         controller.reset(torch.ones(1, dtype=torch.bool, device=env.device))
         env.force_vector_override = True
-        env.force_vector_ratios[0, :, :2] = 0.0
-        env.force_vector_ratios[0, :, 2] = 1.0
+        if options.gait == "free":
+            env.force_vector_ratios[0] = controller.force_ratios()
+        else:
+            env.force_vector_ratios[0] = env.force_vector_ratios.new_tensor(
+                (0.0, 0.0, 1.0)
+            )
         targets = MPCTargets(
             options.target_speed,
             options.target_lateral,

@@ -289,7 +289,7 @@ def _():
     DEVICE = "cuda:0"  # specifies which GPU to use - do not edit this line unless you know what this means!
     NUM_ENVS = 512  # 16,384 rollout samples / 512 robots = 32 steps per robot.
     MAX_ITERATIONS = 2000
-    EXPERIMENT_NAME = ""  # blank -> the task's default
+    EXPERIMENT_NAME = ""  # blank -> task name; also used in the W&B run name
     RESUME = False  # resume the newest run for this experiment (if you stopped a training run)
     USE_WANDB = True
     UPLOAD_MODEL_TO_WANDB = (
@@ -335,6 +335,8 @@ def _(
     _cmd += ["--task", TASK, "--device", DEVICE, "--headless"]
     _cmd += ["--num_envs", str(int(NUM_ENVS))]
     _cmd += ["--max_iterations", str(int(MAX_ITERATIONS))]
+    _run_label = EXPERIMENT_NAME.strip() or TASK
+    _cmd += ["--run_name", _run_label]
     if EXPERIMENT_NAME.strip():
         _cmd += ["--experiment_name", EXPERIMENT_NAME.strip()]
     if RESUME:

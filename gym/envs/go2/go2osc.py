@@ -175,25 +175,36 @@ class Go2Osc(Go2):
             controller.after_control_step()
         self._update_oscillator_observations()
 
-    def _resample_force_vectors(self, mask):
+    def _resample_force_vectors(self, mask, initialize=False):
         if getattr(self, "force_vector_override", False):
             return
         count = int(mask.sum())
         if count == 0:
             return
         cfg = self.cfg.force_vector_training
-        common = cfg.horizontal_common_limit * (
-            2.0 * torch.rand(count, 1, 2, device=self.device) - 1.0
-        )
-        per_leg = cfg.horizontal_leg_offset_limit * (
-            2.0 * torch.rand(count, 4, 2, device=self.device) - 1.0
-        )
-        horizontal = common + per_leg
+        if initialize:
+            horizontal = cfg.horizontal_common_limit * (
+                2.0 * torch.rand(count, 2, device=self.device) - 1.0
+            )
+            low, high = cfg.vertical_scale_range
+            vertical = low + (high - low) * torch.rand(count, 1, device=self.device)
+            shared = torch.cat((horizontal, vertical), dim=-1)
+        else:
+            shared = self.force_vector_ratios[mask, 0].clone()
+            choice = torch.randint(0, 7, (count,), device=self.device)
+            active = choice > 0
+            rows = torch.arange(count, device=self.device)[active]
+            axis = (choice[active] - 1) // 2
+            direction = 1 - 2 * ((choice[active] - 1) % 2)
+            shared[rows, axis] += direction * cfg.command_step
+            shared[:, :2].clamp_(
+                -cfg.horizontal_common_limit, cfg.horizontal_common_limit
+            )
+            shared[:, 2].clamp_(*cfg.vertical_scale_range)
+        horizontal = shared[:, :2]
         norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
         horizontal *= (cfg.horizontal_ratio_limit / norm).clamp(max=1.0)
-        low, high = cfg.vertical_scale_range
-        vertical = low + (high - low) * torch.rand(count, 4, 1, device=self.device)
-        self.force_vector_ratios[mask] = torch.cat((horizontal, vertical), dim=-1)
+        self.force_vector_ratios[mask] = shared[:, None, :].expand(-1, 4, -1)
         low_s, high_s = cfg.resample_interval_s
         low_steps = max(1, round(low_s / self.dt))
         high_steps = max(low_steps, round(high_s / self.dt))
@@ -237,7 +248,7 @@ class Go2Osc(Go2):
         if controller is not None:
             controller.reset(reset_mask)
 
-        self._resample_force_vectors(reset_mask)
+        self._resample_force_vectors(reset_mask, initialize=True)
 
         self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)

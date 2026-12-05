@@ -17,15 +17,25 @@ def test_force_target_randomization_and_velocity_rewards():
         force_vector_ratios=torch.zeros(64, 4, 3),
         next_force_resample_step=torch.zeros(64, dtype=torch.long),
     )
-    Go2Osc._resample_force_vectors(env, torch.ones(64, dtype=torch.bool))
+    mask = torch.ones(64, dtype=torch.bool)
+    Go2Osc._resample_force_vectors(env, mask, initialize=True)
     horizontal = env.force_vector_ratios[:, :, :2]
     assert horizontal.mean(dim=1).abs().max() > 0.05
-    assert (horizontal - horizontal.mean(dim=1, keepdim=True)).abs().max() > 0.02
+    assert (horizontal[:, 0, 0] < 0).any()
+    assert (horizontal[:, 0, 0] > 0).any()
+    torch.testing.assert_close(
+        env.force_vector_ratios,
+        env.force_vector_ratios[:, :1].expand(-1, 4, -1),
+    )
     assert horizontal.norm(dim=-1).max() <= cfg.force_vector_training.horizontal_ratio_limit + 1e-6
     assert env.force_vector_ratios[:, :, 2].min() >= 0.9
     assert env.force_vector_ratios[:, :, 2].max() <= 1.1
-    assert env.next_force_resample_step.min() >= 20
-    assert env.next_force_resample_step.max() <= 60
+    assert (env.next_force_resample_step == 10).all()
+    initial = env.force_vector_ratios.clone()
+    env.episode_length_buf.fill_(10)
+    Go2Osc._resample_force_vectors(env, mask)
+    assert (env.force_vector_ratios - initial).abs().max() <= 0.05 + 1e-6
+    assert (env.next_force_resample_step == 20).all()
 
     weights = Go2OscRunnerCfg.critic.reward.weights
     assert weights.tracking_lin_vel == 0
