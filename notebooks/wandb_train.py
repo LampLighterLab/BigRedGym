@@ -74,14 +74,14 @@ def _(mo, Path, os):
     WARP_CACHE.mkdir(parents=True, exist_ok=True)
 
     # uv installs to ~/.local/bin; keep the compiled warp kernels across runs.
-    os.environ["PATH"] = f"{Path.home() / '.local/bin'}:{os.environ['PATH']}"
+    _uv_bin = str(Path.home() / ".local/bin")
+    if _uv_bin not in os.environ["PATH"].split(os.pathsep):
+        os.environ["PATH"] = f"{_uv_bin}{os.pathsep}{os.environ['PATH']}"
     os.environ["WARP_CACHE_PATH"] = str(WARP_CACHE)
     os.environ["MPLBACKEND"] = "Agg"
 
-    # MoLab runs this notebook inside its own uv venv on Python 3.13 and exports
-    # VIRTUAL_ENV / UV_* / PYTHON*. Inherited, those hijack interpreter selection
-    # for the repo ("resolved to Python 3.13.11, incompatible with ==3.11.*"), so
-    # the repo's uv commands get a scrubbed environment pinned to 3.11.
+    # MoLab exports its own Python environment. Remove those settings before
+    # selecting the cloned repo's required Python version in the setup cell.
     _shadowing = (
         "VIRTUAL_ENV",
         "CONDA_PREFIX",
@@ -94,8 +94,6 @@ def _(mo, Path, os):
         for k, v in os.environ.items()
         if k not in _shadowing and not (k.startswith("UV_") and k != "UV_CACHE_DIR")
     }
-    ENV["UV_PYTHON"] = "3.11"
-
     print(f"work dir : {WORK}")
     print(f"repo     : {REPO}")
     return ENV, REPO, WORK
@@ -121,7 +119,9 @@ def _():
 
 
 @app.cell
-def _(BRANCH, ENV, REPO, REPO_URL, subprocess, textwrap):
+def _(BRANCH, ENV, REPO, REPO_URL, re, subprocess, textwrap):
+    import tomllib
+
     _script = textwrap.dedent(f"""
         set -euo pipefail
 
@@ -136,13 +136,34 @@ def _(BRANCH, ENV, REPO, REPO_URL, subprocess, textwrap):
             git clone --branch {BRANCH} {REPO_URL} {REPO}
         fi
 
-        cd {REPO}
-        uv python install 3.11          # pyproject pins requires-python == 3.11.*
-        # --extra gpu pulls mujoco-warp (CUDA); --no-dev skips pytest/ruff/marimo.
-        uv sync --frozen --extra gpu --no-dev
     """)
-    # check=True: this ensures that the environment was built properly, so we know we're good to proceed.
     subprocess.run(["bash", "-c", _script], check=True, env=ENV)
+    with (REPO / "pyproject.toml").open("rb") as _file:
+        _requires = tomllib.load(_file)["project"]["requires-python"]
+    _match = re.search(r"(?:==|>=|~=)\s*(\d+\.\d+)", _requires)
+    if _match is None:
+        raise ValueError(f"Cannot select a Python version from {_requires!r}")
+    _python_version = _match.group(1)
+    ENV["UV_PYTHON"] = _python_version
+    _commit = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=REPO, env=ENV, text=True
+    ).strip()
+    print(f"repo checkout: {BRANCH} @ {_commit}; requires-python: {_requires}")
+    # Both commands are safe to repeat: uv reuses an installed Python and an
+    # environment that already matches the lockfile.
+    subprocess.run(
+        ["uv", "python", "install", _python_version],
+        cwd=REPO,
+        env=ENV,
+        check=True,
+    )
+    # --extra gpu pulls mujoco-warp (CUDA); --no-dev skips pytest/ruff/marimo.
+    subprocess.run(
+        ["uv", "sync", "--frozen", "--extra", "gpu", "--no-dev"],
+        cwd=REPO,
+        env=ENV,
+        check=True,
+    )
     print("\nsetup done")
     return
 
@@ -163,7 +184,7 @@ def _(ENV, REPO, subprocess):
         [
             "uv",
             "run",
-            "--frozen",
+            "--no-sync",
             "--extra",
             "gpu",
             "--no-dev",
@@ -217,7 +238,7 @@ def _(mo, wandb_key, subprocess, REPO, ENV):
         [
             "uv",
             "run",
-            "--frozen",
+            "--no-sync",
             "--extra",
             "gpu",
             "--no-dev",
@@ -276,7 +297,7 @@ def _(
     subprocess,
 ):
     # --- run this cell to train the policy! notice the outputs, what do you think they mean? --------------------------
-    _cmd = ["uv", "run", "--frozen", "--extra", "gpu", "--no-dev"]
+    _cmd = ["uv", "run", "--no-sync", "--extra", "gpu", "--no-dev"]
     _cmd += ["scripts/train.py"]
     _cmd += ["--task", TASK, "--device", DEVICE, "--headless"]
     _cmd += ["--num_envs", str(int(NUM_ENVS))]
