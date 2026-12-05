@@ -22,7 +22,9 @@ class Logger:
     ):
         self.device = device
 
-        self.reward_logs = EpisodicLogs(num_envs, episode_dt, device=device)
+        self.reward_logs = EpisodicLogs(
+            num_envs, episode_dt, device=device, record_episodes=log_dir is not None
+        )
 
         self.iteration_logs = PerIterationLogs()
 
@@ -90,6 +92,12 @@ class Logger:
         os.makedirs(self.log_dir, exist_ok=True)
         with open(os.path.join(self.log_dir, "vitals.jsonl"), "a") as f:
             f.write(json.dumps(self.collect_vitals()) + "\n")
+        episodes = self.reward_logs.drain_completed_episodes()
+        if episodes:
+            with open(os.path.join(self.log_dir, "episodes.jsonl"), "a") as f:
+                for episode in episodes:
+                    episode["iteration"] = self.iteration_counter
+                    f.write(json.dumps(episode) + "\n")
 
     def estimate_ETA(self, times=["runtime"], mode="total"):
         if mode == "total":

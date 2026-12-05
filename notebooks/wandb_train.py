@@ -57,7 +57,8 @@ def _(mo):
     |---|---|
     | 1 Setup | Clones/Updates the repo and installs the locked GPU deps with `uv` |
     | 2 Train | Runs `scripts/train.py`, streaming the log below the cell |
-    | 3 Download | Zips a run's checkpoints and hands you the download |
+    | 3 Results | Graphs rewards and estimator losses; shows individual episode rewards |
+    | 4 Download | Zips a run's checkpoints and hands you the download |
 
     For each cell below, run it using **Shift + Enter**, or hit the small yellow play button on the top right.
     """)
@@ -318,7 +319,153 @@ def _(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md("""
-    ## 3 Download checkpoints
+    ## 3 Training results
+
+    The first two cells graph iteration averages from `vitals.jsonl`. The episode
+    cell reads `episodes.jsonl`, which is produced by training with this version
+    of the repo. Older runs only have iteration averages.
+    """)
+    return
+
+
+@app.cell
+def _(EXPERIMENT_NAME, REPO, TASK):
+    import json as _json
+
+    _experiment = EXPERIMENT_NAME.strip() or TASK
+    _logs = list((REPO / "logs" / _experiment).glob("*/vitals.jsonl"))
+    if not _logs:
+        raise FileNotFoundError(f"No training log under logs/{_experiment}")
+    latest_log = max(_logs, key=lambda path: path.stat().st_mtime)
+    with latest_log.open() as _file:
+        training_rows = [_json.loads(line) for line in _file if line.strip()]
+    print(f"Training results: {latest_log.parent}")
+    return latest_log, training_rows
+
+
+@app.cell
+def _(mo):
+    import html as _html
+
+    def training_chart(title, series, y_label):
+        """Draw named (iteration, value) series as an SVG."""
+        _points = [point for _, _, values in series for point in values]
+        if not _points:
+            raise ValueError(f"No values to graph for {title}")
+        _xmin = min(point[0] for point in _points)
+        _xmax = max(point[0] for point in _points)
+        _ymin = min(point[1] for point in _points)
+        _ymax = max(point[1] for point in _points)
+        _pad = max((_ymax - _ymin) * 0.05, 1e-6)
+        _ymin -= _pad
+        _ymax += _pad
+
+        def _xy(point):
+            x, y = point
+            return f"{65 + 720 * (x - _xmin) / max(_xmax - _xmin, 1):.1f},{270 - 230 * (y - _ymin) / (_ymax - _ymin):.1f}"
+
+        _lines = "".join(
+            f'<polyline points="{" ".join(map(_xy, values))}" fill="none" '
+            f'stroke="{color}" stroke-width="2"/>'
+            for _, color, values in series if values
+        )
+        _legend = " ".join(
+            f'<span style="color:{color};margin-right:15px">● {_html.escape(name)}</span>'
+            for name, color, _ in series
+        )
+        return mo.Html(
+            f'<div><strong>{_html.escape(title)}</strong>'
+            f'<svg viewBox="0 0 820 320" style="width:100%;max-width:900px" role="img" '
+            f'aria-label="{_html.escape(title)}">'
+            f'<line x1="65" y1="40" x2="65" y2="270" stroke="currentColor"/>'
+            f'<line x1="65" y1="270" x2="785" y2="270" stroke="currentColor"/>'
+            f'{_lines}'
+            f'<text x="65" y="290" font-size="12">{_xmin}</text>'
+            f'<text x="785" y="290" text-anchor="end" font-size="12">{_xmax}</text>'
+            f'<text x="57" y="44" text-anchor="end" font-size="12">{_ymax:.3g}</text>'
+            f'<text x="57" y="270" text-anchor="end" font-size="12">{_ymin:.3g}</text>'
+            f'<text x="410" y="315" text-anchor="middle" font-size="12">Iteration · {_html.escape(y_label)}</text>'
+            f'</svg><div>{_legend}</div></div>'
+        )
+
+    return (training_chart,)
+
+
+@app.cell
+def _(latest_log, training_chart, training_rows):
+    import math as _math
+
+    _reward = [
+        (int(row["iteration"]), float(row["rewards/total_rewards"]))
+        for row in training_rows
+        if "rewards/total_rewards" in row
+        and _math.isfinite(float(row["rewards/total_rewards"]))
+    ]
+    training_chart(
+        f"Average completed-episode reward · {latest_log.parent.name}",
+        [("Total reward", "#2563eb", _reward)],
+        "reward per second",
+    )
+    return
+
+
+@app.cell
+def _(latest_log, training_chart, training_rows):
+    import math as _math
+
+    def _metric(key):
+        return [
+            (int(row["iteration"]), float(row[key]))
+            for row in training_rows
+            if key in row and _math.isfinite(float(row[key]))
+        ]
+
+    _velocity = _metric("algorithm/mean_velocity_loss")
+    _grf = _metric("algorithm/mean_grf_loss")
+    if not _velocity or not _grf:
+        raise ValueError(f"No velocity/GRF estimator losses in {latest_log}")
+    training_chart(
+        f"Estimator losses · {latest_log.parent.name}",
+        [("Velocity", "#2563eb", _velocity), ("GRF", "#d97706", _grf)],
+        "mean Smooth L1 loss (unweighted)",
+    )
+    return
+
+
+@app.cell
+def _(latest_log):
+    import json as _json
+
+    # None prints every episode. Keep the notebook responsive for large runs.
+    EPISODES_TO_PRINT = 50
+    _path = latest_log.with_name("episodes.jsonl")
+    if not _path.exists():
+        print(f"No per-episode log at {_path}; train with the updated logger to create it.")
+    else:
+        from collections import deque as _deque
+
+        with _path.open() as _file:
+            _lines = (
+                list(_file) if EPISODES_TO_PRINT is None
+                else list(_deque(_file, maxlen=EPISODES_TO_PRINT))
+            )
+        print(f"Individual episode reward totals: {_path}")
+        print("Set EPISODES_TO_PRINT = None to print every episode.")
+        for _line in _lines:
+            _episode = _json.loads(_line)
+            print(
+                f"iteration={_episode['iteration']} env={_episode['env_id']} "
+                f"duration={_episode['duration_s']:.2f}s"
+            )
+            for _name, _value in _episode["rewards"].items():
+                print(f"  {_name}: {_value:.4f}")
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md("""
+    ## 4 Download checkpoints
 
     Runs live at `logs/<experiment_name>/<Mon##_HH-MM-SS>_<run>/model_<iter>.pt`.
     The zip carries each run's saved configs next to its checkpoints, so

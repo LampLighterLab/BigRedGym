@@ -2,7 +2,7 @@ import torch
 
 
 class EpisodicLogs:
-    def __init__(self, num_envs, episode_dt, window=100, device="cpu"):
+    def __init__(self, num_envs, episode_dt, window=100, device="cpu", record_episodes=False):
         self.log_items = {}
         self.episode_times = torch.zeros(num_envs, requires_grad=False, device=device)
         self.num_envs = num_envs
@@ -13,6 +13,8 @@ class EpisodicLogs:
         self.finished_episode_count = 0
         self.episode_dt = episode_dt
         self.device = device
+        self.record_episodes = record_episodes
+        self.completed_episodes = []
         self.average_episode_time = torch.zeros(
             self.window_size, requires_grad=False, device=device
         )
@@ -49,6 +51,18 @@ class EpisodicLogs:
         idx_reset = idx
         m = len(idx)
         assert m > 0
+        if self.record_episodes:
+            # Keep tensors on the device during collection; copy once per iteration.
+            self.completed_episodes.append(
+                (
+                    idx.clone(),
+                    self.episode_times[idx].clone(),
+                    {
+                        key: values[idx].clone()
+                        for key, values in self.log_items.items()
+                    },
+                )
+            )
         n = self.finished_episode_count % self.window_size
         m, n, idx = handle_overflow_entire_buffer(m, n, idx)
 
@@ -68,6 +82,27 @@ class EpisodicLogs:
             self.log_items[key][idx_reset] = 0.0
         self.finished_episodes["time"][n : n + m] = self.episode_times[idx]
         self.episode_times[idx_reset] = 0.0
+
+    def drain_completed_episodes(self):
+        """Return each completed episode's total reward terms and duration."""
+        if not self.completed_episodes:
+            return []
+        batches = self.completed_episodes
+        self.completed_episodes = []
+        env_ids = torch.cat([batch[0] for batch in batches]).cpu().tolist()
+        durations = torch.cat([batch[1] for batch in batches]).cpu().tolist()
+        rewards = {
+            key: torch.cat([batch[2][key] for batch in batches]).cpu().tolist()
+            for key in self.log_items
+        }
+        return [
+            {
+                "env_id": env_id,
+                "duration_s": duration,
+                "rewards": {key: values[i] for key, values in rewards.items()},
+            }
+            for i, (env_id, duration) in enumerate(zip(env_ids, durations))
+        ]
 
     def update_with_overflow(self, n, m, idx, idx_reset):
         k = n + m - self.window_size
