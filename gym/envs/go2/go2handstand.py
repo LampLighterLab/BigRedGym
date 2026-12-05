@@ -33,9 +33,12 @@ class Go2Handstand(
         if self.upright_bridge:
             self._bridge_rotation = torch.zeros_like(self.handstand_stage)
             self._bridge_settle = torch.zeros_like(self.handstand_stage)
+            self._arrived_upright = torch.zeros_like(
+                self.handstand_stage, dtype=torch.bool
+            )
             self._supported_peak_deg = torch.zeros_like(self.handstand_stage)
             self._supported_above_75_s = torch.zeros_like(self.handstand_stage)
-            self._bridge_batch_totals = torch.zeros(4, device=self.device)
+            self._bridge_batch_totals = torch.zeros(5, device=self.device)
             self._bridge_batch_count = 0
         self.fixed_shape_reset_curriculum = getattr(robust, "reset_curriculum", False)
         if self.fixed_shape_reset_curriculum:
@@ -84,6 +87,7 @@ class Go2Handstand(
         self._record_handstand_episodes(reset_mask)
         self._reset_stage[reset_mask] = 0
         if self.upright_bridge:
+            self._arrived_upright[reset_mask] = False
             self._supported_peak_deg[reset_mask] = 0
             self._supported_above_75_s[reset_mask] = 0
         if self.quiet_catch:
@@ -315,7 +319,10 @@ class Go2Handstand(
         sharing = 2 * front.amin(dim=1) / front.sum(dim=1).clamp(min=1e-6)
         rates = self.base_ang_vel
         calm = torch.exp(-rates[:, 0].square() / 0.6**2 - rates[:, 1].square() / 1.2**2)
-        return supported * rear_airborne * clearance * upright * sharing * calm
+        score = supported * rear_airborne * clearance * upright * sharing * calm
+        if getattr(self, "upright_bridge", False):
+            score = score * self._arrived_upright
+        return score
 
     def _update_upright_bridge(self):
         gravity = self.projected_gravity
@@ -335,12 +342,17 @@ class Go2Handstand(
         progress = ((alignment - 50) / 40).clamp(0, 1)
         self._bridge_rotation.copy_(supported * progress.square())
 
-        # Allow angular momentum below the catch and reward braking near upright.
+        # Reaching the catch pose unlocks settling, regardless of arrival speed.
+        arrival_angle = self.cfg.reward_settings.upright_arrival_deg
+        self._arrived_upright |= supported & (alignment >= arrival_angle)
+        # Keep the quiet reward available for recovery after a small overshoot.
         near_vertical = ((alignment - 75) / 15).clamp(0, 1)
         rotation = self.base_ang_vel.square().sum(dim=1) / 0.75**2
         translation = self.base_lin_vel.square().sum(dim=1) / 0.25**2
         calm = torch.exp(-rotation - translation)
-        self._bridge_settle.copy_(supported * near_vertical.square() * calm)
+        self._bridge_settle.copy_(
+            supported * self._arrived_upright * near_vertical.square() * calm
+        )
 
         measured = torch.where(supported, alignment.clamp_min(0), 0.0)
         self._supported_peak_deg.copy_(
@@ -367,18 +379,20 @@ class Go2Handstand(
                 self._supported_above_75_s,
                 touchdowns.float(),
                 self._best_hold,
+                self._arrived_upright.float(),
             )
         )
         self._bridge_batch_totals.add_((metrics * eligible).sum(dim=1))
         if report and self._bridge_batch_count:
-            pitch, duration, touchdowns, hold = (
+            pitch, duration, touchdowns, hold, arrivals = (
                 self._bridge_batch_totals / self._bridge_batch_count
             ).tolist()
             print(
                 f"[handstand capture] level={self.curriculum_level} "
                 f"mean_supported_peak_deg={pitch:.2f} "
                 f"mean_time_above_75_s={duration:.3f} "
-                f"mean_rear_touchdowns={touchdowns:.2f} mean_best_hold_s={hold:.3f}",
+                f"mean_rear_touchdowns={touchdowns:.2f} mean_best_hold_s={hold:.3f} "
+                f"upright_arrival_rate={arrivals:.1%}",
                 flush=True,
             )
             self._bridge_batch_totals.zero_()

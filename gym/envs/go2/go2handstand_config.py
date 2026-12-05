@@ -90,6 +90,7 @@ class Go2HandstandCfg(Go2Cfg):
         dof_pos_target = 12 * [1.5]
 
     class reward_settings(Go2Cfg.reward_settings):
+        upright_arrival_deg = 87.0  # Three degrees from upside-down vertical.
         handstand_joint_margin_rad = 0.05
         handstand_joint_limit_tolerance_rad = 0.01
         lean_share_sigma = 0.25

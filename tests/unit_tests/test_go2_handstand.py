@@ -249,6 +249,8 @@ def test_upright_bridge_grades_supported_rotation_and_rewards_quiet_catch():
     ):
         setattr(env, name, torch.zeros(1))
     env._head_contact = torch.zeros(1, dtype=torch.bool)
+    env._arrived_upright = torch.zeros(1, dtype=torch.bool)
+    env.upright_bridge = True
     env.terminated = torch.zeros(1, dtype=torch.bool)
 
     def scores(degrees):
@@ -266,13 +268,18 @@ def test_upright_bridge_grades_supported_rotation_and_rewards_quiet_catch():
     higher, settle = scores(68)
     assert higher > lower
     assert settle == 0
+    assert scores(85)[1] == 0
+    assert env._reward_handstand_capture()[0] == 0
+    env.base_ang_vel[0, 1] = 2.0
+    _, moving = scores(88)
+    assert env._arrived_upright[0]
+    env.base_ang_vel.zero_()
     _, quiet = scores(85)
     assert quiet > 0
-    env.base_ang_vel[0, 1] = 2.0
-    _, moving = scores(85)
+    assert env._reward_handstand_capture()[0] > 0
     assert moving < quiet * 0.01
-    assert env._supported_peak_deg.item() == pytest.approx(85)
-    assert env._supported_above_75_s.item() == pytest.approx(2 * env.dt)
+    assert env._supported_peak_deg.item() == pytest.approx(88)
+    assert env._supported_above_75_s.item() == pytest.approx(3 * env.dt)
 
     env.contact_forces[:, 0, 2] = 0
     assert scores(85) == (0, 0)
