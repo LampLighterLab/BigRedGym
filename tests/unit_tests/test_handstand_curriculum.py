@@ -257,7 +257,9 @@ def test_transfer_reset_adds_tilt_and_keeps_feet_coplanar():
         env._reset_idx(torch.ones(cfg.env.num_envs, dtype=torch.bool))
         assert env.projected_gravity[:, :2].abs().max() > 0.04
         for data in backend._datas:
-            feet = [data.body(f"{leg}_foot").xpos[2] for leg in ("FL", "FR", "RL", "RR")]
+            feet = [
+                data.body(f"{leg}_foot").xpos[2] for leg in ("FL", "FR", "RL", "RR")
+            ]
             assert max(feet) - min(feet) < 0.002
     finally:
         backend.close()

@@ -32,9 +32,9 @@ def plot_channels(pdf, title, data, origin):
     if {"stamp_sec", "stamp_nanosec"}.issubset(numeric):
         seconds = numeric.pop("stamp_sec")
         nanos = numeric.pop("stamp_nanosec")
-        numeric["message_elapsed_s"] = seconds - seconds.iloc[0] + (
-            nanos - nanos.iloc[0]
-        ) * 1e-9
+        numeric["message_elapsed_s"] = (
+            seconds - seconds.iloc[0] + (nanos - nanos.iloc[0]) * 1e-9
+        )
     if "crc" in numeric:
         numeric = numeric.drop(columns="crc")
     time = data.t - origin
@@ -42,7 +42,9 @@ def plot_channels(pdf, title, data, origin):
     state_changes = states.ne(states.shift())
     states_seen = states[state_changes]
     figure, axis = plt.subplots(figsize=(11, 3))
-    axis.step(time[state_changes], states_seen.cat.codes, where="post", color=MATLAB_BLUE)
+    axis.step(
+        time[state_changes], states_seen.cat.codes, where="post", color=MATLAB_BLUE
+    )
     axis.set_yticks(range(len(states.cat.categories)), states.cat.categories)
     axis.set(xlabel="Time from first packet (s)", title=f"{title} | State")
     figure.tight_layout()
@@ -88,7 +90,9 @@ def plot_archive(path, output):
             if name in members:
                 with archive.open(members[name]) as handle:
                     streams[name] = pd.read_csv(handle)
-        origin = min((data.t.min() for data in streams.values() if not data.empty), default=0)
+        origin = min(
+            (data.t.min() for data in streams.values() if not data.empty), default=0
+        )
         with PdfPages(output) as pdf:
             for name in STREAMS:
                 title = f"{path.stem} | {name}"

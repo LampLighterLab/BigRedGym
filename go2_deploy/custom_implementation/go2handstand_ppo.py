@@ -267,10 +267,11 @@ class PPOHandstandDeployConfig(CustomConfig):
         gap = low - high
         if torch.any(gap > 0):
             joint = int(gap.argmax())
+            velocity = controller.ppo_handstand_measured_velocity[joint]
             raise ValueError(
                 "PPO command has no target within slew and effort limits "
                 f"for {JOINTS[joint]}: measured={float(position[joint]):.4f} rad, "
-                f"velocity={float(controller.ppo_handstand_measured_velocity[joint]):.4f} rad/s, "
+                f"velocity={float(velocity):.4f} rad/s, "
                 f"previous={float(previous[joint]):.4f} rad, "
                 f"requested={float(target[joint]):.4f} rad, "
                 f"interval=[{float(low[joint]):.4f}, {float(high[joint]):.4f}] rad"
