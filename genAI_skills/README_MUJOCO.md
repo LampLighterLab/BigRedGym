@@ -160,6 +160,8 @@ SDK is elsewhere, set `asset.vsim_visual_mesh_dir` in the Go2 config to its
 `assets/go2/assets` directory. The wheel alone does not include these meshes.
 VSim substitutes these visuals before converting our URDF; joints, collisions,
 and inertias still come from our robot, not the vendor's `go2_og.vsim`.
+To play an older saved Go2 config that requests these optional visuals, pass
+`scripts/play.py --no-visual-model` to load the URDF collision geometry.
 
 ### Optional Unitree Go2 deployment setup
 
@@ -384,6 +386,42 @@ an additive gait reference or position-target clipping. Their frequency
 observation reads the active controller frequency used by the phase clock.
 Hardware validation of this formulation remains outstanding.
 
+Go2Height adds a per-environment `base_height_command` (0.15-0.38 m) to
+Go2Trot, observed by actor and critic and stepped by the Up/Down teleop keys.
+Its `reference_traj` centers the gait on a two-link inverse-kinematics posture
+for the commanded height instead of the fixed nominal posture, and the
+one-sided `min_base_height` reward is disabled. Tests cover command sampling,
+the posture's height in the MuJoCo model, observation scaling, reward math,
+and teleop clamping.
+
+`scripts/evaluate_go2height.py` is its fixed-schedule tracking evaluation:
+
+```bash
+uv run --frozen scripts/evaluate_go2height.py --load_run RUN --checkpoint 500 \
+  --original_cfg [--replicas 8] [--check]
+```
+
+On MuJoCo CPU with deterministic actions, zero velocity and yaw commands, a
+2 Hz gait, and no pushes or domain randomization, it commands 0.38, 0.15,
+0.38, 0.15, and 0.38 m for 4 s each and never resets the robot; a base contact
+is recorded as a failure. It writes a per-step CSV, a JSON report with
+provenance, and a PDF under `logs/go2height_eval/`, outside the run directory,
+because checkpoint selection treats any run-directory entry containing "model"
+as a checkpoint. `--check` fails unless every replica reaches both targets
+(steady-state RMSE at most 2 cm over each segment's last 2 s), completes all
+four transitions, and stays below 20 degrees of tilt. Metric definitions have
+synthetic tests; they do not establish hardware behavior.
+
+The first 500-iteration baseline (seed 42) passes this check for eight initial
+gait phases, with two limitations. Its steady stance at the 0.38 m command is
+about 2 cm low. There, the gait reference's stance extension exceeds the calf
+limit, and MuJoCo's soft joint limits at the 50 Hz simulation let the stance
+calves pass their URDF extension limit by about 0.12 rad. At the 0.15 m
+command it crouches by abducting the front hips, and the diagonal trot
+degrades to mostly three-foot support. With the training PD gains, PD targets
+alone sag even the nominal posture to about 0.20 m, so the policy's offsets
+carry the body at every height. Deployability is unvalidated.
+
 The earlier additive-reference tuning checkpoint is provisional: reduced
 residual action scales,
 revised action-rate and yaw-tracking rewards, and revised command sampling
@@ -407,6 +445,70 @@ their analysis helpers are no longer included. Training, playback,
 calibration failed its learning threshold; its removal supplies no passing
 learning-quality evidence. Historical reports were generated, ignored artifacts
 and are not guaranteed to exist in a checkout.
+
+### Go2Rhythm fixed-tempo evaluation
+
+This command runs the rule-based standing squat on MuJoCo CPU without a checkpoint.
+
+```bash
+uv run --frozen scripts/evaluate_go2rhythm.py --controller ik-pd \
+  --freqs 0.75,1.0,1.25 --amps 0.02,0.04,0.06 --output logs/ik-pd.json
+```
+
+The baseline tracks standing IK positions and velocities with the task's joint
+PD gains. It uses the gravity projection to level the stance and computes
+support torques from the nominal stance, masses, and commanded squat
+acceleration. It shares the beat schedule,
+physics, and JSON metrics with PPO. Give the baseline the same `--task` and
+`--load_run RUN` as the PPO evaluation to use the run's saved environment config.
+
+For B' use `--task go2rhythm_reactive --load_run RUN` with the chosen
+`--checkpoint` and `--advance_s` for the reactive or time-advanced variant.
+For C use `--task go2rhythm --load_run RUN` with its chosen `--checkpoint`.
+Keep `--freqs`, `--amps`, `--seconds`, `--seed`, `--replicas`, and `--dr`
+matched across reports. The timing metrics use the original beat schedule
+even when `--advance_s` advances a controller's input.
+
+With the default 16 s steady segment, the v1 timing filter reports more than
+30 ms of squat-bottom timing variation at 0.4, 0.5, and 0.625 Hz even for an
+ideal sampled sinusoid. The default remains v1. Use `--protocol v2` for local
+zero-phase smoothing and sub-sample bottom times, or `--protocol both` to score
+one rollout twice. With `--output logs/ik-pd.json`, `both` writes
+`logs/ik-pd.v1.json` and `logs/ik-pd.v2.json`. Compare reports within a protocol.
+
+Use `--task go2height --load_run RUN --checkpoint N` for the frozen B0
+controller. The evaluator drives its height command while preserving its
+2 Hz gait clock and saved Go2Height reset and control parameters. Save one
+rollout with `--trace PATH.npz` and add `--record-pose` to save poses for
+rendering. Reuse it with `--rescore PATH.npz --protocol both --output PATH.json`.
+New traces include `foot_grf_world_n` in time, trial, foot, XYZ order and
+`body_weight_n` for each trial. The metadata names the feet in stored order.
+The legacy `fz` channel is total vertical foot force divided by body weight.
+The [proposal v13 handoff](../docs/ikpd-baseline-handoff.md) records the
+campaign, and the [results workflow](../docs/results/go2rhythm/README.md)
+describes sharing scores and traces.
+
+### Go2Rhythm tempo-switch recording
+
+The shared recorder uses a 5 cm command and a beat-aligned switch from 60 to
+90 BPM at 11 s. It writes an MP4 with a metronome and height and contact
+overlays, plus a JSON report under `logs/go2rhythm_media/`.
+
+```bash
+uv run --frozen --with imageio-ffmpeg python scripts/go2rhythm/render_metronome_demo.py \
+  --controller ik-pd --load_run Nov23_15-32-46_stance_v6
+```
+
+With IK/PD, `--load_run` selects the saved stance config and can be omitted to
+use the current task config. Use `--controller ppo --load_run RUN` for Policy C
+or add `--task go2rhythm_reactive --advance_s 0.013` for B′ with advance.
+`--out PATH.mp4` selects the destination. The earlier 4 cm demo remains
+available via `python -m scripts.render_go2rhythm_video`.
+
+`scripts.go2rhythm.render_comparison` stacks synchronized metronome clips
+or renders saved poses with a shared metronome and matching telemetry overlays.
+Use `--show-grf` with pose traces that include per-foot GRF to display each
+foot's vertical force in Newtons.
 
 ## Notes
 
@@ -445,6 +547,7 @@ uv run --frozen scripts/train.py [OPTIONS]
 | `mini_cheetah_osc` | Mini Cheetah (oscillator) | Floating-base | 12 |
 | `go2` | Unitree Go2 | Floating-base | 12 |
 | `go2trot` | Unitree Go2 (trot based on clock) | Floating-base | 12 |
+| `go2height` | Go2Trot with commanded base height | Floating-base | 12 |
 | `humanoid` | MIT Humanoid | Floating-base | 30 |
 | `humanoid_running` | Humanoid (running) | Floating-base | 30 |
 

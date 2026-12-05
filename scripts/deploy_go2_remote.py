@@ -21,8 +21,9 @@ import shlex
 import subprocess
 
 TMUX_SESSION = "go2_deploy"
-# "/.git/" only: thirdparty/unitree_sdk2_python keeps its own .git for the pin check
-RSYNC_EXCLUDES = ["/.venv/", "/logs/", "/wandb/", "__pycache__/", "/.git/"]
+# Exclude the repo Git entry (directory or worktree file), but keep an SDK checkout.
+RSYNC_EXCLUDES = ["/.venv*/", "/logs/", "/wandb/", "__pycache__/", "/.git"]
+SDK_CHECKOUT = "thirdparty/unitree_sdk2_python"
 
 
 def remote_bundle_path(bundle):
@@ -32,7 +33,10 @@ def remote_bundle_path(bundle):
 
 def sync_commands(host, remote_dir, bundle):
     remote_bundle = f"{remote_dir}/{remote_bundle_path(bundle)}"
-    excludes = [arg for pattern in RSYNC_EXCLUDES for arg in ("--exclude", pattern)]
+    patterns = list(RSYNC_EXCLUDES)
+    if not os.path.isdir(SDK_CHECKOUT):
+        patterns.append(f"/{SDK_CHECKOUT}/")  # keep the Jetson's installed SDK
+    excludes = [arg for pattern in patterns for arg in ("--exclude", pattern)]
     return [
         ["rsync", "-az", "--delete", *excludes, "./", f"{host}:{remote_dir}/"],
         ["ssh", host, f"mkdir -p {shlex.quote(remote_bundle)}"],
@@ -40,12 +44,19 @@ def sync_commands(host, remote_dir, bundle):
     ]
 
 
-def launch_command(host, remote_dir, bundle, interface, cyclonedds_home):
+def launch_command(
+    host, remote_dir, bundle, interface, cyclonedds_home, rhythm_trial=None
+):
+    trial_env = (
+        f"export GO2_RHYTHM_TRIAL={shlex.quote(rhythm_trial)} && "
+        if rhythm_trial
+        else ""
+    )
     deploy = (
         f"cd {shlex.quote(remote_dir)} && "
         # no rc files run (see below), so put uv's install dir on PATH here
         'export PATH="$HOME/.local/bin:$PATH" && '
-        f"export CYCLONEDDS_HOME={cyclonedds_home} && "
+        f"export CYCLONEDDS_HOME={cyclonedds_home} && {trial_env}"
         # --no-dev: the dev group pulls mujoco-warp -> warp-lang, which has no
         # wheel for the Jetson (aarch64, glibc 2.31)
         "uv run --frozen --no-dev --extra unitree_sdk python -m go2_deploy.deploy "
@@ -58,7 +69,8 @@ def launch_command(host, remote_dir, bundle, interface, cyclonedds_home):
     # Jetsons) and whatever its rc files do.
     pane = f"bash --noprofile --norc -c {shlex.quote(deploy)}"
     # -A attaches to a session that is already running instead of starting twice
-    tmux = f"tmux new-session -A -s {TMUX_SESSION} {shlex.quote(pane)}"
+    attach = "" if rhythm_trial else "-A "
+    tmux = f"tmux new-session {attach}-s {TMUX_SESSION} {shlex.quote(pane)}"
     return ["ssh", "-t", host, tmux]
 
 
@@ -103,7 +115,10 @@ def main():
     parser.add_argument("--pull_logs", action="store_true", help="Only fetch logs")
     parser.add_argument("--install", action="store_true", help="See above")
     parser.add_argument("--dry_run", action="store_true", help="Print commands only")
+    parser.add_argument("--rhythm_trial", help="Start a fresh wired H4 stream trial")
     args = parser.parse_args()
+    if args.rhythm_trial and (args.install or args.pull_logs):
+        parser.error("--rhythm_trial is for wired deployment")
 
     if args.pull_logs:
         run(pull_logs_command(args.host, args.remote_dir), args.dry_run)
@@ -112,6 +127,14 @@ def main():
         parser.error("--bundle is required unless --pull_logs is given")
     if not os.path.isfile(os.path.join(args.bundle, "deploy_meta.json")):
         parser.error(f"{args.bundle} is not a policy bundle (no deploy_meta.json)")
+
+    if args.rhythm_trial:
+        preflight = (
+            f"if tmux has-session -t ={TMUX_SESSION} 2>/dev/null; then "
+            f"echo 'Stop the previous {TMUX_SESSION} session' >&2; "
+            "exit 1; fi"
+        )
+        run(["ssh", args.host, preflight], args.dry_run)
 
     for command in sync_commands(args.host, args.remote_dir, args.bundle):
         run(command, args.dry_run)
@@ -128,6 +151,7 @@ def main():
             args.bundle,
             args.interface,
             args.cyclonedds_home,
+            args.rhythm_trial,
         ),
         args.dry_run,
     )

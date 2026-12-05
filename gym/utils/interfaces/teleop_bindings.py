@@ -24,7 +24,7 @@ natural U/O pair collides with vsim's step toggle:
      N M             N / M   yaw left / right
                      R       reset envs
                      Esc     quit (or close the window)
-                     Up/Down up / down (command effects: student TODO)
+                     Up/Down base height up / down (height tasks)
 
 GLFW (MuJoCo) uses ASCII codes for letter keys, so `ord(letter)` is the
 keycode. Each viewer adapter translates named special keys such as UP/DOWN
@@ -53,7 +53,7 @@ HELP_LINES = (
     "  I/K           forward / back",
     "  J/L           strafe left / strafe right",
     "  N/M           yaw left / yaw right",
-    "  Up/Down       up / down (command effects: student TODO)",
+    "  Up/Down       base height up / down (height tasks)",
     "  R             reset envs",
     "  Esc / window  quit",
     "  commands step in 1/5 increments of max",
@@ -61,9 +61,10 @@ HELP_LINES = (
 
 
 class TeleopCommands:
-    """Velocity-command limits, increments, and the effect of each action.
+    """Command limits, increments, and the effect of each action.
 
-    Engine-agnostic: it only touches ``env.commands`` and the reset path.
+    Engine-agnostic: it only touches ``env.commands``, the optional
+    ``env.base_height_command``, and the reset path.
     """
 
     def __init__(self, env):
@@ -78,6 +79,14 @@ class TeleopCommands:
 
         self.max_vel_yaw = 2.0
         self.increment_yaw = self.max_vel_yaw * 0.2
+
+        # Height tasks clamp to the range the policy was trained on.
+        self.has_height_command = hasattr(env, "base_height_command")
+        if self.has_height_command:
+            self.min_height, self.max_height = env.command_ranges["base_height"]
+            self.increment_height = (self.max_height - self.min_height) * 0.2
+            # Start standing tall; five DOWN presses reach the lowest height.
+            env.base_height_command[:] = self.max_height
 
         env.commands[:] = 0.0
         env.commands[:, 0] = 1.0  # seed forward velocity so motion is visible
@@ -101,11 +110,24 @@ class TeleopCommands:
             c[:, 2] = torch.clamp(c[:, 2] + self.increment_yaw, max=self.max_vel_yaw)
         elif action == "yaw_right":
             c[:, 2] = torch.clamp(c[:, 2] - self.increment_yaw, min=-self.max_vel_yaw)
+        elif action in ("up", "down"):
+            self._step_height(1.0 if action == "up" else -1.0)
         elif action == "reset":
             self.env.timed_out[:] = True
             self.env.reset()
         else:
             raise ValueError(f"unknown teleop action {action!r}")
+
+    def _step_height(self, direction: float) -> None:
+        if not self.has_height_command:
+            print("Up/Down: this task has no base-height command")
+            return
+        h = self.env.base_height_command
+        h[:] = torch.clamp(
+            h + direction * self.increment_height,
+            min=self.min_height,
+            max=self.max_height,
+        )
 
     def print_help(self, viewer_name: str) -> None:
         print("______________________________________________________________")
