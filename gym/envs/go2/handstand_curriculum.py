@@ -92,7 +92,12 @@ class HandstandCurriculum:
             & (self._reset_level == self.curriculum_level)
             & (self.terminated | self.timed_out)
         )
-        self._curriculum_episodes += int(eligible.sum().item())
+        completed = int(eligible.sum().item())
+        self._curriculum_episodes += completed
+        if getattr(self, "upright_bridge", False) and completed:
+            self._log_upright_bridge_batch(
+                eligible, completed, self._curriculum_episodes >= c.min_episodes
+            )
         hold_seconds = c.hold_seconds
         if getattr(self, "four_foot_randomization", False):
             hold_seconds = self.cfg.robustness.hold_seconds_by_level[

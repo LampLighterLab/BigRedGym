@@ -253,6 +253,34 @@ code cell starts training in a separate process and prints the log and
 checkpoint paths. Run the second code cell while training to check progress.
 W&B is disabled in the launcher.
 
+#### TA training launcher
+
+In a checkout of this branch, run `python scripts/train_go2_ta.py`. The
+launcher installs the locked Python 3.11 environment and trains the
+fixed-start, one-shot profile from scratch. It enables the experimental
+supported-upright reward by default. Use `--baseline` for the original
+reward, and use `--background` to return after starting training.
+
+For MoLab, upload the single packaged file `go2-ta-train.pyz` to the
+notebook workspace, select a GPU, and run this Python cell.
+
+```python
+import subprocess as _subprocess
+import sys as _sys
+
+_subprocess.run(
+    [_sys.executable, "go2-ta-train.pyz", "--background"],
+    check=True,
+)
+```
+
+The launcher prints the log and checkpoint paths. The experimental reward
+grades rotation from 50° to 90° while both front feet support the robot
+and both rear feet are clear. A separate term rewards quiet arrival above
+75° using torso angular and linear velocity. The strict hold and promotion
+rules are unchanged. Curriculum batches log mean supported peak alignment,
+supported time above 75°, rear touchdowns, and best strict hold.
+
 For a quiet-catch experiment, add `--handstand-quiet-catch` to the transfer
 command. It adds a continuous reward for low angular rates, low front-foot
 slip and even front-foot loading while the rear feet are clear. The first

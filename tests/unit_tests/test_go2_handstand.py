@@ -1,5 +1,6 @@
 """Handstand rewards distinguish support and held sequences from exploits."""
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -236,3 +237,48 @@ def test_catch_replay_preserves_geometry_and_cannot_promote(monkeypatch):
     env._catch_recorded.zero_()
     env._score_quiet_catch()
     assert env.catch_pairs_buffered == 16
+
+
+def test_upright_bridge_grades_supported_rotation_and_rewards_quiet_catch():
+    env = task()
+    for name in (
+        "_bridge_rotation",
+        "_bridge_settle",
+        "_supported_peak_deg",
+        "_supported_above_75_s",
+    ):
+        setattr(env, name, torch.zeros(1))
+    env._head_contact = torch.zeros(1, dtype=torch.bool)
+    env.terminated = torch.zeros(1, dtype=torch.bool)
+
+    def scores(degrees):
+        pitch = math.radians(degrees)
+        env.projected_gravity[0] = torch.tensor([math.sin(pitch), 0, -math.cos(pitch)])
+        env._update_upright_bridge()
+        return (
+            env._reward_handstand_supported_upright().item(),
+            env._reward_handstand_settled_upright().item(),
+        )
+
+    lower, settle = scores(60)
+    assert lower > 0
+    assert settle == 0
+    higher, settle = scores(68)
+    assert higher > lower
+    assert settle == 0
+    _, quiet = scores(85)
+    assert quiet > 0
+    env.base_ang_vel[0, 1] = 2.0
+    _, moving = scores(85)
+    assert moving < quiet * 0.01
+    assert env._supported_peak_deg.item() == pytest.approx(85)
+    assert env._supported_above_75_s.item() == pytest.approx(2 * env.dt)
+
+    env.contact_forces[:, 0, 2] = 0
+    assert scores(85) == (0, 0)
+    env.contact_forces[:, 0, 2] = 49.05
+    env.contact_forces[:, 2, 2] = 49.05
+    assert scores(85) == (0, 0)
+    env.contact_forces[:, 2, 2] = 0
+    env._head_contact[0] = True
+    assert scores(85) == (0, 0)

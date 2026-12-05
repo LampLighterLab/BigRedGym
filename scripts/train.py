@@ -113,6 +113,11 @@ def make_train_parser():
         help="Train from a fixed four-foot reset, then ramp friction and roll/pitch.",
     )
     parser.add_argument(
+        "--handstand-upright-bridge",
+        action="store_true",
+        help="Reward supported rotation and quiet arrival near vertical.",
+    )
+    parser.add_argument(
         "--handstand-one-shot",
         action="store_true",
         help="Penalize rear-foot touchdowns and falls in four-foot handstand training.",
@@ -191,6 +196,16 @@ def setup(args=None, env_cfg=None, train_cfg=None):
         startup.contact_friction_range = [0.75, 0.75]
         startup.link_mass_scale_range = None
         env_cfg.domain_randomization.episode.scale_ranges = {}
+
+    upright_bridge = getattr(args, "handstand_upright_bridge", False)
+    if upright_bridge:
+        if not reset_curriculum:
+            raise ValueError(
+                "--handstand-upright-bridge requires --handstand-reset-curriculum"
+            )
+        env_cfg.robustness.upright_bridge = True
+        train_cfg.critic.reward.weights.handstand_supported_upright = 2.0
+        train_cfg.critic.reward.weights.handstand_settled_upright = 2.0
 
     if getattr(args, "handstand_capture_reward", False) or transfer:
         if not four_foot:
