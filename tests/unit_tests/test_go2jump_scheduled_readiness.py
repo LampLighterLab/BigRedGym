@@ -366,7 +366,7 @@ def test_native_warp_unready_command_terminates_without_bootstrap():
 def test_submission_plan_keeps_default_and_smoke_budgets_separate():
     from start_from_scratch_train import TrainingPlan, training_plan
 
-    expected = TrainingPlan("cuda:0", 2048, 2000, 100, 17)
+    expected = TrainingPlan("cuda:0", 2048, 1000, 100, 17)
     assert training_plan() == expected
     assert training_plan("cpu") == TrainingPlan("cpu", 4, 10, 5, 17)
     assert training_plan("cuda:0") == TrainingPlan("cuda:0", 4, 10, 5, 17)
