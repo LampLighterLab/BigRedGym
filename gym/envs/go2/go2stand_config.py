@@ -1180,6 +1180,10 @@ class Go2StandRunnerCfg(Go2RunnerCfg):
         # high the cap was set. set_discount_rates() converts this using
         # ctrl_dt (task_registry.set_discount_rates).
         discount_horizon = 3.0
+        # Likewise GAE's lambda: the inherited 0.95 is per step, a 0.5 s
+        # advantage horizon at 40 Hz but only 0.2 s at 100 Hz. Stated in
+        # seconds it stays 0.5 s (lambda 0.98 at 100 Hz).
+        GAE_bootstrap_horizon = 0.5
         # Locomotion's value, and not to be lowered: at 0.001 exploration
         # collapses (action_std 1.00 -> 0.11) and the policy locks into a rigid
         # sub-second hold before it can discover active balance. A rising
