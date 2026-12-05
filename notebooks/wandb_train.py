@@ -106,9 +106,8 @@ def _(mo):
     mo.md("""
     ## 1 Setup
     
-    Here we clone the repository from [GitHub](https://github.com/LampLighterLab/BigRedGym). Notice that we
-    must specify the branch as `main`, along with the repository itself, so we can clone the right one. In the future,
-    you should substitute the URL for your fork and whatever branch you are developing policies on.
+    This notebook trains `go2osc` from the `dev-straight-phase2-estimator-sim2real`
+    branch of [sidharthmrao/BigRedGym](https://github.com/sidharthmrao/BigRedGym).
     """)
     return
 
@@ -116,8 +115,8 @@ def _(mo):
 @app.cell
 def _():
     # --- edit, run this cell, then run the next one --------------------------
-    BRANCH = "main"
-    REPO_URL = "https://github.com/LampLighterLab/BigRedGym.git"
+    BRANCH = "dev-straight-phase2-estimator-sim2real"
+    REPO_URL = "https://github.com/sidharthmrao/BigRedGym.git"
     return BRANCH, REPO_URL
 
 
@@ -129,9 +128,10 @@ def _(BRANCH, ENV, REPO, REPO_URL, subprocess, textwrap):
         command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 
         if [ -d {REPO}/.git ]; then
+            git -C {REPO} remote set-url origin {REPO_URL}
             git -C {REPO} fetch origin {BRANCH}
             git -C {REPO} checkout {BRANCH}
-            git -C {REPO} pull --ff-only
+            git -C {REPO} pull --ff-only origin {BRANCH}
         else
             git clone --branch {BRANCH} {REPO_URL} {REPO}
         fi
@@ -236,10 +236,10 @@ def _(mo, wandb_key, subprocess, REPO, ENV):
 @app.cell
 def _():
     # --- edit, run this cell, then **run the next one** --------------------------
-    TASK = "go2trot"  # go2trot | mini_cheetah | humanoid | pendulum ...
+    TASK = "go2osc"
     DEVICE = "cuda:0"  # specifies which GPU to use - do not edit this line unless you know what this means!
     NUM_ENVS = 512  # 16,384 rollout samples / 512 robots = 32 steps per robot.
-    MAX_ITERATIONS = 550
+    MAX_ITERATIONS = 2000
     EXPERIMENT_NAME = ""  # blank -> the task's default
     RESUME = False  # resume the newest run for this experiment (if you stopped a training run)
     USE_WANDB = False
@@ -367,25 +367,26 @@ def _(mo):
         _lines = "".join(
             f'<polyline points="{" ".join(map(_xy, values))}" fill="none" '
             f'stroke="{color}" stroke-width="2"/>'
-            for _, color, values in series if values
+            for _, color, values in series
+            if values
         )
         _legend = " ".join(
             f'<span style="color:{color};margin-right:15px">● {_html.escape(name)}</span>'
             for name, color, _ in series
         )
         return mo.Html(
-            f'<div><strong>{_html.escape(title)}</strong>'
+            f"<div><strong>{_html.escape(title)}</strong>"
             f'<svg viewBox="0 0 820 320" style="width:100%;max-width:900px" role="img" '
             f'aria-label="{_html.escape(title)}">'
             f'<line x1="65" y1="40" x2="65" y2="270" stroke="currentColor"/>'
             f'<line x1="65" y1="270" x2="785" y2="270" stroke="currentColor"/>'
-            f'{_lines}'
+            f"{_lines}"
             f'<text x="65" y="290" font-size="12">{_xmin}</text>'
             f'<text x="785" y="290" text-anchor="end" font-size="12">{_xmax}</text>'
             f'<text x="57" y="44" text-anchor="end" font-size="12">{_ymax:.3g}</text>'
             f'<text x="57" y="270" text-anchor="end" font-size="12">{_ymin:.3g}</text>'
             f'<text x="410" y="315" text-anchor="middle" font-size="12">Iteration · {_html.escape(y_label)}</text>'
-            f'</svg><div>{_legend}</div></div>'
+            f"</svg><div>{_legend}</div></div>"
         )
 
     return (training_chart,)
@@ -440,13 +441,16 @@ def _(latest_log):
     EPISODES_TO_PRINT = 50
     _path = latest_log.with_name("episodes.jsonl")
     if not _path.exists():
-        print(f"No per-episode log at {_path}; train with the updated logger to create it.")
+        print(
+            f"No per-episode log at {_path}; train with the updated logger to create it."
+        )
     else:
         from collections import deque as _deque
 
         with _path.open() as _file:
             _lines = (
-                list(_file) if EPISODES_TO_PRINT is None
+                list(_file)
+                if EPISODES_TO_PRINT is None
                 else list(_deque(_file, maxlen=EPISODES_TO_PRINT))
             )
         print(f"Individual episode reward totals: {_path}")
