@@ -5,9 +5,12 @@ import torch
 from gym.envs.go2.go2 import Go2
 from gym.envs.go2.handstand_curriculum import HandstandCurriculum
 from gym.envs.go2.handstand_quiet_catch import HandstandQuietCatch
+from gym.envs.go2.handstand_training_safety import HandstandTrainingSafety
 
 
-class Go2Handstand(HandstandQuietCatch, HandstandCurriculum, Go2):
+class Go2Handstand(
+    HandstandTrainingSafety, HandstandQuietCatch, HandstandCurriculum, Go2
+):
     @property
     def handstand_stage_obs(self):
         return self.handstand_stage.unsqueeze(1) / 2
@@ -19,6 +22,7 @@ class Go2Handstand(HandstandQuietCatch, HandstandCurriculum, Go2):
         self._kick_time = torch.zeros_like(self.handstand_stage)
         self._init_handstand_curriculum()
         self._init_quiet_catch()
+        self._init_training_safety()
         robust = getattr(self.cfg, "robustness", None)
         self.robustness_enabled = robust is not None and robust.enabled
         self.four_foot_randomization = self.robustness_enabled and getattr(
@@ -39,15 +43,6 @@ class Go2Handstand(HandstandQuietCatch, HandstandCurriculum, Go2):
         if self.robustness_enabled:
             self._takeoff_progress = torch.zeros(self.num_envs, device=self.device)
             self._takeoff_progress_reward = torch.zeros_like(self._takeoff_progress)
-            self._applied_target = torch.zeros_like(self.dof_pos_target)
-            self._target_slew = (
-                0.7
-                * self.dt
-                * self.dof_vel_limits.index_select(0, self.actuated_dof_indices)
-            )
-            self._target_bounds = self.dof_pos_limits.index_select(
-                0, self.actuated_dof_indices
-            )
             self._sensor_noise_level = torch.zeros(self.num_envs, 1, device=self.device)
             self._sensor_bias = torch.zeros(self.num_envs, 30, device=self.device)
             self._sensor_previous = torch.zeros_like(self._sensor_bias)
@@ -87,11 +82,11 @@ class Go2Handstand(HandstandQuietCatch, HandstandCurriculum, Go2):
             nominal = self.default_dof_pos.index_select(1, self.actuated_dof_indices)
             if not self.four_foot_randomization:
                 target[standing] = (previous - nominal)[0]
-            self._applied_target[reset_mask] = target[reset_mask]
             self._takeoff_progress[reset_mask] = self.projected_gravity[
                 reset_mask, 0
             ].clamp(0, 1)
             self._takeoff_progress_reward[reset_mask] = 0
+        self._applied_target[reset_mask] = target[reset_mask]
         self.dof_pos_target[reset_mask] = target[reset_mask]
         self.dof_pos_history[reset_mask] = target[reset_mask].repeat(1, 3)
         self._lean_time[reset_mask] = 0
@@ -356,15 +351,7 @@ class Go2Handstand(HandstandQuietCatch, HandstandCurriculum, Go2):
                 self.root_states[pushed, 7:9] += delta
                 self._push_step[pushed] = -1
                 self._backend.set_all_root_states()
-        if self.robustness_enabled:
-            nominal = self.default_dof_pos.index_select(1, self.actuated_dof_indices)
-            low, high = self._target_bounds.T
-            target = (self.dof_pos_target + nominal).clamp(low, high) - nominal
-            delta = (target - self._applied_target).clamp(
-                -self._target_slew, self._target_slew
-            )
-            self._applied_target.add_(delta)
-            self.dof_pos_target.copy_(self._applied_target)
+        self._apply_training_target()
 
     def _reward_handstand_takeoff_progress(self):
         return self._takeoff_progress_reward
@@ -409,6 +396,9 @@ class Go2Handstand(HandstandQuietCatch, HandstandCurriculum, Go2):
 
     def _check_terminations_and_timeouts(self):
         super()._check_terminations_and_timeouts()
+        self.terminated |= (
+            self._head_contact | self._infeasible_target | self._joint_limit_violation
+        )
         if self.one_shot:
             gravity = self.projected_gravity
             excessive_tilt = (gravity[:, 1].abs() > 0.65) | (gravity[:, 2] > 0.55)

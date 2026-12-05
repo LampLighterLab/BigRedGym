@@ -261,3 +261,51 @@ def test_transfer_reset_adds_tilt_and_keeps_feet_coplanar():
             assert max(feet) - min(feet) < 0.002
     finally:
         backend.close()
+
+
+def test_training_caps_policy_requests_and_terminates_an_empty_interval(env):
+    nominal = env.default_dof_pos
+    env._applied_target.copy_(env.dof_pos - nominal)
+    env.dof_vel.zero_()
+    previous = env._applied_target.clone()
+    env.dof_pos_target.fill_(20.0)
+    env._apply_training_target()
+
+    assert not env._infeasible_target.any()
+    assert ((env.dof_pos_target - previous).abs() <= env._target_slew + 1e-6).all()
+    assert (env._reward_handstand_request_error() < 0).all()
+
+    env._applied_target[0, 0] -= 10.0
+    env._apply_training_target()
+    env._check_terminations_and_timeouts()
+    assert env._infeasible_target[0]
+    assert not env._infeasible_target[1:].any()
+    assert env.terminated[0]
+    assert env._reward_handstand_command_failure()[0] * env.dt == pytest.approx(-1.0)
+
+
+def test_floor_contact_on_head_is_latched_and_penalized(env):
+    # Pitch the robot nose down near the floor so the head cylinder intersects it.
+    env.root_states[0, 2] = 0.30
+    env.root_states[0, 3:7] = torch.tensor([0.0, 0.7071068, 0.0, 0.7071068])
+    env._backend.set_all_root_states()
+    env._apply_training_target()
+    env._backend.step(torch.zeros_like(env.torques))
+    env._post_physics_step()
+    assert env._head_contact[0]
+
+    env.contact_forces.zero_()
+    env._post_physics_step()
+    env._check_terminations_and_timeouts()
+    assert env.terminated[0]
+    assert env._reward_handstand_head_contact()[0] * env.dt == pytest.approx(-1.0)
+
+
+def test_measured_joint_excursion_terminates_training(env):
+    env._apply_training_target()
+    env.dof_pos[0, 0] = env.dof_pos_limits[0, 1] + 0.02
+    env._post_physics_step()
+    env._check_terminations_and_timeouts()
+    assert env._joint_limit_violation[0]
+    assert env._reward_handstand_joint_margin()[0] < 0
+    assert env.terminated[0]

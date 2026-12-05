@@ -10,6 +10,7 @@ from go2_deploy.utility import deploy_utility
 from gym import GYM_ROOT_DIR
 from gym.envs.base.urdf_limits import parse_urdf_limits
 from gym.envs.go2.go2handstand_config import Go2HandstandCfg, Go2HandstandRunnerCfg
+from gym.envs.go2.handstand_command_limits import feasible_target_bounds
 
 
 class PPOHandstandDeployConfig(CustomConfig):
@@ -248,25 +249,32 @@ class PPOHandstandDeployConfig(CustomConfig):
         target = offset + controller.cfg.default_dof_pos
         if not torch.isfinite(target).all():
             raise ValueError("PPO handstand produced a nonfinite target")
-        low, high = controller.ppo_handstand_bounds.T
         previous = controller.ppo_handstand_previous_target
+        position = controller.ppo_handstand_measured_position
         if previous is None:
-            previous = controller.ppo_handstand_measured_position
-        slew = controller.ppo_handstand_slew
-        low = torch.maximum(low, previous - slew)
-        high = torch.minimum(high, previous + slew)
+            previous = position
         kp, kd = self.command_gains(controller)
-        center = (
-            controller.ppo_handstand_measured_position
-            + kd / kp * controller.ppo_handstand_measured_velocity
+        low, high = feasible_target_bounds(
+            controller.ppo_handstand_bounds,
+            previous,
+            controller.ppo_handstand_slew,
+            position,
+            controller.ppo_handstand_measured_velocity,
+            kp,
+            kd,
+            controller.ppo_handstand_effort,
         )
-        radius = controller.ppo_handstand_effort / kp
-        low, high = (
-            torch.maximum(low, center - radius),
-            torch.minimum(high, center + radius),
-        )
-        if torch.any(low > high):
-            raise ValueError("PPO command has no target within slew and effort limits")
+        gap = low - high
+        if torch.any(gap > 0):
+            joint = int(gap.argmax())
+            raise ValueError(
+                "PPO command has no target within slew and effort limits "
+                f"for {JOINTS[joint]}: measured={float(position[joint]):.4f} rad, "
+                f"velocity={float(controller.ppo_handstand_measured_velocity[joint]):.4f} rad/s, "
+                f"previous={float(previous[joint]):.4f} rad, "
+                f"requested={float(target[joint]):.4f} rad, "
+                f"interval=[{float(low[joint]):.4f}, {float(high[joint]):.4f}] rad"
+            )
         return target.clamp(low, high).float()
 
     def on_command_sent(self, controller, command, accepted, t):

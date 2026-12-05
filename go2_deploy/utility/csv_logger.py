@@ -262,11 +262,14 @@ class CSVLogger:
         after the exponential moving average over the 2x12 action buffer, which
         is the vector the lowcmd was built from.
         """
-        cfg = self.main_controller.cfg
         row = [
             t,
             self.main_controller._state.name,
-            getattr(self.main_controller, "phase", ""),
+            getattr(
+                self.main_controller,
+                "ppo_handstand_phase",
+                getattr(self.main_controller, "phase", ""),
+            ),
         ]
         row += obs.tolist() if obs is not None else [""] * len(self.obs_columns)
         # _act() returns None on the emergency path; leave those columns blank
@@ -274,8 +277,8 @@ class CSVLogger:
         row += smoothed_action.tolist() if smoothed_action is not None else [""] * 12
         row += [lowcmd.motor_cmd[i].q for i in range(12)]
         row += [
-            cfg.kp,
-            cfg.kd,
+            lowcmd.motor_cmd[0].kp,
+            lowcmd.motor_cmd[0].kd,
             self.main_controller.kp_mult,
             self.main_controller.kd_mult,
         ]

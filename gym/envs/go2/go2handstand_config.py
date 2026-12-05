@@ -79,6 +79,8 @@ class Go2HandstandCfg(Go2Cfg):
         dof_pos_target = 12 * [1.5]
 
     class reward_settings(Go2Cfg.reward_settings):
+        handstand_joint_margin_rad = 0.05
+        handstand_joint_limit_tolerance_rad = 0.01
         lean_share_sigma = 0.25
         lean_gravity_x = 0.25
         support_sigma = 0.3
@@ -111,14 +113,18 @@ class Go2HandstandRunnerCfg(Go2RunnerCfg):
                 handstand_balance = 8.0
                 handstand_slip = 0.2
                 torques = 5e-6
-                action_rate = 0.1
-                action_rate2 = 0.01
+                action_rate = 1.0
+                action_rate2 = 0.1
+                handstand_request_error = 2.0
+                handstand_joint_margin = 4.0
                 dof_pos_limits = 1.0
                 feet_contact_forces = 0.2
                 collision = 1.0
 
             class termination_weight:
                 termination = 2.0
+                handstand_head_contact = 8.0
+                handstand_command_failure = 4.0
 
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2handstand"
