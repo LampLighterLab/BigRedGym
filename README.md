@@ -134,6 +134,8 @@ The launcher trains the registered `go2jump` task for 1,000 continuous PPO updat
 
 The final checkpoint is `logs/go2jump/<RUN>/model_1000.pt`. Use the run directory printed by the launcher.
 
+Interactive simulation: `python scripts/play.py --task go2jump --load_run "$RUN" --checkpoint 1000 --original_cfg --device cpu`. Focus the MuJoCo window. F8/F9 adjust the pending height; F12 arms/rearms; F10 triggers. The overlay shows physical Ready separately from software Armed. Rearming returns the actor timer to -1 without resetting the robot's physical state, like hardware Select; use it after touchdown to return to waiting behavior. It is not an emergency stop. Finished trials reset automatically and require arming again. Close the viewer to quit.
+
 ```bash
 RUN='<final run directory name under logs/go2jump>'
 test -f "logs/go2jump/$RUN/model_1000.pt"

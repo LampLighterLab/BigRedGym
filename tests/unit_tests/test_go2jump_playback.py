@@ -155,6 +155,97 @@ def test_not_ready_trigger_is_discarded():
     assert env.accepted == 0
 
 
+class DeployJump(Jump):
+    _deploy_aligned = True
+
+    def __init__(self):
+        super().__init__()
+        self.jump_armed = torch.zeros(1, dtype=torch.bool)
+        self.time_since_trigger[:] = -1
+        self.physical_state = torch.tensor([0.33])
+
+    def rearm(self, mask):
+        self.mutation_threads.append(get_ident())
+        self.jump_armed[mask] = True
+        self.active[mask] = False
+        self.ready[mask] = False
+        self.outcome[mask] = 0
+        self.time_since_trigger[mask] = -1
+
+    def trigger(self, mask, heights):
+        self.mutation_threads.append(get_ident())
+        accepted = mask & self.jump_armed & ~self.active & (self.outcome == 0)
+        self.goal_height[accepted] = heights[accepted]
+        self.active[accepted] = True
+        self.jump_armed[accepted] = False
+        self.time_since_trigger[accepted] = 0
+        self.accepted += int(accepted.sum())
+        return accepted
+
+
+def test_deploy_ready_without_arming_rejects_and_does_not_queue_trigger():
+    env = DeployJump()
+    ui = MujocoJumpKeyboardInterface(env)
+    ui._on_key(299)
+    ui.drain()
+    assert env.accepted == 0
+    assert "not armed" in ui.last_input
+    assert "Armed: False" in ui.status_text()
+    ui._on_key(301)
+    ui.drain()
+    assert env.jump_armed.all()
+    assert "Armed: True" in ui.status_text()
+    assert env.accepted == 0
+    assert env.time_since_trigger.item() == -1
+    # deploy_v1 uses explicit arming, not physical readiness, as permission.
+    assert not env.ready.any()
+    ui._on_key(299)
+    ui.drain()
+    assert env.accepted == 1
+    assert not env.jump_armed.any()
+    assert env.time_since_trigger.item() == 0
+
+
+def test_deploy_rearm_is_queued_resets_actor_timer_and_preserves_physics_and_goal():
+    env = DeployJump()
+    env.active[:] = True
+    env.time_since_trigger[:] = 2
+    ui = MujocoJumpKeyboardInterface(env)
+    thread = Thread(target=lambda: ui._on_key(301))
+    thread.start()
+    thread.join()
+    assert env.active.all()
+    assert env.time_since_trigger.item() == 2
+    ui.drain()
+    assert not env.active.any()
+    assert env.jump_armed.all()
+    assert env.time_since_trigger.item() == -1
+    assert env.physical_state.item() == pytest.approx(0.33)
+    assert env.goal_height.item() == pytest.approx(0.45)
+    assert ui.pending_height == 0.55
+    assert env.mutation_threads == [get_ident()]
+
+
+@pytest.mark.parametrize("flag", ["timed_out", "terminated"])
+def test_deploy_rearm_does_not_bypass_finished_trial_reset(flag):
+    env = DeployJump()
+    getattr(env, flag)[:] = True
+    ui = MujocoJumpKeyboardInterface(env)
+    ui._on_key(301)
+    ui.drain()
+    assert not env.jump_armed.any()
+    assert "trial finished" in ui.last_input
+
+
+def test_legacy_rearm_key_is_a_noop():
+    env = Jump()
+    ui = MujocoJumpKeyboardInterface(env)
+    ui._on_key(301)
+    ui.drain()
+    assert env.accepted == 0
+    assert "requires deploy_v1" in ui.last_input
+
+
 def test_overlay_shows_legend_and_state():
     env = Jump()
     MujocoJumpKeyboardInterface(env)

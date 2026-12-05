@@ -76,7 +76,8 @@ def get_play_args(argv=None):
         default=True,
         help="keyboard teleop in the MuJoCo viewer (see "
         "gym/utils/interfaces/MujocoKeyboardInterface.py for key bindings). "
-        "Go2 jump uses F8/F9 for pending height and F10 to trigger. "
+        "Go2 jump uses F8/F9 for pending height, F12 to arm/rearm, "
+        "and F10 to trigger. "
         "Use --no-keyboard to disable.",
     )
     args = parser.parse_args(argv)
