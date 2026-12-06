@@ -82,11 +82,13 @@ class GaitPhaseController:
 
 
 class RandomizedGaitPhaseController:
-    """Train independent signed rates, including reversals without phase jumps."""
+    """Curriculum from coordinated trot to a mixture of free signed rates."""
 
     def __init__(self, env):
         self.env = env
         self.current_rate = torch.zeros(env.num_envs, 4, device=env.device)
+        self.free_episode = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self.training_iteration = 0
         self.steps = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
         self.next_resample = torch.zeros_like(self.steps)
 
@@ -97,13 +99,31 @@ class RandomizedGaitPhaseController:
         # Full signed range includes slow transitions through zero and holds.
         rates = 5.0 * torch.rand(count, 4, device=self.env.device) - 2.5
         holds = torch.rand(count, 4, device=self.env.device) < 0.05
-        self.current_rate[mask] = rates.masked_fill(holds, 0.0)
+        rates = rates.masked_fill(holds, 0.0)
+        shared = 1.5 + torch.rand(count, 1, device=self.env.device)
+        self.current_rate[mask] = torch.where(self.free_episode[mask, None], rates, shared)
         low, high = self.env.cfg.gait_training.rate_change_interval_s
         interval = torch.randint(round(low / self.env.dt), round(high / self.env.dt) + 1,
                                  (count,), device=self.env.device)
         self.next_resample[mask] = self.steps[mask] + interval
 
+    @property
+    def free_probability(self):
+        # Explicit None is useful for free-rate diagnostics outside training.
+        if self.training_iteration is None:
+            return 1.0
+        cfg = self.env.cfg.gait_training
+        span = max(1, cfg.curriculum_end_iteration - cfg.curriculum_start_iteration)
+        progress = (self.training_iteration - cfg.curriculum_start_iteration) / span
+        return cfg.max_free_probability * min(1.0, max(0.0, progress))
+
     def reset(self, mask):
+        count = int(mask.sum())
+        self.free_episode[mask] = torch.rand(count, device=self.env.device) < self.free_probability
+        coordinated = mask & ~self.free_episode
+        self.env.phase[coordinated] = (
+            self.env.phase[coordinated, :1] + self.env.phase.new_tensor(GAIT_OFFSETS["trot"])
+        ).remainder(2 * math.pi)
         self.steps[mask] = 0
         self._sample(mask)
 

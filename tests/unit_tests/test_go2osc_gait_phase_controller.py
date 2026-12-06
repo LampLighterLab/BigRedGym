@@ -77,6 +77,7 @@ def test_training_controller_samples_gaits_and_changes_rates_without_phase_jumps
         phase=2 * math.pi * torch.rand(count, 4),
     )
     controller = RandomizedGaitPhaseController(env)
+    controller.training_iteration = None  # exercise unrestricted diagnostic mode
     controller.reset(torch.ones(count, dtype=torch.bool))
     rate = controller.rate(env.phase, torch.full_like(env.phase, 2.0))
     assert rate.min() >= -2.5 and rate.max() <= 2.5
@@ -92,3 +93,30 @@ def test_training_controller_samples_gaits_and_changes_rates_without_phase_jumps
     mask[0] = True
     controller.reset(mask)
     assert torch.equal(controller.current_rate[1:], before[1:])
+
+
+def test_curriculum_starts_in_trot_and_only_switches_modes_at_reset():
+    torch.manual_seed(19)
+    env = SimpleNamespace(num_envs=512, device="cpu", dt=0.02,
+        cfg=Go2OscCfg(), phase=2 * math.pi * torch.rand(512, 4))
+    controller = RandomizedGaitPhaseController(env)
+    mask = torch.ones(512, dtype=torch.bool)
+    controller.reset(mask)
+    assert not controller.free_episode.any()
+    relative = (env.phase - env.phase[:, :1]).remainder(2 * math.pi)
+    torch.testing.assert_close(relative, env.phase.new_tensor(GAIT_OFFSETS["trot"]).expand(512, -1), atol=1e-6, rtol=0)
+    assert has_continuous_stance(relative).all()
+    torch.testing.assert_close(controller.current_rate, controller.current_rate[:, :1].expand(-1, 4))
+    phase = env.phase.clone()
+    controller.training_iteration = 750
+    assert controller.free_probability == pytest.approx(0.4)
+    controller.after_control_step()
+    assert not controller.free_episode.any()
+    torch.testing.assert_close(env.phase, phase)
+    controller.training_iteration = 1200
+    assert controller.free_probability == pytest.approx(0.8)
+    controller.reset(mask)
+    assert 0.7 < controller.free_episode.float().mean() < 0.9
+    assert (controller.current_rate[controller.free_episode] < 0).any()
+    rates = controller.current_rate[~controller.free_episode]
+    torch.testing.assert_close(rates, rates[:, :1].expand(-1, 4))

@@ -27,6 +27,9 @@ class OnPolicyRunner(BaseRunner):
 
         rewards_dict = self.initialize_rewards_dict(n_policy_steps)
 
+        update_curriculum = getattr(self.env, "set_training_iteration", None)
+        if update_curriculum is not None:
+            update_curriculum(self.it)
         self.alg.switch_to_train()
         actor_obs = self.get_obs(self.actor_cfg["obs"])
         critic_obs = self.get_obs(self.critic_cfg["obs"])
@@ -66,6 +69,8 @@ class OnPolicyRunner(BaseRunner):
 
         logger.tic("runtime")
         for self.it in range(self.it + 1, tot_iter + 1):
+            if update_curriculum is not None:
+                update_curriculum(self.it)
             logger.tic("iteration")
             logger.tic("collection")
 

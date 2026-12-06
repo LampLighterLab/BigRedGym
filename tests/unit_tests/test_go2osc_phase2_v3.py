@@ -65,7 +65,7 @@ def test_mpc_selects_reverse_rates_and_bounded_shared_peak():
         rate = mpc.plan(phase, feet, torch.zeros(2), torch.tensor(0.0),
                         torch.tensor([-1.0, 0.0, 0.0]), mpc.current_rate[0])
         assert rate.abs().max() <= 2.5
-        assert 0.9 * math.pi / 4 <= mpc.peak_force_command.item() <= 1.1 * math.pi / 4
+        assert 0.9 * math.pi / 4 - 1e-7 <= mpc.peak_force_command.item() <= 1.1 * math.pi / 4 + 1e-7
     assert (rate < 0).all()
     torch.testing.assert_close(phase, initial)
     assert mpc.peak_force_command.shape == (1,)
@@ -104,3 +104,15 @@ def test_v3_custom_buffers_use_estimates_and_keep_commands_in_training_range():
     assert controller.proprio_history.shape == (336,)
     assert torch.isfinite(controller.phase_frequency).all()
     assert ((controller.phase_frequency >= -2.5) & (controller.phase_frequency <= 2.5)).all()
+
+
+def test_mpc_penalizes_sustained_support_imbalance_more_than_balanced_oscillation():
+    from go2_deploy.custom_implementation.signed_phase_mpc import vertical_support_cost
+    vertical = torch.zeros(3, 8, 4)
+    vertical[0] = 0.25
+    vertical[1] = 0.125  # sustained half-weight support
+    vertical[2, ::2] = 0.125
+    vertical[2, 1::2] = 0.375
+    costs = vertical_support_cost(vertical)
+    assert costs[0] == 0
+    assert costs[1] > costs[2] > 0

@@ -150,7 +150,7 @@ def plot_force_vectors(trace, path):
     time = np.asarray(trace["time"])
     requested = np.asarray(trace["target_grf"])
     measured = np.asarray(trace["measured_force_vector"]).reshape(-1, 4, 3)
-    direction = np.sign(np.asarray(trace["phase_rates"]))
+    forward_target = np.asarray(trace["target_forward_grf"])
     fig, axes = plt.subplots(4, 3, figsize=(16, 12), sharex=True, constrained_layout=True)
     for leg, leg_name in enumerate(("FL", "FR", "RL", "RR")):
         for axis, axis_name in enumerate(("forward", "lateral", "vertical")):
@@ -158,8 +158,7 @@ def plot_force_vectors(trace, path):
             if axis == 2:
                 chart.plot(time, requested[:, leg], label="Vertical target")
             elif axis == 0:
-                chart.fill_between(time, 0, direction[:, leg] * 0.05, alpha=0.15,
-                                   label="Desired sign (band is not a magnitude target)")
+                chart.plot(time, forward_target[:, leg], label="Forward target")
             chart.plot(time, measured[:, leg, axis], label="Measured", linewidth=1.0)
             chart.axhline(0, color="gray", linewidth=0.5)
             chart.set(title=f"{leg_name} {axis_name}", ylabel="Body weights")
@@ -323,6 +322,8 @@ def main():
     )
     parser.add_argument("--plot-dir", type=Path, default=Path("logs/go2osc/mpc_plots"))
     parser.add_argument("--summary-json", type=Path, default=None)
+    parser.add_argument("--trace-json", type=Path, default=None,
+                        help="Save time series for paired evaluations")
     parser.add_argument("--no-plots", action="store_true")
     parser.add_argument(
         "--show-plot",
@@ -450,6 +451,7 @@ def main():
             "desired_phases": [],
             "measured_grf": [],
             "target_grf": [],
+            "target_forward_grf": [],
             "phase_rates": [],
             "measured_force_vector": [],
             "target_xy": [initial_xy],
@@ -535,6 +537,7 @@ def main():
                 trace["desired_phases"].append(desired_phase.tolist())
                 trace["measured_grf"].append(env.measured_grf[0].tolist())
                 trace["target_grf"].append(env.target_grf[0].tolist())
+                trace["target_forward_grf"].append(env.target_forward_grf[0].tolist())
                 trace["phase_rates"].append(env.phase_frequency[0].tolist())
                 trace["measured_force_vector"].append(measured_force_vector(env).tolist())
                 trace["target_xy"].append(target_xy.copy())
@@ -599,6 +602,9 @@ def main():
             measured_forces = torch.tensor(trace["measured_force_vector"])
             force_rmse = (measured_forces[:, :, 2] - requested_forces).square().mean(dim=0).sqrt()
             print(f"Vertical foot-force RMSE (body weights): {force_rmse.tolist()}")
+            forward_rmse = (measured_forces[:, :, 0] - torch.tensor(
+                trace["target_forward_grf"])).square().mean(dim=0).sqrt()
+            print(f"Forward foot-force RMSE (body weights): {forward_rmse.tolist()}")
             if options.summary_json is not None:
                 summary = {
                     "seed": args.seed,
@@ -613,10 +619,14 @@ def main():
                     "mean_velocity": actual_mean.tolist(),
                     "mean_rate_change_hz": math.sqrt(rate_change / steps),
                     "vertical_force_rmse": force_rmse.tolist(),
+                    "forward_force_rmse": forward_rmse.tolist(),
                 }
                 options.summary_json.parent.mkdir(parents=True, exist_ok=True)
                 options.summary_json.write_text(json.dumps(summary, indent=2) + "\n")
                 print(f"Saved MPC summary: {options.summary_json.resolve()}")
+            if options.trace_json is not None:
+                options.trace_json.parent.mkdir(parents=True, exist_ok=True)
+                options.trace_json.write_text(json.dumps(trace) + "\n")
             if options.no_plots:
                 return
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

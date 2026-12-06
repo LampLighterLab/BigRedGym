@@ -11,12 +11,15 @@ class Go2OscCfg(Go2Cfg):
 
     class gait_training:
         enabled = True
-        # Independent signed rates; all legs use the same vertical waveform.
+        # Mix supported trot and free signed-rate episodes as training progresses.
+        curriculum_start_iteration = 300
+        curriculum_end_iteration = 1200
+        max_free_probability = 0.8
         rate_change_interval_s = [1.0, 2.5]
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = 0.35
-        forward_direction_scale = 0.05  # body weights; bounded sign reward
+        forward_impulse_window_s = 0.25
 
     class peak_force_training:
         # Shared peak vertical force, as a fraction of total body weight.
@@ -102,16 +105,17 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         class reward(Go2RunnerCfg.critic.reward):
             class weights(Go2RunnerCfg.critic.reward.weights):
                 force_vertical_tracking = 12.0
-                force_forward_direction = 2.0
+                force_forward_tracking = 2.0
+                forward_impulse_tracking = 0.5
                 lateral_drift = 3.0
                 yaw_drift = 1.0
                 rear_swing_clearance = 0.5
                 collision = 2.0
-                min_base_height = 1.5  # Was 3 before
+                min_base_height = 1.0
                 tracking_lin_vel = 0.0
                 tracking_ang_vel = 0.0
                 ang_vel_xy = 0.0
-                orientation = 3.0
+                orientation = 0.75
 
             class termination_weight(Go2RunnerCfg.critic.reward.termination_weight):
                 termination = 10.0

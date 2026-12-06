@@ -53,7 +53,7 @@ def test_oscillator_integration():
         assert torch.isfinite(env.phase).all()
         assert torch.isfinite(env.measured_grf).all()
         assert torch.isfinite(env._reward_force_vertical_tracking()).all()
-        assert torch.isfinite(env._reward_force_forward_direction()).all()
+        assert torch.isfinite(env._reward_force_forward_tracking()).all()
         assert torch.isfinite(env._reward_lateral_drift()).all()
         assert torch.isfinite(env._reward_yaw_drift()).all()
         weights = class_to_dict(Go2OscRunnerCfg.critic.reward.weights)
@@ -70,10 +70,10 @@ def test_oscillator_integration():
             assert torch.isfinite(value).all(), name
             if name in positive_terms:
                 assert (value >= 0).all(), name
-            elif name != "force_forward_direction":
+            else:
                 assert (value <= 0).all(), name
             total_rate += weight * value
-        assert (total_rate <= 12.52 + 1e-5).all()
+        assert (total_rate <= 2.5 + 1e-5).all()
         assert env.proprio_history.shape == (2, 336)
         env.cfg.estimator_sensors.add_noise = False
         env.dof_pos_target.fill_(0.1)
@@ -93,6 +93,16 @@ def test_oscillator_integration():
         env._post_physics_step()
         dt = env.dt / env.cfg.control.decimation
         torch.testing.assert_close(env.phase, (initial - 4 * math.pi * dt).remainder(2 * math.pi))
+
+        env.forward_impulse_error_history.fill_(0.01)
+        env.forward_impulse_error.fill_(0.5)
+        index = env.impulse_history_index
+        env._reset_idx(torch.tensor([True, False]))
+        assert not env.forward_impulse_error_history[0].any()
+        assert not env.forward_impulse_error[0].any()
+        assert torch.all(env.forward_impulse_error_history[1] == 0.01)
+        assert torch.all(env.forward_impulse_error[1] == 0.5)
+        assert env.impulse_history_index == index
 
         env.projected_gravity[0] = torch.tensor([1.0, 0.0, 0.0])
         env._check_terminations_and_timeouts()

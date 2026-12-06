@@ -1,4 +1,8 @@
 import torch
+import torch.nn.functional as F
+from go2_deploy.custom_implementation.force_profile import (
+    HORIZONTAL_PEAK_BODY_WEIGHTS, forward_force_target,
+)
 import math
 
 from gym.envs.go2.go2 import Go2
@@ -47,9 +51,20 @@ class Go2Osc(Go2):
 
         self.phase_frequency = torch.zeros_like(self.phase)
         self.measured_grf = torch.zeros_like(self.phase)
+        self.target_forward_grf = torch.zeros_like(self.phase)
         self.target_grf = torch.zeros_like(self.phase)
         self.reward_target_grf = torch.zeros_like(self.phase)
         self.reward_phase_frequency = torch.zeros_like(self.phase)
+        physics_dt = self.dt / self.cfg.control.decimation
+        self.impulse_window_steps = max(1, round(
+            self.cfg.reward_settings.forward_impulse_window_s / physics_dt
+        ))
+        self.forward_impulse_error_history = torch.zeros(
+            self.num_envs, self.impulse_window_steps, 4, device=self.device
+        )
+        self.forward_impulse_error = torch.zeros_like(self.phase)
+        self.impulse_history_index = 0
+
         self.peak_force_command = torch.full(
             (self.num_envs, 1), self.cfg.osc.amplitude, device=self.device
         )
@@ -114,6 +129,7 @@ class Go2Osc(Go2):
         self.phase_frequency = (
             nominal_rate if controller is None else controller.rate(self.phase, nominal_rate)
         )
+        self.target_forward_grf = forward_force_target(self.phase, self.phase_frequency)
 
     def _post_physics_step(self):
         super()._post_physics_step()
@@ -125,6 +141,23 @@ class Go2Osc(Go2):
         if controller is not None:
             controller.advance(dt)
         self._update_oscillator_observations()
+        self._update_forward_impulse()
+
+    def _update_forward_impulse(self):
+        # Integrate every physics sample, not just the last force in each
+        # control interval. Units are body-weight seconds per foot.
+        dt = self.dt / self.cfg.control.decimation
+        sample = (_heading_horizontal_force(self)[:, :, 0] - self.target_forward_grf) * dt
+        history = self.forward_impulse_error_history
+        index = self.impulse_history_index
+        self.forward_impulse_error += sample - history[:, index]
+        history[:, index] = sample
+        self.impulse_history_index = (index + 1) % self.impulse_window_steps
+
+    def set_training_iteration(self, iteration):
+        controller = getattr(self, "gait_phase_controller", None)
+        if hasattr(controller, "training_iteration"):
+            controller.training_iteration = iteration
 
     def _post_decimation_step(self):
         super()._post_decimation_step()
@@ -210,6 +243,9 @@ class Go2Osc(Go2):
 
         self._resample_peak_force(reset_mask, initialize=True)
 
+        # Never mix impulse history across episodes or reset other environments.
+        self.forward_impulse_error_history[reset_mask] = 0.0
+        self.forward_impulse_error[reset_mask] = 0.0
         self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
@@ -230,15 +266,22 @@ class Go2Osc(Go2):
         error = self.measured_grf - self.reward_target_grf
         return -torch.mean(error**2, dim=1)
 
-    def _reward_force_forward_direction(self):
-        # Bounded, smooth sign reward: no requested horizontal magnitude.
-        # Zero rate and swing contribute zero; opposite force is penalized.
+    def _reward_force_forward_tracking(self):
         force = _heading_horizontal_force(self)[:, :, 0]
-        aligned = self.reward_phase_frequency.sign() * force
-        stance = (-self.phase.sin()).clamp_min(0.0)
-        return (stance * torch.tanh(
-            aligned / self.cfg.reward_settings.forward_direction_scale
-        )).mean(dim=1)
+        target = forward_force_target(self.phase, self.reward_phase_frequency)
+        # Normalize by the fixed peak: zero force at a stance peak incurs
+        # loss 0.5; overshoot and wrong-sign force are penalized as well.
+        error = (force - target) / HORIZONTAL_PEAK_BODY_WEIGHTS
+        return -F.smooth_l1_loss(
+            error, torch.zeros_like(error), beta=1.0, reduction="none"
+        ).mean(dim=1)
+
+    def _reward_forward_impulse_tracking(self):
+        duration = self.impulse_window_steps * self.dt / self.cfg.control.decimation
+        error = self.forward_impulse_error / (HORIZONTAL_PEAK_BODY_WEIGHTS * duration)
+        return -F.smooth_l1_loss(
+            error, torch.zeros_like(error), beta=1.0, reduction="none"
+        ).mean(dim=1)
 
     def _reward_lateral_drift(self):
         return -self.base_lin_vel[:, 1].square()

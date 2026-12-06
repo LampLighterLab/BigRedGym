@@ -1,12 +1,21 @@
 # Go2Osc policy and rewards
 
-## Current interface: signed phase rates and shared vertical peak
+## Current interface: signed phase rates, fixed horizontal peak, shared vertical peak
 
 The actor no longer receives or tracks a requested 3D ground-reaction-force
 vector. All four feet use the same vertical-force waveform and shared peak
 amplitude, with independently evolving phases:
 
 `Fz_target[i] = peak_force_command * max(0, -sin(phase[i]))`
+
+`Fx_target[i] = 0.05 * sign(signed_rate_hz[i]) * max(0, -sin(phase[i]))`
+
+The horizontal peak is fixed at **0.05 body weights per foot**, independent
+of the vertical peak and rate magnitude. Neither MPC, runtime commands, nor
+training randomization can change it. The constant and waveform are shared
+by training and deployment in `go2_deploy/custom_implementation/force_profile.py`.
+Zero phase rate requests zero horizontal force. This is an initial training
+choice, not a validated walking-force requirement.
 
 For each foot, `phase += 2π * signed_rate_hz * dt`, wrapped to `[0, 2π)`.
 Positive rates advance the oscillator; negative rates run it backward; zero
@@ -16,8 +25,11 @@ the commanded rate. The shared peak is **0.9–1.1 × π/4 body weights**
 (about 0.707–0.864), nominally π/4. It is the actual peak force on *each*
 foot, not a multiplier or a total support-force command.
 
-**Retrain from scratch.** The actor now has **391 inputs** and the critic
-**67 inputs**. Existing 402-input force-vector checkpoints are incompatible.
+**Retraining is required for the fixed horizontal-force objective.** The
+actor remains **391 inputs** and the critic **67 inputs**: the horizontal
+peak is fixed, so phase and signed rate fully determine its target without
+another observation. Earlier 391-input sign-only checkpoints can load but
+have not learned this objective. Existing 402-input checkpoints are incompatible.
 The local checkpoint inventory below is preserved as historical information;
 its old commands require matching historical source.
 
@@ -55,27 +67,30 @@ Nominal PD gains are kp=20, kd=0.5. Control is 50 Hz and physics is 200 Hz.
 ## Rewards
 
 Weights are multiplied by the 0.02 s control interval. Forward force is
-measured in heading-aligned axes and normalized by body weight. The new
-forward reward is **directional**, with no horizontal force target:
+measured in heading-aligned axes and normalized by body weight. The forward
+reward tracks the specific signed waveform above:
 
-`mean(max(0, -sin(phase)) * tanh(sign(rate) * measured_forward_force / 0.05))`
+`-mean(smooth_l1((measured_forward_force - Fx_target) / 0.05, beta=1))`
 
-Correct-sign force earns a bounded positive reward; opposite-sign force is
-penalized. Swing and zero-rate legs contribute zero. The 0.05 body-weight
-scale controls smooth saturation; it is not a requested force magnitude.
-There is no reward incentive to generate arbitrarily large force. Vertical
-force tracking still asks the policy to unload the foot during swing.
+This loss penalizes undershoot, overshoot, wrong sign, and nonzero forward
+force when the target is zero (swing or stopped phase). It is zero at exact
+tracking. At a stance peak, zero measured force incurs an unweighted loss
+of 0.5; equal-magnitude wrong-sign force incurs 1.5. Large errors grow
+linearly rather than quadratically. Measured horizontal components remain
+clipped to ±3 body weights before rotation into heading axes. Vertical
+force tracking is unchanged.
 
 | Term | Weight | Measurement |
 | --- | ---: | --- |
 | `force_vertical_tracking` | 12 | Negative mean squared vertical-force error. |
-| `force_forward_direction` | 2 | Bounded sign reward above. |
+| `force_forward_tracking` | 2 | Negative normalized smooth L1 force error above. |
+| `forward_impulse_tracking` | 0.5 | Negative smooth L1 of per-foot 0.25 s integrated forward-force error, divided by `0.05 × 0.25` body-weight seconds. |
 | `lateral_drift` | 3 | Negative squared body-frame lateral velocity. |
 | `yaw_drift` | 1 | Negative squared body-frame yaw rate. |
 | `rear_swing_clearance` | 0.5 | Negative squared rear clearance shortfall below 0.020 m at mid-swing. |
 | `collision` | 2 | Negative count of thigh/calf contacts above 0.1 N. |
-| `min_base_height` | 1.5 | Exponential reward up to 0.35 m height. |
-| `orientation` | 3 | Upright exponential reward (maximum weighted rate 6). |
+| `min_base_height` | 1.0 | Exponential reward up to 0.35 m height. |
+| `orientation` | 0.75 | Upright exponential reward (maximum weighted rate 1.5). |
 | `torques` | 0.000005 | Negative mean squared joint torque. |
 | `action_rate` | 0.1 | Negative squared target changes. |
 | `action_rate2` | 0.01 | Negative squared second target difference. |
@@ -84,28 +99,66 @@ force tracking still asks the policy to unload the foot during swing.
 Velocity-command tracking and the old horizontal force-vector losses are
 absent. Drift penalties apply regardless of MPC targets, so lateral/yaw
 commands compete with the policy's straight-line preference. The positive
-reward-rate ceiling is 9.5. Episodes last 16 s; base contact above 1 N or
+reward-rate ceiling is 2.5. Episodes last 16 s; base contact above 1 N or
 tilt above 60° terminates. No low-height termination is used.
 
 ## Training and MPC
 
-Training samples independent rates uniformly in [−2.5, 2.5] Hz, with a 5%
-chance of an exact hold per leg, and resamples every 1–2.5 s without changing
-phase. Initial phases use the supported-offset sampler; independently signed
-rates do not guarantee continuous support thereafter. Peak force is sampled
-uniformly at reset and changes by −0.05, 0, or +0.05 times π/4 every 0.2 s,
-clipped to its bounds. Rewards use the commands from the completed control
-interval, before the next commands are sampled. Existing sensor noise, stale-history sampling,
-friction/mass/PD randomization, and pushes remain enabled.
+Training starts with coordinated forward trot episodes: diagonal legs have
+matching phases, the two diagonal pairs differ by π, and all four rates
+share a sampled 1.5–2.5 Hz command. Rates can change every 1–2.5 s without
+changing phase. Through iteration 300 all episodes use this schedule.
+Between iterations 300 and 1200 the probability of a free-phase episode
+increases linearly from 0 to 0.8; thereafter 20% of episodes remain trot.
+Mode is sampled at episode reset, not switched mid-episode. The PPO runner
+supplies its actual iteration, including the saved iteration on resume.
+This is a time-based curriculum, not an automatic performance gate; inspect
+force tracking before deciding whether to advance faster or slower.
+
+Free episodes use supported initial phase offsets and independent rates
+uniformly sampled in [−2.5, 2.5] Hz, with a 5% chance of exact hold per foot.
+They resample every 1–2.5 s. Independently evolving signed phases do not
+guarantee continuous support. Even coordinated trot's half-sine forces
+approach zero at stance exchanges: this curriculum does not guarantee
+constant vertical force or actual ground contact.
+
+Vertical peak force is sampled uniformly at reset and changes by −0.05, 0,
+or +0.05 times π/4 every 0.2 s, clipped to its bounds. The horizontal peak
+remains fixed at 0.05 body weights. Rewards use completed-interval commands,
+before resampling. Sensor noise, stale-history sampling, friction/mass/PD
+randomization, and pushes remain enabled.
+
+The impulse reward integrates **measured minus requested** forward force for
+each foot at every 200 Hz physics step, using a 50-sample sliding window
+(0.25 s). This is a local heading-frame force integral, not reconstructed
+world-frame momentum. The window is cleared per environment on reset and
+zero-padded during its first 0.25 s. Its normalizing scale is peak force times
+window duration. Smooth L1 is quadratic near zero and linear for larger
+errors. Each foot's error is penalized separately, preventing other feet
+from cancelling it; the instantaneous force loss remains active so opposite
+pulses within a window cannot eliminate all tracking penalties.
+
+Orientation's maximum weighted rate is reduced from 6 to 1.5, and height's
+from 1.5 to 1.0. Vertical tracking remains weight 12; there is no new incentive
+to force the sum of measured vertical forces to a constant despite an
+inconsistent target. The 60° termination threshold is unchanged. All reward
+terms, including impulse, are logged separately by the existing runner.
 
 Free MPC and deployment share `SignedPhaseMPC`. After 1 s warmup, every
 0.2 s it evaluates rate increments, single-foot and all-foot reversals, and
 an all-foot hold, jointly with three shared peak-force choices. The horizon
 is 0.4 s (eight 0.05 s steps). It scores forward velocity, yaw, support, and
-command changes. Its forward force model assumes a 0.10 traction ratio with
-a smooth signed-rate dependence. **This is an uncalibrated prediction model,
-not a force command or evidence of tracking performance.** Fit it to the
-new trained policy before drawing performance conclusions. There is no
+command changes. Vertical support error is penalized with weight 0.30
+(previously 0.08). A second weight-0.30 term penalizes cumulative vertical
+impulse imbalance across the prediction horizon, normalized by 0.20
+body-weight seconds. This discourages sustained under/over-support more
+than brief balanced oscillation; it is a soft cost, not a hard support
+constraint. Its forward prediction uses the exact fixed 0.05-body-weight
+horizontal waveform and signed rates, independently of its vertical peak
+candidates. It integrates predicted force to obtain velocity changes.
+**This assumes the policy can track the force target; it is not evidence of
+actual tracking performance.** Validate a newly trained policy before relying
+on these predictions. There is no
 lateral actuation model; lateral target error currently contributes only a
 constant cost. Fixed-gait comparison modes retain the older forward-speed
 response heuristic and only use positive phase rates, bounded to 2.5 Hz.
@@ -127,9 +180,9 @@ uv run --frozen scripts/play_go2osc_mpc.py --load_run RUN_NAME --checkpoint 2000
 model. Visual playback runs until Ctrl-C or viewer close. Use `--headless
 --seconds 8 --seed 123` for a bounded run, or `--no-mpc` for a fixed signed
 rate comparison. Saved plots show paths, velocities, phase rates, vertical
-force targets, measured horizontal forces and desired forward-force sign.
-JSON reports per-foot **vertical** force RMSE, not a fictional horizontal
-force-target RMSE. Estimator evaluation still measures velocity/force
+force targets and measured horizontal/vertical forces. Forward plots now show
+the actual target waveform. JSON reports both `forward_force_rmse` and
+`vertical_force_rmse` per foot. Estimator evaluation still measures velocity/force
 accuracy; use `--feedback direct` (the default); the old estimated/measured feedback
 comparison is removed. No full training or hardware validation is implied by tests.
 
@@ -137,6 +190,21 @@ Update this file whenever rewards, observations, estimators, termination
 rules, or local model inventory change.
 
 ## Local checkpoint index
+
+### Previous sign-only checkpoint (retraining needed)
+
+Downloaded W&B artifact `sidharthmrao/legged_robots/model-rutuntum:v0` to
+`logs/go2osc/wandb_rutuntum_v0/model_2000.pt`. The checkpoint records iteration
+2000 and has 391-input estimator heads (397 policy-head inputs including
+six estimates), matching the current architecture. A two-second headless MPC
+smoke run with seed 123 completed successfully; this verifies loading and
+execution, not locomotion performance. The artifact contains only the model,
+so its exact training configuration is not independently established.
+
+```bash
+.venv/bin/python scripts/play_go2osc_mpc.py --load_run wandb_rutuntum_v0 --checkpoint 2000 --gait free --target-speed 0.5
+```
+
 
 These files are under `logs/go2osc/` in this workspace. The log directories
 are local artifacts and are not included in the repository. A hash in a run

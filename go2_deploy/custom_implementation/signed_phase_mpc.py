@@ -3,12 +3,22 @@ import math
 
 import torch
 
+from go2_deploy.custom_implementation.force_profile import forward_force_target
+
+
+def vertical_support_cost(vertical):
+    """Penalize force imbalance and accumulated vertical impulse imbalance."""
+    error = vertical.sum(-1) - 1.0
+    # 0.20 s of one-body-weight imbalance defines the impulse scale.
+    impulse_error = (0.05 * error).cumsum(-1) / 0.20
+    return 0.30 * error.square().mean(-1) + 0.30 * impulse_error.square().mean(-1)
+
 
 class SignedPhaseMPC:
     """Select per-foot signed Hz and one peak vertical force in body weights.
 
-    Horizontal magnitude is a model assumption, never a policy command. The
-    0.10 traction ratio must be identified after training the direction policy.
+    Horizontal force uses the fixed training waveform, independently of the
+    vertical peak. Predicted forces still assume accurate policy tracking.
     """
 
     def __init__(self, dt=0.02, device="cpu", frequency_hz=2.0):
@@ -27,7 +37,6 @@ class SignedPhaseMPC:
         self.candidate_offsets = torch.cat((torch.zeros(1, 4, device=device),
             0.1 * torch.ones(1, 4, device=device), -0.1 * torch.ones(1, 4, device=device),
             0.1 * eye, -0.1 * eye))
-        self.model_traction_ratio = 0.10
 
     def reset(self):
         self.current_rate.fill_(self.frequency_hz)
@@ -57,8 +66,10 @@ class SignedPhaseMPC:
         future_phase = phase[None, None, :] + 2 * math.pi * (
             self.prediction_times[None, :, None] * candidates[:, None, :])
         vertical = (-future_phase.sin()).clamp_min(0)[:, None] * peaks[None, :, None, None]
-        # Smooth through zero: stopped oscillators predict no forward thrust.
-        forward = vertical * torch.tanh(candidates[:, None, None, :] / 0.25) * self.model_traction_ratio
+        # The fixed horizontal peak is not an MPC decision variable.
+        forward = forward_force_target(
+            future_phase, candidates[:, None, :]
+        )[:, None].expand(-1, len(peaks), -1, -1)
         predicted_x = self.filtered_speed[0] + (9.81 * 0.05 * forward.sum(-1)).cumsum(-1)
         yaw_moment = -(forward * feet[:, 1]).sum(-1)
         predicted_yaw = self.filtered_speed[2] + (12 * 0.05 * yaw_moment).cumsum(-1)
@@ -66,7 +77,7 @@ class SignedPhaseMPC:
         cost = (predicted_x - target[0]).square().mean(-1)
         cost += 3 * (self.filtered_speed[1] - target[1]).square()
         cost += 0.5 * (predicted_yaw - target[2]).square().mean(-1)
-        cost += 0.08 * (vertical.sum(-1) - 1).square().mean(-1)
+        cost += vertical_support_cost(vertical)
         cost += 0.002 * (candidates - current).square().mean(-1)[:, None]
         cost += 0.01 * (peaks - self.peak_force_command).square()[None]
         best = int(cost.argmin())

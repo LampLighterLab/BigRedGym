@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from gym.envs.go2.go2osc import Go2Osc
+from go2_deploy.custom_implementation.force_profile import forward_force_target
 from gym.envs.go2.go2_oscillators import desired_force
 from gym.envs.go2.go2osc_config import Go2OscCfg, Go2OscRunnerCfg
 
@@ -40,39 +41,52 @@ def test_peak_randomization_and_observation_contract():
 def force_task():
     return SimpleNamespace(cfg=Go2OscCfg(), num_envs=1,
         _backend=SimpleNamespace(link_mass=torch.ones(1, 1)),
-        contact_forces=torch.tensor([[[0.981, 0.0, 2.4525]] * 4]),
+        contact_forces=torch.tensor([[[0.4905, 0.0, 2.4525]] * 4]),
         feet_indices=torch.arange(4), base_quat=torch.tensor([[0., 0., 0., 1.]]),
         phase=torch.full((1, 4), 1.5 * math.pi),
         reward_phase_frequency=torch.ones(1, 4),
         measured_grf=torch.full((1, 4), 0.25), reward_target_grf=torch.full((1, 4), 0.25))
 
 
-def test_direction_reward_positive_negative_zero_swing_and_impulse():
+def test_fixed_peak_reward_matches_magnitude_and_penalizes_both_error_directions():
     task = force_task()
-    forward = Go2Osc._reward_force_forward_direction(task).item()
-    assert 0 < forward <= 1
+    reward = lambda: Go2Osc._reward_force_forward_tracking(task).item()
+    assert reward() == pytest.approx(0, abs=1e-7)
+    task.contact_forces[:, :, 0] = 0
+    assert reward() == pytest.approx(-0.5, abs=1e-6)
+    task.contact_forces[:, :, 0] = 0.981  # twice the target, same sign
+    assert reward() == pytest.approx(-0.5, abs=1e-6)
+    task.contact_forces[:, :, 0] = -0.4905
+    assert reward() == pytest.approx(-1.5)
     task.reward_phase_frequency.neg_()
-    assert Go2Osc._reward_force_forward_direction(task).item() == pytest.approx(-forward)
-    task.contact_forces[:, :, 0].neg_()
-    assert Go2Osc._reward_force_forward_direction(task).item() == pytest.approx(forward)
+    assert reward() == pytest.approx(0, abs=1e-7)
     task.reward_phase_frequency.zero_()
-    assert Go2Osc._reward_force_forward_direction(task).item() == 0
-    task.reward_phase_frequency.fill_(1)
+    assert reward() == pytest.approx(-0.5, abs=1e-6)
+    task.contact_forces[:, :, 0] = 0
+    assert reward() == pytest.approx(0)
     task.phase.fill_(math.pi / 2)
-    assert Go2Osc._reward_force_forward_direction(task).item() == 0
-    task.phase.fill_(1.5 * math.pi)
+    task.reward_phase_frequency.fill_(1)
+    assert reward() == pytest.approx(0)
     task.contact_forces.fill_(1e30)
-    assert Go2Osc._reward_force_forward_direction(task).abs().item() <= 1
-    assert torch.isfinite(Go2Osc._vertical_grndforce(task)).all()
+    assert math.isfinite(reward())
+
+
+def test_fixed_waveform_peak_direction_and_rate_magnitude_independence():
+    phase = torch.tensor([[1.5 * math.pi, 1.5 * math.pi, math.pi / 2, 1.5 * math.pi]])
+    rate = torch.tensor([[0.1, -2.5, 1., 0.]])
+    torch.testing.assert_close(forward_force_target(phase, rate),
+                               torch.tensor([[0.05, -0.05, 0., 0.]]))
+    torch.testing.assert_close(forward_force_target(phase, rate),
+                               forward_force_target(phase, rate * 2))
 
 
 def test_heading_direction_and_vertical_reward():
     task = force_task()
-    expected = Go2Osc._reward_force_forward_direction(task)
+    expected = Go2Osc._reward_force_forward_tracking(task)
     task.base_quat = torch.tensor([[0., 0., math.sin(math.pi / 4), math.cos(math.pi / 4)]])
     task.contact_forces[:, :, 0] = 0
-    task.contact_forces[:, :, 1] = 0.981
-    torch.testing.assert_close(Go2Osc._reward_force_forward_direction(task), expected)
+    task.contact_forces[:, :, 1] = 0.4905
+    torch.testing.assert_close(Go2Osc._reward_force_forward_tracking(task), expected)
     assert Go2Osc._reward_force_vertical_tracking(task).item() == 0
     task.measured_grf += 0.1
     assert Go2Osc._reward_force_vertical_tracking(task).item() == pytest.approx(-0.01)
@@ -89,5 +103,41 @@ def test_reward_uses_executed_commands_after_next_command_changes():
     task = force_task()
     task.phase_frequency = -torch.ones(1, 4)  # next interval reverses
     task.target_grf = torch.zeros(1, 4)       # next interval changes amplitude
-    assert Go2Osc._reward_force_forward_direction(task).item() > 0
+    assert Go2Osc._reward_force_forward_tracking(task).item() == pytest.approx(0, abs=1e-7)
     assert Go2Osc._reward_force_vertical_tracking(task).item() == 0
+
+
+def impulse_task():
+    task = force_task()
+    task.dt = 0.02
+    task.cfg = SimpleNamespace(control=SimpleNamespace(decimation=4))
+    task.impulse_window_steps = 50
+    task.impulse_history_index = 0
+    task.forward_impulse_error_history = torch.zeros(1, 50, 4)
+    task.forward_impulse_error = torch.zeros(1, 4)
+    task.target_forward_grf = torch.full((1, 4), 0.05)
+    return task
+
+
+def test_impulse_window_integrates_physics_samples_and_expires_old_errors():
+    task = impulse_task()
+    task.contact_forces[:, :, 0] = 0
+    for _ in range(50):
+        Go2Osc._update_forward_impulse(task)
+    torch.testing.assert_close(task.forward_impulse_error, torch.full((1, 4), -0.0125))
+    assert Go2Osc._reward_forward_impulse_tracking(task).item() == pytest.approx(-0.5, abs=1e-6)
+    task.contact_forces[:, :, 0] = 0.4905
+    for _ in range(50):
+        Go2Osc._update_forward_impulse(task)
+    torch.testing.assert_close(task.forward_impulse_error, torch.zeros(1, 4), atol=1e-7, rtol=0)
+
+
+def test_impulse_tracks_net_error_per_foot_without_cancelling_between_feet():
+    task = impulse_task()
+    # Same net whole-body force as requested, but incorrect force allocation.
+    task.contact_forces[:, 0, 0] = 0
+    task.contact_forces[:, 1, 0] = 0.981
+    for _ in range(50):
+        Go2Osc._update_forward_impulse(task)
+    assert task.forward_impulse_error.sum().abs() < 1e-7
+    assert Go2Osc._reward_forward_impulse_tracking(task).item() == pytest.approx(-0.25, abs=1e-6)
