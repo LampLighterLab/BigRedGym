@@ -31,6 +31,7 @@ def _heading_horizontal_force(task):
 class Go2Osc(Go2):
 
     proprio_history_steps = 8
+    tracks_forward_force = True
 
     def _resample_commands(self, command_mask):
         # Velocity goals are supplied to MPC only; the force policy has none.
@@ -55,15 +56,16 @@ class Go2Osc(Go2):
         self.target_grf = torch.zeros_like(self.phase)
         self.reward_target_grf = torch.zeros_like(self.phase)
         self.reward_phase_frequency = torch.zeros_like(self.phase)
-        physics_dt = self.dt / self.cfg.control.decimation
-        self.impulse_window_steps = max(1, round(
-            self.cfg.reward_settings.forward_impulse_window_s / physics_dt
-        ))
-        self.forward_impulse_error_history = torch.zeros(
-            self.num_envs, self.impulse_window_steps, 4, device=self.device
-        )
-        self.forward_impulse_error = torch.zeros_like(self.phase)
-        self.impulse_history_index = 0
+        if self.tracks_forward_force:
+            physics_dt = self.dt / self.cfg.control.decimation
+            self.impulse_window_steps = max(1, round(
+                self.cfg.reward_settings.forward_impulse_window_s / physics_dt
+            ))
+            self.forward_impulse_error_history = torch.zeros(
+                self.num_envs, self.impulse_window_steps, 4, device=self.device
+            )
+            self.forward_impulse_error = torch.zeros_like(self.phase)
+            self.impulse_history_index = 0
 
         self.peak_force_command = torch.full(
             (self.num_envs, 1), self.cfg.osc.amplitude, device=self.device
@@ -116,11 +118,14 @@ class Go2Osc(Go2):
         # or supervised force-estimator target with an unbounded square.
         return (forces / weight).clamp(0.0, 3.0)
 
+    def _force_profile_phase(self):
+        return self.phase
+
     def _update_oscillator_observations(self):
             
         self.measured_grf = self._vertical_grndforce()
 
-        self.target_grf = desired_force(self.phase, self.peak_force_command)
+        self.target_grf = desired_force(self._force_profile_phase(), self.peak_force_command)
 
         self.phase_obs = torch.cat((torch.sin(self.phase), torch.cos(self.phase)),dim=1)
 
@@ -129,7 +134,8 @@ class Go2Osc(Go2):
         self.phase_frequency = (
             nominal_rate if controller is None else controller.rate(self.phase, nominal_rate)
         )
-        self.target_forward_grf = forward_force_target(self.phase, self.phase_frequency)
+        if self.tracks_forward_force:
+            self.target_forward_grf = forward_force_target(self.phase, self.phase_frequency)
 
     def _post_physics_step(self):
         super()._post_physics_step()
@@ -141,7 +147,8 @@ class Go2Osc(Go2):
         if controller is not None:
             controller.advance(dt)
         self._update_oscillator_observations()
-        self._update_forward_impulse()
+        if self.tracks_forward_force:
+            self._update_forward_impulse()
 
     def _update_forward_impulse(self):
         # Integrate every physics sample, not just the last force in each
@@ -244,8 +251,9 @@ class Go2Osc(Go2):
         self._resample_peak_force(reset_mask, initialize=True)
 
         # Never mix impulse history across episodes or reset other environments.
-        self.forward_impulse_error_history[reset_mask] = 0.0
-        self.forward_impulse_error[reset_mask] = 0.0
+        if self.tracks_forward_force:
+            self.forward_impulse_error_history[reset_mask] = 0.0
+            self.forward_impulse_error[reset_mask] = 0.0
         self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_history.masked_fill_(reset_mask.unsqueeze(1), 0.0)
@@ -256,7 +264,7 @@ class Go2Osc(Go2):
         self._update_oscillator_observations()
 
     def _reward_rear_swing_clearance(self):
-        mid_swing = self.phase[:, self._rear_phase_indices].sin() > 0.5
+        mid_swing = self._force_profile_phase()[:, self._rear_phase_indices].sin() > 0.5
         height = self._rigid_body_pos[:, self._rear_foot_indices, 2]
         clearance = height - 0.022  # Approximate foot-sphere radius in m.
         shortfall = ((0.020 - clearance) / 0.020).clamp(0.0, 1.0)

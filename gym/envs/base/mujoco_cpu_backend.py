@@ -78,6 +78,15 @@ class MuJocoCPUBackend(MuJocoBackendBase):
     def contact_forces(self) -> torch.Tensor:
         return self._contact_forces_t
 
+    def parent_reaction_forces(self, body_indices: torch.Tensor) -> torch.Tensor:
+        """World-axis force the selected child bodies exert on their parents."""
+        native = self._canonical_to_native_body_np[body_indices.cpu().numpy()]
+        # Inverse dynamics stores the opposite reaction (parent on child).
+        return -torch.stack([
+            torch.from_numpy(data.cfrc_int[native, 3:6].copy())
+            for data in self._datas
+        ]).to(dtype=self._contact_forces_t.dtype)
+
     @property
     def contact_friction(self) -> torch.Tensor:
         return self._contact_friction_t

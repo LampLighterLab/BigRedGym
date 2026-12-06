@@ -20,6 +20,7 @@ class_dict = {
     "Pendulum": ".pendulum.pendulum",
     "Go2": ".go2.go2",
     "Go2Trot": ".go2.go2trot",
+    "Go2Load": ".go2.go2_load",
     "Go2Osc": ".go2.go2osc",
 }
 
@@ -37,6 +38,8 @@ config_dict = {
     "PendulumPSDCfg": ".pendulum.pendulum_PSD_config",
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
+    "Go2LoadCfg": ".go2.go2_load_config",
+    "Go2FootLoadCfg": ".go2.go2_load_config",
     "Go2OscCfg": ".go2.go2osc_config",
 }
 
@@ -54,6 +57,8 @@ runner_config_dict = {
     "PendulumPSDRunnerCfg": ".pendulum.pendulum_PSD_config",
     "Go2RunnerCfg": ".go2.go2_config",
     "Go2TrotRunnerCfg": ".go2.go2trot_config",
+    "Go2LoadRunnerCfg": ".go2.go2_load_config",
+    "Go2FootLoadRunnerCfg": ".go2.go2_load_config",
     "Go2OscRunnerCfg": ".go2.go2osc_config",
 }
 
@@ -91,6 +96,8 @@ task_dict = {
     "psd_pendulum": ["Pendulum", "PendulumPSDCfg", "PendulumPSDRunnerCfg"],
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
+    "go2hipload": ["Go2Load", "Go2LoadCfg", "Go2LoadRunnerCfg"],
+    "go2footload": ["Go2Load", "Go2FootLoadCfg", "Go2FootLoadRunnerCfg"],
     "go2osc": ["Go2Osc", "Go2OscCfg", "Go2OscRunnerCfg"],
 }
 

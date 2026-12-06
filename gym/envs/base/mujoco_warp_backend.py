@@ -144,6 +144,11 @@ class MuJocoWarpBackend(MuJocoBackendBase):
     def contact_forces(self) -> torch.Tensor:
         return self._contact_forces_t
 
+    def parent_reaction_forces(self, body_indices: torch.Tensor) -> torch.Tensor:
+        """World-axis force the selected child bodies exert on their parents."""
+        native = self._canonical_to_native_body.index_select(0, body_indices)
+        return -wp.to_torch(self._d.cfrc_int).index_select(1, native)[..., 3:6]
+
     @property
     def contact_friction(self) -> torch.Tensor:
         return self._contact_friction_t
