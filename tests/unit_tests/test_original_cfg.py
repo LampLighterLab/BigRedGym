@@ -140,3 +140,22 @@ def test_train_and_play_accept_original_cfg_flag():
 
     assert train_args.original_cfg is True
     assert play_args.original_cfg is True
+
+
+def test_training_old_config_requires_explicit_counter_migration(monkeypatch):
+    from gym.envs.go2.go2trot_config import Go2TrotCfg, Go2TrotRunnerCfg
+    from gym.utils.helpers import class_to_dict
+    from scripts import train
+
+    env_cfg = Go2TrotCfg()
+    fields = class_to_dict(env_cfg.env)
+    fields.pop("randomize_initial_episode_counters")
+    env_cfg.env = SimpleNamespace(**fields)
+
+    def unexpected_env_creation(*args, **kwargs):
+        pytest.fail("old config must fail before constructing a simulator")
+
+    monkeypatch.setattr(train.task_registry, "make_env", unexpected_env_creation)
+    args = get_train_args(["--task", "go2trot", "--seed", "17", "--disable_wandb"])
+    with pytest.raises(ValueError, match="predates initial-counter control"):
+        train.setup(args, env_cfg=env_cfg, train_cfg=Go2TrotRunnerCfg())

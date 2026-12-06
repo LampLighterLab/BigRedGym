@@ -60,6 +60,7 @@ class OnPolicyRunner(BaseRunner):
             self.burn_in_normalization()
 
         logger.tic("runtime")
+        record_returns = getattr(self.env, "record_curriculum_returns", None)
         for self.it in range(self.it + 1, tot_iter + 1):
             logger.tic("iteration")
             logger.tic("collection")
@@ -92,11 +93,13 @@ class OnPolicyRunner(BaseRunner):
                         # put reward integration here
                         self.update_rewards_dict(rewards_dict, step)
 
-                    self.reset_envs()
-
                     total_rewards = torch.stack(
                         tuple(rewards_dict.sum(dim=0).values())
                     ).sum(dim=(0))
+
+                    if record_returns is not None:
+                        record_returns(total_rewards)
+                    self.reset_envs()
 
                     actor_obs = self.get_noisy_obs(
                         self.actor_cfg["obs"], self.actor_cfg["noise"]
@@ -205,6 +208,10 @@ class OnPolicyRunner(BaseRunner):
             ["mean_value_loss", "mean_surrogate_loss", "learning_rate"],
         )
         logger.register_category("actor", self.alg.actor, ["action_std", "entropy"])
+        if self.env.training_metric_names:
+            logger.register_category(
+                "task", self.env, list(self.env.training_metric_names)
+            )
 
         logger.attach_torch_obj_to_wandb((self.alg.actor, self.alg.critic))
 
