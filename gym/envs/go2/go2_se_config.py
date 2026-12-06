@@ -372,6 +372,13 @@ class Go2SEJumpOracleRunnerCfg(Go2SEJumpRunnerCfg):
 
 
 class Go2SEJumpRealCfg(Go2SEJumpCfg):
+    class mujoco(Go2SEJumpCfg.mujoco):
+        # * stiffer joint limits: with MuJoCo's default the knees went ~0.5 rad
+        # * past their stop when a jump pushed them straight (the real Go2
+        # * stops at the limit; hardware 2026-12-04); at 0.99 they touch down
+        # * on the limit, as on hardware
+        joint_limit_solimp = [0.99, 0.999, 0.001]
+
     class jump(Go2SEJumpCfg.jump):
         # * realistic Go2 jumps: reward height up to 0.3 m, penalize more
         # * (jump_overshoot); 5800 went past 0.4 m and fell more
@@ -423,6 +430,16 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
         curriculum_min_samples = 200
         # * jumps (random and Up arrow) only start below this forward command
         max_jump_vel_x = 1.2
+        # * joint targets are clipped this far [rad] past the URDF limits
+        # * (go2_deploy clips the same); past the limit itself they are
+        # * penalized (target_limit) except during the take-off
+        target_clip_beyond_limit = 1.0
+        # * soft landing: penalties after the first touchdown of a jump
+        min_flight_s = 0.08  # [s] all feet off before a touchdown counts
+        landing_s = 0.3  # [s] window after touchdown
+        landing_knee_band = 0.35  # [rad] knee bend that counts as soft
+        body_weight = 147.0  # [N] Go2 ~15 kg
+        landing_force_free = 2.0  # [body weights] foot force allowed
 
     class push_robots(Go2SEJumpCfg.push_robots):
         toggle = True
@@ -435,9 +452,11 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
             link_mass_scale_range = [0.85, 1.15]
 
         class episode(Go2SEJumpCfg.domain_randomization.episode):
+            # * wide enough to include go2_deploy's defaults (kp 30 = 1.5x,
+            # * kd 2 = 4x), which the 2026-12-04 hardware runs used
             scale_ranges = {
-                "p_gains": [0.85, 1.15],
-                "d_gains": [0.7, 1.3],
+                "p_gains": [0.85, 1.6],
+                "d_gains": [0.7, 4.4],
             }
 
 
@@ -464,6 +483,13 @@ class Go2SEJumpRealRunnerCfg(Go2SEJumpRunnerCfg):
                 jump_leg_balance = -7.0  # real5: was -5
                 # * real6 still drifted 0.15 m/s standing: 0.15 m/s costs 1 per step
                 stand_still = -45.0  # real14: drift crept 0.03 -> 0.11 m/s at -33
+                # * hardware 2026-12-04 (stiff-legged landings): x0.2 in r_tot
+                # * knees 4 rad past the limit (mean 1.3 rad) -> 2.6 per step
+                target_limit = -10.0
+                # * straight knees for 0.3 s after touchdown -> 3 per step
+                landing_knee_extension = -15.0
+                # * 4x body weight at touchdown (hardware) -> 4 per step
+                landing_impact = -10.0
 
     class algorithm(Go2SEJumpRunnerCfg.algorithm):
         # * fine-tuning: checkpoints 400 its apart swung 54/54 <-> 39/54

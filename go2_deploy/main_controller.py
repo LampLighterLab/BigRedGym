@@ -185,6 +185,10 @@ class MainController:
             self.last_obs = self.msg_to_obs(self.last_lowstate_msg)
             last_obs = self.last_obs.clone().detach()
         action = self._act(last_obs)
+        # * optional task hook, e.g. clip targets as the training env does
+        process_action = getattr(self.cfg.custom_impl, "process_action", None)
+        if process_action is not None and self._state == State.CUSTOM_CTRL:
+            action = process_action(self, action)
 
         with self.last_action_lock:
             self.last_action[1] = self.last_action[0]

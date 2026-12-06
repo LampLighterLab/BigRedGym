@@ -42,6 +42,20 @@ DT = 0.01
 HISTORY_STRIDE = 2
 HISTORY_LENGTH = 3
 RING_LENGTH = HISTORY_STRIDE * HISTORY_LENGTH + 1  # 7: now, t-1, ..., t-6
+# * The error/velocity histories are picked by elapsed time (closest to
+# * t - 0.02 k s), not by step count: the 2026-12-04 hardware runs looped at
+# * 54-58 Hz, where "2 steps" was ~0.037 s, twice as old as in training.
+HISTORY_DT = HISTORY_STRIDE * DT
+
+# * joint-target clip, as Go2SEJumpReal._pre_decimation_step: URDF limits
+# * (FL, FR, RL, RR; hip, thigh, calf) widened by TARGET_CLIP_BEYOND_LIMIT
+# * (Go2SEJumpRealCfg.sim2real.target_clip_beyond_limit). Hardware
+# * 2026-12-04: unclipped calf targets reached +4.9 rad (limit -0.84), which
+# * held the knees on the mechanical stop through every landing.
+_FRONT_LIMITS = [(-1.0472, 1.0472), (-1.5708, 3.4907), (-2.7227, -0.83776)]
+_REAR_LIMITS = [(-1.0472, 1.0472), (-0.5236, 4.5379), (-2.7227, -0.83776)]
+JOINT_LIMITS = 2 * _FRONT_LIMITS + 2 * _REAR_LIMITS
+TARGET_CLIP_BEYOND_LIMIT = 1.0
 
 # * jump window (Go2SEJumpCfg.jump.duration) and the speed gate
 # * (Go2SEJumpRealCfg.sim2real.max_jump_vel_x)
@@ -238,6 +252,9 @@ class Go2SEJumpReal(CustomConfig):
             # * per control step, row 0 = now: target - q and dq
             "se_error_ring": torch.zeros(RING_LENGTH, 12),
             "se_vel_ring": torch.zeros(RING_LENGTH, 12),
+            # * time of each ring row, and the rows nearest t - 0.02 k s
+            "se_time_ring": torch.zeros(RING_LENGTH, dtype=torch.float64),
+            "se_hist_idx": HISTORY_STRIDE * torch.arange(1, HISTORY_LENGTH + 1),
             "se_buffers_ready": False,
             "se_jump_timer": 100.0,  # s since the jump started; large = none
             "se_jump_last_t": None,
@@ -263,6 +280,7 @@ class Go2SEJumpReal(CustomConfig):
             mc.se_action_history[:] = cmd_target
             mc.se_error_ring[:] = error
             mc.se_vel_ring[:] = dq
+            mc.se_time_ring[:] = t
             mc.se_buffers_ready = True
         else:
             mc.se_action_history = torch.roll(mc.se_action_history, 1, dims=0)
@@ -271,6 +289,12 @@ class Go2SEJumpReal(CustomConfig):
             mc.se_error_ring[0] = error
             mc.se_vel_ring = torch.roll(mc.se_vel_ring, 1, dims=0)
             mc.se_vel_ring[0] = dq
+            mc.se_time_ring = torch.roll(mc.se_time_ring, 1, dims=0)
+            mc.se_time_ring[0] = t
+        # * rows (1 or older) closest to t - 0.02, t - 0.04, t - 0.06 s
+        age = (t - mc.se_time_ring[1:]).float()
+        want = HISTORY_DT * torch.arange(1, HISTORY_LENGTH + 1, dtype=torch.float32)
+        mc.se_hist_idx = 1 + (age[None, :] - want[:, None]).abs().argmin(dim=1)
 
         # * jump: Y on the remote, rising edge
         if mc.se_jump_last_t is not None:
@@ -301,6 +325,14 @@ class Go2SEJumpReal(CustomConfig):
             print(f"[{TASK_NAME}] WARNING deploy settings differ from training: "
                   + ", ".join(problems))
 
+    def process_action(self, mc, action):
+        """Clip joint targets (offsets, rad) as the training env does."""
+        default = torch.tensor(self.default_dof_pos, dtype=action.dtype)
+        limits = torch.tensor(JOINT_LIMITS, dtype=action.dtype)
+        lower = limits[:, 0] - default - TARGET_CLIP_BEYOND_LIMIT
+        upper = limits[:, 1] - default + TARGET_CLIP_BEYOND_LIMIT
+        return torch.maximum(torch.minimum(action, upper), lower)
+
     @staticmethod
     def _last_commanded_target(mc):
         applied = mc.last_action[0]
@@ -328,13 +360,11 @@ class Go2SEJumpReal(CustomConfig):
 
     @staticmethod
     def _obs_dof_pos_error_history(mc, msg):
-        idx = HISTORY_STRIDE * torch.arange(1, HISTORY_LENGTH + 1)
-        return mc.se_error_ring[idx].flatten()
+        return mc.se_error_ring[mc.se_hist_idx].flatten()
 
     @staticmethod
     def _obs_dof_vel_history(mc, msg):
-        idx = HISTORY_STRIDE * torch.arange(1, HISTORY_LENGTH + 1)
-        return mc.se_vel_ring[idx].flatten()
+        return mc.se_vel_ring[mc.se_hist_idx].flatten()
 
     @staticmethod
     def _obs_foot_pos_base(mc, msg):

@@ -132,10 +132,14 @@ class Go2SEJump(Go2SE):
         rear = self.foot_contact[:, 2:].mean(dim=1)
         return self.jump_active * (front - rear).abs()
 
+    def _gate_factor(self):
+        # * 0 while the gated penalties are switched off, else 1
+        return 1.0 - self.jump_active
+
 
 def _gate(name):
     def reward(self):
-        return getattr(Go2SE, f"_reward_{name}")(self) * (1.0 - self.jump_active)
+        return getattr(Go2SE, f"_reward_{name}")(self) * self._gate_factor()
 
     reward.__name__ = f"_reward_{name}"
     return reward
@@ -164,6 +168,29 @@ class Go2SEJumpReal(Go2SEJump):
         self._applied_target = torch.zeros(self.num_envs, n_act, device=self.device)
         self.latency_blend = torch.zeros(self.num_envs, 1, device=self.device)
         self._blown_up = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        # * joint-target bounds (offsets from the default pose). Hardware
+        # * 2026-12-04: the policy commanded the knees up to 5.7 rad past
+        # * the URDF limit, so they sat on the mechanical stop at full torque
+        # * through flight and touchdown (stiff-legged landings). Targets are
+        # * clipped a little past the limit (enough to keep the push-off
+        # * torque) and penalized past the limit away from the take-off.
+        limits = self.dof_pos_limits.index_select(0, self.actuated_dof_indices)
+        default = self.default_dof_pos.index_select(1, self.actuated_dof_indices)[0]
+        extra = self.cfg.sim2real.target_clip_beyond_limit
+        self._target_lower = limits[:, 0] - default
+        self._target_upper = limits[:, 1] - default
+        self._clip_lower = self._target_lower - extra
+        self._clip_upper = self._target_upper + extra
+        self._target_overshoot = torch.zeros(self.num_envs, device=self.device)
+        # * calf joints (FL, FR, RL, RR; hip, thigh, calf) and their upper
+        # * (fully straight) limit, for the landing knee penalty
+        self._calf_ids = self.actuated_dof_indices[2::3]
+        self._calf_upper = self.dof_pos_limits[self._calf_ids, 1]
+        # * landing: first touchdown after a flight in the jump window
+        self._flight_seen = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._air_timer = torch.zeros(self.num_envs, device=self.device)
+        self._landed = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.land_timer = torch.full((self.num_envs,), 100.0, device=self.device)
 
     def _sample_latency(self, mask):
         lo, hi = self.cfg.sim2real.latency_blend
@@ -176,11 +203,21 @@ class Go2SEJumpReal(Go2SEJump):
         if mask is None:
             mask = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         mask = mask & (self.commands[:, 0].abs() <= self.cfg.sim2real.max_jump_vel_x)
+        started = mask & (self.jump_timer >= self.cfg.jump.duration)
         super().trigger_jump(mask)
+        self._flight_seen &= ~started
+        self._landed &= ~started
+        self.land_timer.masked_fill_(started, 100.0)
 
     def _pre_decimation_step(self):
         self.commands[:, 0].clamp_(max=self.cfg.sim2real.max_vel_x)
         super()._pre_decimation_step()
+        # * overshoot of the policy's (unclipped) target past the joint limits
+        target = self.dof_pos_target
+        over = (target - self._target_upper).clip(min=0.0)
+        over += (self._target_lower - target).clip(min=0.0)
+        self._target_overshoot[:] = over.mean(dim=1)
+        target.copy_(torch.maximum(torch.minimum(target, self._clip_upper), self._clip_lower))
         a = self.latency_blend
         self._applied_target[:] = a * self._last_cmd_target + (1 - a) * self.dof_pos_target
         self._last_cmd_target[:] = self.dof_pos_target
@@ -233,7 +270,63 @@ class Go2SEJumpReal(Go2SEJump):
                 self._rigid_body_lin_vel.masked_fill_(bad.view(-1, 1, 1), 0.0)
             self.torques.masked_fill_(m, 0.0)
         super()._post_decimation_step()
+        self._track_landing()
         self._track_fast_commands()
+
+    # * ------------------------------------------------------------------
+    # * soft landing. Hardware 2026-12-04: touchdown at 3-4 g and 4x the
+    # * standing foot force with the knees straight. The gated penalties
+    # * stayed off until the end of the 0.6 s window, i.e. through most
+    # * landings; now they return at the first touchdown after a flight,
+    # * and for landing_s after it straight knees and impact are penalized.
+    # * ------------------------------------------------------------------
+
+    def _track_landing(self):
+        # * a flight is all feet off for min_flight_s in the jump window (the
+        # * feet leave one by one at take-off, so a single all-off step
+        # * followed by a trailing toe is not a landing)
+        in_air = self.foot_contact.sum(dim=1) == 0
+        self._air_timer[:] = torch.where(
+            in_air, self._air_timer + self.dt, torch.zeros_like(self._air_timer)
+        )
+        touchdown = self._flight_seen & ~in_air & ~self._landed
+        self._landed |= touchdown
+        self.land_timer[:] = torch.where(
+            touchdown, torch.zeros_like(self.land_timer), self.land_timer + self.dt
+        )
+        self._flight_seen |= (self._air_timer >= self.cfg.sim2real.min_flight_s) & (
+            self.jump_active > 0
+        )
+
+    def _landing_window(self):
+        return (self._landed & (self.land_timer < self.cfg.sim2real.landing_s)).float()
+
+    def _gate_factor(self):
+        # * penalties come back at touchdown instead of at the window's end
+        return 1.0 - self.jump_active * (1.0 - self._landed.float())
+
+    def _reward_target_limit(self):
+        # * mean target overshoot past the joint limits [rad]; free only
+        # * during the take-off (jump window, until all feet are off)
+        lifted = self._flight_seen | (self._air_timer > 0)
+        takeoff = self.jump_active * (1.0 - lifted.float())
+        return (1.0 - takeoff) * self._target_overshoot
+
+    def _reward_landing_knee_extension(self):
+        # * 1 with every knee on its straight-leg limit, 0 once each is bent
+        # * landing_knee_band [rad] or more (standing is ~0.6 rad bent)
+        band = self.cfg.sim2real.landing_knee_band
+        calf = self.dof_pos.index_select(1, self._calf_ids)
+        straight = ((calf - (self._calf_upper - band)) / band).clip(0.0, 1.0)
+        return self._landing_window() * straight.mean(dim=1)
+
+    def _reward_landing_impact(self):
+        # * total foot force above landing_force_free x body weight, in body
+        # * weights
+        s = self.cfg.sim2real
+        force = torch.norm(self.contact_forces[:, self.feet_indices, :], dim=-1).sum(dim=1)
+        excess = (force / s.body_weight - s.landing_force_free).clip(min=0.0)
+        return self._landing_window() * excess
 
     # * ------------------------------------------------------------------
     # * adaptive speed curriculum: widen lin_vel_x only once commands near
@@ -335,3 +428,8 @@ class Go2SEJumpReal(Go2SEJump):
         m = reset_mask.unsqueeze(1)
         self._last_cmd_target.masked_fill_(m, 0.0)
         self._applied_target.masked_fill_(m, 0.0)
+        self._flight_seen.masked_fill_(reset_mask, False)
+        self._air_timer.masked_fill_(reset_mask, 0.0)
+        self._landed.masked_fill_(reset_mask, False)
+        self.land_timer.masked_fill_(reset_mask, 100.0)
+        self._target_overshoot.masked_fill_(reset_mask, 0.0)
