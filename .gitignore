@@ -1,7 +1,9 @@
 *.pt
 *.png
+!/docs/results/go2rhythm/**/*.png
 isaacgym/*
 *venv*
+# Working outputs and local release staging
 logs/
 artifacts/
 gym/scripts/wandb/

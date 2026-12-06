@@ -48,8 +48,9 @@ fixes should remain separately reviewable.
 - `notebooks/`: cloud training examples; excluded from Ruff.
 - `thirdparty/vlearn/`: local-only licensed VSim wheel, license data, and SDK
   support files. Never commit vendor binaries or credentials.
-- `logs/`: generated checkpoints, source snapshots, metrics, and experiment
-  artifacts. It is not source code and is gitignored.
+- `logs/`: gitignored working outputs, including checkpoints, source snapshots,
+  and metrics. For Go2Rhythm, publish selected experiment evidence using the
+  [results workflow](../docs/results/go2rhythm/README.md).
 
 ## Environment
 

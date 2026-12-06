@@ -63,6 +63,7 @@ def main():
 
         policy, cfg = None, DeployConfig(custom_impl)
     print(f"Using custom implementation {type(cfg.custom_impl).__name__}")
+    cfg.custom_impl.prepare_for_deployment()
     rl_controller = RLController(cfg, policy)
 
     # CycloneDDS 0.10.2 bug workaround
@@ -77,14 +78,15 @@ def main():
     controller = MainController(cfg, rl_controller, run_dir=run_dir)
     terminal_log.state = lambda: controller._state.name
 
-    # SIGTERM (the launcher's L2 + R2) and SIGHUP (tmux kill-session): run the
-    # e-stop (lie down, stand back up) and exit, instead of dying mid-policy
+    # A wired Ctrl+C, launcher stop or tmux hangup requests the course
+    # shutdown path so the controller flushes its logs before exiting.
     stop_signal = []
 
     def request_shutdown(signum, frame):
         stop_signal.append(signal.Signals(signum).name)
         controller.request_shutdown()
 
+    signal.signal(signal.SIGINT, request_shutdown)
     signal.signal(signal.SIGTERM, request_shutdown)
     signal.signal(signal.SIGHUP, request_shutdown)
     keyboard_handler = KeyboardHandler(controller)  # noqa: F841

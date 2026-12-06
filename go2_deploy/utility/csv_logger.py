@@ -73,6 +73,7 @@ class CSVLogger:
 
         # Observation columns follow cfg.obs_vector so the header tracks any
         # config change instead of going stale.
+        self.custom_columns = cfg.custom_impl.control_log_fields
         self.obs_columns = []
         for obs in cfg.obs_vector:
             self.obs_columns += _numbered("obs_" + obs, cfg.obs_sizes[obs])
@@ -91,6 +92,7 @@ class CSVLogger:
         }
 
         # Monotonic timestamps are only meaningful next to their wall-clock origin
+        custom_metadata = cfg.custom_impl.get_log_metadata()
         with open(os.path.join(self.run_dir, "meta.json"), "w") as f:
             json.dump(
                 {
@@ -108,6 +110,7 @@ class CSVLogger:
                     "policy_bundle": cfg.bundle_meta,
                     # Training run of a tethered actor (None for a bundle)
                     "policy_run_dir": cfg.run_dir,
+                    **({"custom": custom_metadata} if custom_metadata else {}),
                 },
                 f,
                 indent=2,
@@ -196,6 +199,7 @@ class CSVLogger:
             + _numbered("smoothed_action", 12)
             + _numbered("lowcmd_q", 12)
             + ["kp", "kd", "kp_mult", "kd_mult"]
+            + list(self.custom_columns)
         )
 
     # Producers -- called from the DDS callbacks and the control loop
@@ -275,6 +279,7 @@ class CSVLogger:
             self.main_controller.kp_mult,
             self.main_controller.kd_mult,
         ]
+        row += [getattr(self.main_controller, name) for name in self.custom_columns]
         self._enqueue("control", row)
 
     def _enqueue(self, stream_name, row):

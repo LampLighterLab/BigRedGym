@@ -229,6 +229,53 @@ def test_commands_clamp_at_limits():
     assert env.commands[0, 0].item() >= cmds.max_vel_backward - 1e-6
 
 
+class FakeHeightEnv(FakeEnv):
+    """Adds the base-height command surface of a height-tracking task."""
+
+    def __init__(self, num_envs=2):
+        super().__init__(num_envs)
+        self.base_height_command = torch.zeros(num_envs, 1)
+        self.command_ranges = {"base_height": [0.2, 0.4]}
+
+
+def test_up_down_step_the_height_command_without_touching_velocity():
+    env = FakeHeightEnv()
+    buffer = env.base_height_command
+    cmds = TeleopCommands(env)
+    velocity = env.commands.clone()
+    # Starts at the top of the trained range; steps are 1/5 of the range.
+    assert torch.all(env.base_height_command == 0.4)
+    assert cmds.increment_height == pytest.approx(0.04)
+
+    cmds.apply("down")
+    torch.testing.assert_close(env.base_height_command, torch.full((2, 1), 0.36))
+    cmds.apply("up")
+    torch.testing.assert_close(env.base_height_command, torch.full((2, 1), 0.4))
+    assert env.base_height_command is buffer
+    assert torch.equal(env.commands, velocity)
+
+
+def test_height_command_clamps_at_the_trained_range():
+    env = FakeHeightEnv()
+    cmds = TeleopCommands(env)
+    for _ in range(20):
+        cmds.apply("down")
+    assert torch.all(env.base_height_command == 0.2)
+    for _ in range(20):
+        cmds.apply("up")
+    assert torch.all(env.base_height_command == 0.4)
+
+
+def test_up_down_leave_tasks_without_height_command_unchanged(capsys):
+    env = FakeEnv()
+    cmds = TeleopCommands(env)
+    before = env.commands.clone()
+    cmds.apply("up")
+    cmds.apply("down")
+    assert torch.equal(env.commands, before)
+    assert "no base-height command" in capsys.readouterr().out
+
+
 # ── Viewer UI panels (MuJoCo) ────────────────────────────────────────────
 
 

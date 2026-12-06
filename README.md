@@ -1,8 +1,25 @@
+# MAE 5110 final project · Rhythm-synchronized Go2 squats
+
+Zoey Mo (zm73) and Huaijin Hu (hh833) study how well a standing Unitree Go2
+can synchronize squat bottoms to a beat. The phase-conditioned PPO policy
+(C) is compared with a reactive PPO height tracker with calibrated command
+advance (B′+adv) and a rule-based IK/PD simulation baseline.
+
+- [Proposal v13 (PDF)](docs/rhythm_squatting_proposal_v13.pdf) and its [source](docs/rhythm_squatting_proposal_v13.md)
+- [Simulation assessment and evidence](docs/results/go2rhythm/README.md)
+- [Deployment and checkpoint instructions](docs/go2rhythm-hardware.md) for course staff
+- [Music following](docs/results/go2rhythm/music-v6/summary.md): the squats follow a song's beats; on hardware the laptop that plays the song streams the squat command ([H4 stream mode](docs/go2rhythm-hardware.md#music-demo-stage-h4-stream-mode))
+- [Assignment 6 Draft PR #40](https://github.com/LampLighterLab/BigRedGym/pull/40)
+- [Assignment 6 handoff](docs/assignment-6-handoff.md) and [submission copy](docs/assignment-6-rhythm-draft.md)
+
+The team default branch contains both contributors' rhythm work and the course wireless stack. Use the dev branch link in the hardware notes for course booking. The fixed-tempo deployment is for the supervised hardware
+dry run. The analysis and demos linked above are simulation results.
+
 # Installation
 
 Clone the repo:
 
-```git clone https://github.com/LampLighterLab/BigRedGym.git```
+```git clone https://github.com/HuaijinPeter/BigRedGym.git```
 
 Then, enter the BigRedGym folder.
 
