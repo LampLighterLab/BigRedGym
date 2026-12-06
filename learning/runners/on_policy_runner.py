@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+import shutil
 import torch
 from tensordict import TensorDict
 
@@ -55,9 +57,15 @@ class OnPolicyRunner(BaseRunner):
             device=self.device,
         )
 
-        # burn in observation normalization.
-        if self.actor_cfg["normalize_obs"] or self.critic_cfg["normalize_obs"]:
+        # Resumed checkpoints already carry their normalization statistics.
+        if self.it == 0 and (
+            self.actor_cfg["normalize_obs"] or self.critic_cfg["normalize_obs"]
+        ):
             self.burn_in_normalization()
+            actor_obs = self.get_noisy_obs(
+                self.actor_cfg["obs"], self.actor_cfg["noise"]
+            )
+            critic_obs = self.get_obs(self.critic_cfg["obs"])
 
         logger.tic("runtime")
         for self.it in range(self.it + 1, tot_iter + 1):
@@ -125,16 +133,19 @@ class OnPolicyRunner(BaseRunner):
             logger.toc("learning")
             logger.log_all_categories()
 
-            logger.finish_iteration()
+            logger.finish_iteration(step=self.it)
             logger.toc("iteration")
             logger.toc("runtime")
             logger.print_to_terminal()
 
-            if self.it % self.save_interval == 0:
+            if self.it % self.save_interval == 0 or (
+                getattr(self, "checkpoint_backup_dir", None) is not None
+                and self.it % 500 == 0
+            ):
                 self.save()
         self.save()
 
-    @torch.no_grad
+    @torch.inference_mode()
     def burn_in_normalization(self, n_iterations=100):
         actor_obs = self.get_obs(self.actor_cfg["obs"])
         critic_obs = self.get_obs(self.critic_cfg["obs"])
@@ -206,6 +217,25 @@ class OnPolicyRunner(BaseRunner):
         )
         logger.register_category("actor", self.alg.actor, ["action_std", "entropy"])
 
+        if hasattr(self.env, "curriculum_level"):
+            logger.register_category(
+                "curriculum",
+                self.env,
+                ["curriculum_level", "curriculum_success_rate"],
+            )
+
+        if getattr(self.env, "catch_replay_enabled", False):
+            logger.register_category(
+                "catch", self.env, ["catch_pairs_buffered", "catch_replay_resets"]
+            )
+
+        if getattr(self.env, "pitch_feedback", False):
+            logger.register_category(
+                "pitch_feedback",
+                self.env,
+                ["pitch_feedback_active_fraction", "pitch_feedback_mean_rad"],
+            )
+
         logger.attach_torch_obj_to_wandb((self.alg.actor, self.alg.critic))
 
     def save(self):
@@ -219,10 +249,29 @@ class OnPolicyRunner(BaseRunner):
                 "optimizer_state_dict": self.alg.optimizer.state_dict(),
                 "critic_optimizer_state_dict": self.alg.critic_optimizer.state_dict(),
                 "iter": self.it,
+                "environment_training_state": (
+                    self.env.training_state_dict()
+                    if hasattr(self.env, "training_state_dict")
+                    else {}
+                ),
             },
             temporary,
         )
         os.replace(temporary, path)
+
+        backup = getattr(self, "checkpoint_backup_dir", None)
+        if backup is not None and self.it > 0 and self.it % 500 == 0:
+            backup.mkdir(parents=True, exist_ok=True)
+            snapshot = Path(self.log_dir) / "files"
+            if snapshot.is_dir() and not (backup / "files").is_dir():
+                staging = backup / ".files.tmp"
+                shutil.copytree(snapshot, staging, dirs_exist_ok=True)
+                os.replace(staging, backup / "files")
+            destination = backup / Path(path).name
+            staging = destination.with_suffix(".pt.tmp")
+            shutil.copy2(path, staging)
+            os.replace(staging, destination)
+            print(f"Copied checkpoint to {destination}", flush=True)
 
     def load(self, path, load_optimizer=True):
         loaded_dict = torch.load(path, weights_only=True, map_location=self.device)
@@ -234,6 +283,10 @@ class OnPolicyRunner(BaseRunner):
                 loaded_dict["critic_optimizer_state_dict"]
             )
         self.it = loaded_dict["iter"]
+        if hasattr(self.env, "load_training_state_dict"):
+            self.env.load_training_state_dict(
+                loaded_dict.get("environment_training_state", {})
+            )
 
     def switch_to_eval(self):
         self.alg.actor.eval()
