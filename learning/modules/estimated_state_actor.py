@@ -16,6 +16,7 @@ class EstimatedStateActor(Actor):
         activation="elu",
         estimator_hidden_dims=(128, 64),
         estimate_state=True,
+        signed_grf=False,
         **kwargs,
     ):
         super().__init__(num_obs, num_actions, hidden_dims, activation=activation, **kwargs)
@@ -25,8 +26,9 @@ class EstimatedStateActor(Actor):
         self.grf_estimator = create_MLP(
             num_obs, 4, estimator_hidden_dims, activation
         )
+        self.signed_grf = signed_grf
         with torch.no_grad():
-            self.grf_estimator[-1].bias.fill_(-2.0)
+            self.grf_estimator[-1].bias.fill_(0.0 if signed_grf else -2.0)
         self.NN = create_MLP(num_obs + 6, num_actions, hidden_dims, activation)
         self.latest_grf = None
 
@@ -35,7 +37,9 @@ class EstimatedStateActor(Actor):
             with torch.no_grad():
                 observations = self.obs_rms(observations)
         velocity = self.velocity_estimator(observations)
-        grf = F.softplus(self.grf_estimator(observations))
+        grf = self.grf_estimator(observations)
+        if not self.signed_grf:
+            grf = F.softplus(grf)
         return velocity, grf
 
     def act_inference(self, observations):

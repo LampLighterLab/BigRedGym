@@ -200,7 +200,7 @@ def setup(args, *, staircase=None):
     return env, runner
 
 
-def play(env, runner, *, steps=None, load_trace=None):
+def play(env, runner, *, steps=None, load_trace=None, load_keyboard=None):
     n_steps = 10 * int(env.max_episode_length) if steps is None else steps
     if n_steps < 1:
         raise ValueError("Playback steps must be positive")
@@ -209,6 +209,8 @@ def play(env, runner, *, steps=None, load_trace=None):
     load_task = hasattr(env, "set_motion_commands")
     with (load_trace.open("w") if load_trace is not None else nullcontext()) as output:
         for step in range(n_steps):
+            if load_keyboard is not None:
+                load_keyboard.apply_pending()
             runner.set_actions(
                 runner.actor_cfg["actions"],
                 runner.get_inference_actions(),
@@ -280,10 +282,15 @@ if __name__ == "__main__":
                 "WARNING: the MuJoCo warp (GPU) backend has no interactive viewer "
                 "— nothing will render. Use --device cpu for playback."
             )
+        load_keyboard = None
         if args.keyboard and hasattr(env, "commands") and not args.headless:
             # Each viewer has its own input model: MuJoCo dispatches key
             # events via a callback, vlearn polls key state per frame.
-            if args.backend == "vsim":
+            if args.task in {"go2hipload", "go2footload"}:
+                from gym.utils.interfaces.go2_load_keyboard import Go2LoadKeyboard
+
+                load_keyboard = Go2LoadKeyboard(env)
+            elif args.backend == "vsim":
                 from gym.utils.interfaces.VsimKeyboardInterface import (
                     VsimKeyboardInterface,
                 )
@@ -312,6 +319,9 @@ if __name__ == "__main__":
 
                 CommandVisualizer(env)
         try:
-            play(env, runner, steps=args.steps, load_trace=args.load_trace)
+            play(
+                env, runner, steps=args.steps, load_trace=args.load_trace,
+                load_keyboard=load_keyboard,
+            )
         finally:
             env._backend.close()

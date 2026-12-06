@@ -108,7 +108,12 @@ class Go2Load(Go2Osc):
             return
         count = int(mask.sum())
         if count:
-            low, high = self.cfg.peak_force_training.range
+            cfg = self.cfg.peak_force_training
+            progress = self.gait_phase_controller.curriculum_progress
+            low, high = (
+                start + progress * (end - start)
+                for start, end in zip(getattr(cfg, "initial_range", cfg.range), cfg.range)
+            )
             self.peak_force_command[mask] = low + (high - low) * torch.rand(
                 count, 4, device=self.device
             )

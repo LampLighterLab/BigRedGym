@@ -1,4 +1,4 @@
-"""Matched hip-load and foot-load tasks with direct velocity tracking."""
+"""Hip-load and foot-load tasks with direct velocity tracking."""
 
 from gym.envs.go2.go2_config import Go2RunnerCfg
 from gym.envs.go2.go2osc_config import Go2OscCfg, Go2OscRunnerCfg
@@ -21,6 +21,7 @@ class Go2LoadCfg(Go2OscCfg):
         initial_velocity_fraction = 0.5
 
     class peak_force_training:
+        initial_range = [0.42, 0.58]
         range = [0.42, 0.58]
 
     class osc(Go2OscCfg.osc):
@@ -31,6 +32,9 @@ class Go2LoadCfg(Go2OscCfg):
 class Go2FootLoadCfg(Go2LoadCfg):
     class load_training(Go2LoadCfg.load_training):
         source = "foot"
+
+    class peak_force_training(Go2LoadCfg.peak_force_training):
+        range = [0.25, 0.75]
 
 
 class Go2LoadRunnerCfg(Go2OscRunnerCfg):
@@ -68,5 +72,21 @@ class Go2LoadRunnerCfg(Go2OscRunnerCfg):
 
 
 class Go2FootLoadRunnerCfg(Go2LoadRunnerCfg):
+    class actor(Go2LoadRunnerCfg.actor):
+        estimate_state = True
+        # Torso +Z is tilted with the robot, so its force projection is signed.
+        signed_grf = True
+
+    class algorithm(Go2LoadRunnerCfg.algorithm):
+        velocity_loss_coef = 1.0
+        grf_loss_coef = 4.0
+
+    class critic(Go2LoadRunnerCfg.critic):
+        class reward(Go2LoadRunnerCfg.critic.reward):
+            class weights(Go2LoadRunnerCfg.critic.reward.weights):
+                force_vertical_tracking = 16.0
+                action_rate = 0.35
+                action_rate2 = 1.0
+
     class runner(Go2LoadRunnerCfg.runner):
         experiment_name = "go2footload"

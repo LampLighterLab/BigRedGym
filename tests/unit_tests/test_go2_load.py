@@ -101,3 +101,32 @@ def test_walk_profile_has_three_scheduled_stance_feet():
     assert torch.all((targets > 0).sum(dim=-1) == 3)
     assert targets.max().item() == pytest.approx(0.5, abs=1e-4)
     assert targets.sum(dim=-1).mean().item() == pytest.approx(3 / math.pi, abs=1e-4)
+
+
+def test_load_keyboard_preserves_starting_command_and_changes_selected_leg():
+    from gym.utils.interfaces.go2_load_keyboard import Go2LoadKeyboard
+
+    cfg, train_cfg = task_registry.get_cfgs("go2hipload")
+    cfg.seed = 123
+    cfg.env.num_envs = 1
+    task_registry.convert_frequencies_to_params(cfg, train_cfg)
+    env = task_registry.make_env(
+        "go2hipload", cfg, device="cpu", headless=True, backend="mujoco",
+    )
+    try:
+        env.set_motion_commands([0.5, 0, 0], [0, math.pi, 0, 0], [0.5] * 4, cadence_hz=0.8)
+        keyboard = Go2LoadKeyboard(env)
+        callback = env._backend._viewer_key_callback
+        for key in "[2=.]K":
+            callback(ord(key))
+        assert env.commands[0, 0].item() == pytest.approx(0.5)
+        keyboard.apply_pending()
+        assert env.commands[0, 0].item() == pytest.approx(0.45)
+        assert env.gait_phase_controller.desired_frequency.item() == pytest.approx(0.9)
+        assert env.gait_phase_controller.offsets[0, 1].item() == pytest.approx(math.radians(185))
+        torch.testing.assert_close(env.peak_force_command, torch.tensor([[.5, .52, .5, .5]]))
+        callback(ord("0"))
+        keyboard.apply_pending()
+        assert not env.commands.any()
+    finally:
+        env._backend.close()

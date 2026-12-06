@@ -4,16 +4,24 @@
 
 The **`go2hipload`** task restores direct velocity commands and rewards and
 tracks the body-frame upward reaction from each hip into the torso.
-**`go2footload`** is the comparison task with the same commands and rewards
-and foot contact loads as the force measurement. Both observe proprioception
+**`go2footload`** instead tracks the foot contact force along torso +Z and
+adds stronger smoothness penalties and a wider peak-load curriculum. Both observe proprioception
 and history, commanded forward/lateral speed and yaw rate, four oscillator
-phases and rates, and four peak loads. The actor has 397 inputs and the critic
-73. The critic receives measured and requested loads. Measured reactions
-are simulator training signals. This actor has no learned GRF estimator.
+phases and rates, and four peak loads. Both use 397 observations and a
+73-input critic. The foot-load actor adds two estimated planar velocities
+and four estimated torso-frame foot loads to its joint policy input, for
+403 values at the first policy layer. The estimator heads learn from
+simulator body-frame velocity and measured foot loads with smooth L1
+loss weights 1 and 4. The torso-frame load estimates can be signed.
+The critic receives measured and requested loads, and the force reward
+uses measured loads. The hip-load actor uses the original 397 inputs
+directly. The new foot-load network requires a fresh training run.
 
 Each leg uses a half-sine load pulse over the last 75% of its cycle and
 a zero target over the first 25% (swing). Peaks are independently sampled
-from 0.42–0.58 times total robot weight every 2 s. With longer stance the
+at reset and every 2 s. The hip task samples from 0.42–0.58 times total
+robot weight. The foot task starts at the same range and widens it linearly
+to 0.25–0.75 between iterations 300 and 1200. With the longer stance the
 default peak is 0.50 body weights, giving a cycle-average total target of
 about 0.95 body weights across four legs. This is the average of the target
 waveform. Actual hip reactions depend on leg weight, motion, and contact. The load is projected onto torso +Z, which follows roll and pitch.
@@ -21,7 +29,7 @@ A positive hip value means the leg pushes up on the torso. Hip reactions
 include leg gravity and inertia even during swing, so the load loss allows
 an absolute 0.08 body-weight error in swing. It tracks signed load error
 outside that tolerance. The same tolerance is used for the foot baseline.
-The per-leg loss has weight 4. No fixed horizontal force or impulse reward
+The per-leg loss has weight 16 for feet and 4 for hips. No fixed horizontal force or impulse reward
 is used. Planar and yaw velocity rewards have weights 3 and 2. Orientation
 and height weights are 3 and 1.5, with the 60° tilt termination retained.
 
@@ -46,7 +54,19 @@ available from the start. Playback can set cadence, velocity, phase offsets,
 and peak loads separately. The `go2osc` task below retains its signed
 phase interface.
 
-Start fresh for each comparison run. Use `--task go2footload` for the baseline.
+The foot task raises the joint-target change penalty (`action_rate`) from
+0.10 to 0.35 and the second-difference penalty (`action_rate2`) from 0.01 to
+1.0. This penalizes abrupt changes in target direction at 50 Hz. Velocity
+and load tracking objectives stay active, and the actor still commands joint
+targets directly.
+
+Train on foot forces with the wider load range, estimators and smoothness rewards:
+
+```bash
+.venv/bin/python scripts/train.py --task go2footload --headless --num_envs 64 --run_name footload_estimator
+```
+
+For the hip-load task, use:
 
 ```bash
 .venv/bin/python scripts/train.py --task go2hipload --headless --num_envs 64 --run_name v3_hip_load
@@ -60,6 +80,13 @@ peaks are ordered FL, FR, RL, RR. Velocity units are m/s, m/s, and rad/s.
   --velocity 0.5 0 0 --cadence-hz 1.2 --phase-offsets 0 180 270 90 --peak-loads 0.48 0.52 0.52 0.48 \
   --load-trace logs/go2hipload/playback.jsonl
 ```
+
+In the MuJoCo viewer, use **I/K** for forward/back, **J/L** for strafe,
+**N/M** for yaw, **0** to zero velocity, and **R** to reset the simulation.
+Use **[ / ]** to change cadence by 0.1 Hz. Select FL/FR/RL/RR with **1–4**
+or all legs with **5**, then use **- / =** for peak load in 0.02 body-weight
+increments or **, / .** for phase offset in 5° increments. **G** restores
+the walk offsets. Cadence and phase offsets slew during playback.
 
 Add `--headless --steps 400` for an eight-second diagnostic. The trace records
 target, hip and foot loads in the torso frame, velocity commands and measurements,
