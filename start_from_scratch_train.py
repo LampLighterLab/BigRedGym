@@ -3,6 +3,7 @@
 import argparse
 from copy import deepcopy
 from dataclasses import dataclass
+from importlib.metadata import version as package_version
 import json
 import math
 from pathlib import Path
@@ -62,7 +63,9 @@ def finite_state(value):
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def train_from_scratch(plan, *, smoke, experiment="B"):
+def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco"):
+    if backend == "vsim" and torch.device(plan.device).type != "cuda":
+        raise ValueError("VSim requires a CUDA device. Use --smoke cuda:0.")
     task = {
         "A": "go2jump_sim_reference",
         "B": TASK,
@@ -91,7 +94,7 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
         "--device",
         plan.device,
         "--backend",
-        "mujoco",
+        backend,
         "--num_envs",
         str(plan.worlds),
         "--seed",
@@ -117,6 +120,11 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
             "smoke": smoke,
             "experiment": experiment,
             "task": task,
+            "requested_backend": backend,
+            "actual_backend": type(runner.env._backend).__name__,
+            "engine_version": package_version(
+                "vlearn" if backend == "vsim" else "mujoco"
+            ),
             "branch": "concave_launch",
             "launch_score_form": runner.env.launch_score_form,
             "launch_exit_mode": runner.env.launch_exit_mode,
@@ -182,6 +190,12 @@ def train_from_scratch(plan, *, smoke, experiment="B"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
+        "--backend",
+        choices=("mujoco", "vsim"),
+        default="mujoco",
+        help="Training simulator. VSim requires the licensed CUDA installation.",
+    )
+    parser.add_argument(
         "--smoke",
         nargs="?",
         const="cpu",
@@ -202,9 +216,16 @@ def main():
         plan = training_plan(args.smoke, args.experiment, args.iterations)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.backend == "vsim" and plan.device == "cpu":
+        parser.error("VSim requires a CUDA device. Use --smoke cuda:0.")
     if plan.device.startswith("cuda") and not torch.cuda.is_available():
-        parser.error("V36 requires CUDA and MuJoCo Warp. Use --smoke for a CPU check.")
-    train_from_scratch(plan, smoke=args.smoke is not None, experiment=args.experiment)
+        parser.error(f"CUDA is unavailable for --backend {args.backend}.")
+    train_from_scratch(
+        plan,
+        smoke=args.smoke is not None,
+        experiment=args.experiment,
+        backend=args.backend,
+    )
 
 
 if __name__ == "__main__":

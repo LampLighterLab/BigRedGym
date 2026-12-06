@@ -5,14 +5,15 @@ import torch
 
 from gym.envs.go2.jump_reference import FIELDS
 from gym.utils.task_registry import task_registry
+from tests.unit_tests.conftest import vsim_guard
 
 
-def make_env(task, n, device):
+def make_env(task, n, device, backend="mujoco"):
     cfg, train = deepcopy(task_registry.get_cfgs(task))
     cfg.env.num_envs = n
     cfg.seed = 17
     task_registry.convert_frequencies_to_params(cfg, train)
-    return task_registry.make_env(task, cfg, device, True, "mujoco"), train
+    return task_registry.make_env(task, cfg, device, True, backend), train
 
 
 def test_reference_task_is_ordinary_by_default():
@@ -215,12 +216,24 @@ def test_complete_reference_resets(device):
 
 
 @pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.warp)]
+    "task, device, backend",
+    [
+        ("go2jump_persistent_reference", "cpu", "mujoco"),
+        ("go2jump_standing_reference", "cpu", "mujoco"),
+        pytest.param(
+            "go2jump_persistent_reference", "cuda:0", "mujoco", marks=pytest.mark.warp
+        ),
+        pytest.param(
+            "go2jump_standing_reference", "cuda:0", "mujoco", marks=pytest.mark.warp
+        ),
+        pytest.param(
+            "go2jump_standing_reference", "cuda:0", "vsim", marks=pytest.mark.vsim
+        ),
+    ],
 )
-@pytest.mark.parametrize(
-    "task", ["go2jump_persistent_reference", "go2jump_standing_reference"]
-)
-def test_persistent_reference_bank_and_schedule(device, task):
+def test_persistent_reference_bank_and_schedule(device, task, backend):
+    if backend == "vsim":
+        vsim_guard()
     if device != "cpu" and not torch.cuda.is_available():
         pytest.skip("CUDA required")
     from start_from_scratch_train import training_plan
@@ -228,9 +241,13 @@ def test_persistent_reference_bank_and_schedule(device, task):
     assert training_plan(experiment="R3").total_updates == 2000
     assert training_plan(experiment="R3", iterations=4000).total_updates == 4000
     assert training_plan(experiment="R2").total_updates == 1000
-    e, tr = make_env(task, 64, device)
+    e, tr = make_env(task, 64, device, backend)
     try:
         update = 1
+        if backend == "vsim":
+            # Exercise real force sensor output prior to an airborne reset.
+            for _ in range(12):
+                e.step()
         e.enable_reference_initialization(lambda: update)
         mask = torch.arange(64, device=device) < 56
         select = e._select_starts
@@ -243,16 +260,37 @@ def test_persistent_reference_bank_and_schedule(device, task):
             e.category[ids] = (1 + rows // 4).clamp(max=5)
             e._air[ids] = rows >= 16
 
+        if backend == "vsim":
+            # At least one target slot must still have a loaded foot sensor.
+            assert e.contact_forces[16:56][:, e.feet_indices, 2].abs().max() > 1
         e._select_starts = force
         others = e.root_states[~mask].clone()
+        other_dofs = e.dof_pos[~mask].clone()
+        other_velocities = e.dof_vel[~mask].clone()
+        other_contacts = e.contact_forces[~mask].clone()
         e.to_be_reset[mask] = True
         e._reset_idx(mask)
         assert torch.equal(e.root_states[~mask], others) and e.to_be_reset[mask].all()
+        for live, before in (
+            (e.dof_pos, other_dofs),
+            (e.dof_vel, other_velocities),
+            (e.contact_forces, other_contacts),
+        ):
+            torch.testing.assert_close(live[~mask], before, rtol=0, atol=1e-5)
+        for name in ("root_states", "dof_pos", "dof_vel"):
+            expected = e.references[name].clone()
+            if name == "root_states":
+                expected[:, :3] += e.env_origins[mask]
+            torch.testing.assert_close(
+                getattr(e, name)[mask], expected, atol=2e-5, rtol=0
+            )
         torch.testing.assert_close(
             e.root_states[16:56, 2],
             e.root_states.new_tensor(e.heights).repeat_interleave(8),
         )
         assert not e.contact_forces[16:56].abs().gt(0.001).any()
+        if backend == "vsim":
+            assert e.contact_forces[:16][:, e.feet_indices, 2].max() > 1
         assert not e.touchdown[16:56].any() and e.apex_recorded[16:56].all()
         assert not e.launch_complete[16:56].any() and e._inherited[16:56, :2].all()
         assert (e.dof_pos[16:56] >= e.dof_pos_limits[:, 0] - 1e-6).all()
@@ -377,18 +415,126 @@ def test_soft_wait_schedule_horizon_and_readiness():
         e._backend.close()
 
 
-def test_default_submission_command_selects_trained_standing_recipe(monkeypatch):
+@pytest.mark.parametrize(
+    "options, backend, worlds, updates, interval",
+    [
+        ([], "mujoco", 2048, 1000, 100),
+        (["--backend", "vsim"], "vsim", 2048, 1000, 100),
+        (["--backend", "vsim", "--smoke", "cuda:0"], "vsim", 32, 10, 5),
+    ],
+)
+def test_submission_command_selects_trained_standing_recipe(
+    monkeypatch, options, backend, worlds, updates, interval
+):
     import sys
     from unittest.mock import Mock
     import start_from_scratch_train as launcher
 
     execute = Mock()
-    monkeypatch.setattr(sys, "argv", ["start_from_scratch_train.py"])
+    monkeypatch.setattr(sys, "argv", ["start_from_scratch_train.py", *options])
     monkeypatch.setattr(launcher.torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(launcher, "train_from_scratch", execute)
     launcher.main()
     execute.assert_called_once_with(
-        launcher.TrainingPlan("cuda:0", 2048, 1000, 100, 17),
-        smoke=False,
+        launcher.TrainingPlan("cuda:0", worlds, updates, interval, 17),
+        smoke="--smoke" in options,
         experiment="V05",
+        backend=backend,
     )
+
+
+def test_vsim_rejects_cpu_smoke(monkeypatch, capsys):
+    import sys
+    import start_from_scratch_train as launcher
+
+    monkeypatch.setattr(
+        sys, "argv", ["start_from_scratch_train.py", "--backend", "vsim", "--smoke"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        launcher.main()
+    assert exc.value.code == 2
+    assert "VSim requires a CUDA device" in capsys.readouterr().err
+
+
+def test_launcher_passes_same_recipe_to_both_backends(monkeypatch):
+    from gym.utils.helpers import class_to_dict
+    from start_from_scratch_train import train, train_from_scratch, training_plan
+
+    class StopBeforeBackendSetup(Exception):
+        pass
+
+    requests = []
+
+    def setup(args, env_cfg, runner_cfg):
+        options = vars(args).copy()
+        backend = options.pop("backend")
+        options.pop("run_name")
+        requests.append(
+            (backend, options, class_to_dict(env_cfg), class_to_dict(runner_cfg))
+        )
+        raise StopBeforeBackendSetup
+
+    monkeypatch.setattr(train, "setup", setup)
+    plan = training_plan(experiment="V05")
+    for backend in ("mujoco", "vsim"):
+        with pytest.raises(StopBeforeBackendSetup):
+            train_from_scratch(plan, smoke=False, experiment="V05", backend=backend)
+    assert [request[0] for request in requests] == ["mujoco", "vsim"]
+    assert requests[0][1:] == requests[1][1:]
+    assert requests[0][1]["task"] == "go2jump_standing_reference"
+
+
+def test_vsim_masked_commit_reads_contacts_without_advancing_physics():
+    from unittest.mock import Mock, call
+
+    from gym.envs.base.vsim_backend import VSimBackend
+
+    backend = VSimBackend()
+    backend._mask = torch.zeros(2, dtype=torch.bool)
+    backend._has_free_joint = True
+    backend._native_to_canonical_dof = torch.tensor([1, 0])
+    backend._dof_pos_view = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    backend._dof_vel_view = torch.tensor([[0.1, 0.2], [0.3, 0.4]])
+    backend._jp_set = torch.empty(2, 2)
+    backend._jv_set = torch.empty(2, 2)
+    backend._root_states_t = torch.zeros(2, 13)
+    backend._root_states_t[:, 2] = torch.tensor([0.6, 0.3])
+    backend._root_states_t[:, 6] = 1
+    backend._root_tf_set = torch.zeros(2, 1, 7)
+    backend._root_vel_set = torch.zeros(2, 1, 6)
+    backend._aks_set_arr = object()
+    backend._aks_get_arr = object()
+    backend._lt_arr = object()
+    backend._lv_arr = object()
+    backend._fs_arr = torch.empty(2)
+    backend._gym = Mock()
+    backend._sync_assembled_states = Mock()
+    native_heights = torch.tensor([0.3, 0.3])
+    native_joint_pos = torch.zeros(2, 2)
+
+    def commit(_):
+        mask = backend._mask
+        native_heights[mask] = backend._root_tf_set[mask, 0, 6]
+        native_joint_pos[mask] = backend._jp_set[mask]
+
+    def read_forces(out):
+        # Model the expected SDK contract here. The staff-only native
+        # regression checks whether the actual engine honors it.
+        out.copy_(torch.where(native_heights < 0.4, 10.0, 0.0))
+
+    backend._gym.set_articulation_kinematic_states.side_effect = commit
+    backend._gym.get_sensor_forces.side_effect = read_forces
+    backend.reset_state(torch.tensor([True, False]))
+
+    assert backend._gym.mock_calls == [
+        call.set_articulation_kinematic_states(backend._aks_set_arr),
+        call.compute_kinematics(),
+        call.get_articulation_kinematic_states(backend._aks_get_arr),
+        call.get_link_transforms(backend._lt_arr),
+        call.get_link_velocities(backend._lv_arr),
+        call.get_sensor_forces(backend._fs_arr),
+    ]
+    backend._sync_assembled_states.assert_called_once_with()
+    torch.testing.assert_close(native_heights, torch.tensor([0.6, 0.3]))
+    torch.testing.assert_close(native_joint_pos, torch.tensor([[2.0, 1.0], [0.0, 0.0]]))
+    torch.testing.assert_close(backend._fs_arr, torch.tensor([0.0, 10.0]))

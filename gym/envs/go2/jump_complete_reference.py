@@ -186,8 +186,12 @@ class Go2JumpCompleteReference(Go2JumpReferenceInit):
     def _set_event_reference(self):
         super()._set_event_reference()
         ids = self._assisted_ids
-        if self.dof_pos.is_cuda and ids.numel():
-            self._backend.refresh_reset_contact_forces(ids)
+        # Warp needs post-constraint force assembly after its masked forward.
+        # CPU and VSim read contact forces as part of reset_state. The VSim
+        # sensor's freshness after a masked commit needs native validation.
+        refresh_forces = getattr(self._backend, "refresh_reset_contact_forces", None)
+        if refresh_forces is not None and ids.numel():
+            refresh_forces(ids)
         for col, name in enumerate(
             ("flight_confirmed", "apex_recorded", "launch_complete")
         ):

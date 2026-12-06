@@ -130,6 +130,19 @@ source .venv/bin/activate
 python start_from_scratch_train.py
 ```
 
+MuJoCo Warp is the default. VSim training support uses the licensed course
+installation, which is available to course staff.
+
+```bash
+uv run --frozen --extra vsim --env-file .env.vsim python start_from_scratch_train.py --backend vsim
+uv run --frozen --extra vsim --env-file .env.vsim python start_from_scratch_train.py --backend vsim --smoke cuda:0
+```
+
+Both backends use the same training recipe. Use the root launcher to reproduce
+the complete curriculum. `scripts/play.py` runs inference from a checkpoint.
+Course staff still need to validate native VSim execution, including contact
+sensor freshness after a masked reference reset.
+
 The default run uses seed 17, 2,048 worlds and 1,000 continuous PPO updates (about 18 minutes on an RTX 5090). Checkpoints are saved every 100 updates. The launcher regenerates the takeoff and elevated-landing reference bank at 30/2 for training only. Of ordinary starts, 25% receive no trigger; the remainder get a readiness-gated attempt after 0.3–3 s. Use the root launcher for this recipe.
 
 Select `logs/go2jump_standing_reference/<run>/model_1000.pt`. Substitute the run directory name printed by the launcher:
