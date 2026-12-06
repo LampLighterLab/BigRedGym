@@ -410,6 +410,13 @@ class Go2StandCfg(Go2Cfg):
         # while still ending the walker's episodes in well under a second.
         max_foot_drift = 0.30
 
+        # Radians: an episode ends once any joint is closer than this to its
+        # stop -- see Go2Stand._check_terminations_and_timeouts. Inside
+        # strict_gate.joint_range_margin (0.05), so the penalty still grades
+        # the approach; MuJoCo's soft limits let a joint pressed on its stop
+        # read a hair inside it, hence not 0.
+        min_joint_clearance = 0.01
+
     class strict_gate:
         # The strict handstand gate the maneuver is graded on
         # (handstand_replay.strict_balance), mirrored in the env so training

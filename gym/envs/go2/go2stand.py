@@ -1161,6 +1161,18 @@ class Go2Stand(Go2):
         # robot is still righting itself -- see _settle_drift.
         self.terminated |= self._foot_drift() > self.cfg.termination.max_foot_drift
 
+        # A joint on its stop. At kp 30 the policy found it could fold the
+        # front thighs and a rear leg onto their stops and rest there: a rigid
+        # structure 18 degrees past the handstand that never falls, so it
+        # collected the full alive reward while _reward_gate_joint_range
+        # charged it less than a tenth of that (Dec06_00-54-58_, from
+        # iteration 200). Resting on a stop is not balancing, and the strict
+        # gate's range check already fails a whole run on one touch. Every
+        # curriculum reset starts at least 0.26 rad clear of every stop.
+        self.terminated |= (
+            self._joint_clearance() < self.cfg.termination.min_joint_clearance
+        )
+
     def _reward_orientation(self):
         """Inherited from Go2 and WRONG here -- refuse it rather than let it
         be reached for.
@@ -1732,8 +1744,13 @@ class Go2Stand(Go2):
         joint for getting there anyway, by overshoot or by being pushed.
         """
         margin = self.cfg.strict_gate.joint_range_margin
-        clearance = torch.minimum(
+        clearance = self._joint_clearance()
+        return -(1.0 - clearance / margin).clamp(min=0.0, max=1.0)
+
+    def _joint_clearance(self):
+        """Radians between each env's closest joint and its nearer stop
+        (negative past it)."""
+        return torch.minimum(
             self.dof_pos - self.dof_pos_limits[:, 0],
             self.dof_pos_limits[:, 1] - self.dof_pos,
         ).amin(dim=1)
-        return -(1.0 - clearance / margin).clamp(min=0.0, max=1.0)

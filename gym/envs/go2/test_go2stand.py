@@ -1587,3 +1587,20 @@ def test_rear_calf_noise_is_capped_but_balance_joints_are_not():
     assert Go2StandRunnerCfg.actor.max_noise_std == pytest.approx(
         Go2StandRunnerCfg.actor.init_noise_std
     )
+
+
+# ------------ joint stops end the episode ----------------
+
+
+def test_resting_on_a_joint_stop_is_measured_and_ends_the_episode():
+    """Dec06_00-54-58_ folded the front thighs onto their stops and rested
+    there forever; a joint within min_joint_clearance of a stop terminates."""
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.dof_pos_limits = torch.tensor([[-1.57, 3.49], [-2.72, -0.84]])
+    task.dof_pos = torch.tensor([[-1.0, -1.5], [-1.565, -1.5], [-1.0, -0.83]])
+    clearance = task._joint_clearance()
+    assert clearance.tolist() == pytest.approx([0.57, 0.005, -0.01], abs=1e-5)
+    limit = Go2StandCfg.termination.min_joint_clearance
+    assert (clearance < limit).tolist() == [False, True, True]
+    assert 0.0 < limit < Go2StandCfg.strict_gate.joint_range_margin
