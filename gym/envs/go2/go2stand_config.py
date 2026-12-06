@@ -417,6 +417,11 @@ class Go2StandCfg(Go2Cfg):
         # read a hair inside it, hence not 0.
         min_joint_clearance = 0.01
 
+        # Metres: an episode ends once the centre of mass is this low above
+        # the support feet -- see Go2Stand._check_terminations_and_timeouts.
+        # (Also ended: any non-foot contact, at strict_gate's threshold.)
+        min_com_height = 0.42
+
     class strict_gate:
         # The strict handstand gate the maneuver is graded on
         # (handstand_replay.strict_balance), mirrored in the env so training

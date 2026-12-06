@@ -1604,3 +1604,24 @@ def test_resting_on_a_joint_stop_is_measured_and_ends_the_episode():
     limit = Go2StandCfg.termination.min_joint_clearance
     assert (clearance < limit).tolist() == [False, True, True]
     assert 0.0 < limit < Go2StandCfg.strict_gate.joint_range_margin
+
+
+def test_a_non_foot_body_on_the_ground_is_contact():
+    """Dec06_01-20-06_ stood on its head and shins for 3000 iterations."""
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task._non_foot_bodies = torch.tensor([0, 1])  # trunk, head; body 2 a foot
+    forces = torch.zeros(3, 3, 3)
+    forces[1, 1, 2] = 50.0  # head on the ground
+    forces[2, 2, 2] = 150.0  # only the foot
+    task.contact_forces = forces
+    assert task._non_foot_contact().tolist() == [False, True, False]
+
+
+def test_the_height_floor_spares_any_lean_the_attitude_limit_allows():
+    limit = Go2StandCfg.termination.min_com_height
+    gate = Go2StandCfg.strict_gate
+    assert limit < gate.com_height - 2 * gate.height_window
+    chord = Go2StandCfg.termination.max_attitude_error
+    lean = 2.0 * math.asin(0.5 * chord)
+    assert gate.com_height * math.cos(lean) > limit

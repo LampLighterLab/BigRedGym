@@ -1173,6 +1173,21 @@ class Go2Stand(Go2):
             self._joint_clearance() < self.cfg.termination.min_joint_clearance
         )
 
+        # Anything but a foot on the ground. The inherited check covers only
+        # the trunk ("base"), and the Dec06_01-20-06_ policy spent all 3000
+        # iterations in a HEADSTAND: head and front shins on the ground, 0.23 m
+        # below the handstand, steady enough to survive every episode and
+        # never once inside the strict gate, so it never left stage 0. The
+        # strict gate's own contact check (same bodies, same threshold) is the
+        # one this mirrors.
+        self.terminated |= self._non_foot_contact()
+        # ...and the centre of mass sunk far below any handstand the gate
+        # could pass (com_height +/- height_window). 0.42 m is 2.3 windows
+        # below the target; a rigid lean to the 35 degree attitude limit
+        # still sits at 0.56 cos 35 = 0.46.
+        com_z = self.com_height[:, 0] + self._support_anchor[:, 2]
+        self.terminated |= com_z < self.cfg.termination.min_com_height
+
     def _reward_orientation(self):
         """Inherited from Go2 and WRONG here -- refuse it rather than let it
         be reached for.
@@ -1746,6 +1761,15 @@ class Go2Stand(Go2):
         margin = self.cfg.strict_gate.joint_range_margin
         clearance = self._joint_clearance()
         return -(1.0 - clearance / margin).clamp(min=0.0, max=1.0)
+
+    def _non_foot_contact(self):
+        """True where a body other than a foot pushes on the ground harder
+        than the strict gate's contact threshold."""
+        forces = self.contact_forces.index_select(1, self._non_foot_bodies)
+        return (
+            torch.norm(forces, dim=-1).amax(dim=1)
+            > self.cfg.strict_gate.contact_force_threshold
+        )
 
     def _joint_clearance(self):
         """Radians between each env's closest joint and its nearer stop
