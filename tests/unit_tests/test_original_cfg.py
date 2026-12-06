@@ -13,7 +13,9 @@ from gym.utils.original_cfg import (
 from gym.utils.logging_and_saving.local_code_save_helper import (
     save_original_cfg_to_logs,
 )
+from gym.envs.go2.go2_config import Go2Cfg, Go2RunnerCfg
 from gym.utils.task_registry import TaskRegistry
+import scripts.play as play
 from scripts.play import get_play_args
 from scripts.train import get_train_args
 
@@ -140,3 +142,30 @@ def test_train_and_play_accept_original_cfg_flag():
 
     assert train_args.original_cfg is True
     assert play_args.original_cfg is True
+
+
+@pytest.mark.parametrize(
+    "flags, expected",
+    [([], Go2Cfg.asset.mujoco_visual_model), (["--no-visual-model"], None)],
+)
+def test_play_can_drop_the_visual_model_before_building_the_env(
+    monkeypatch, flags, expected
+):
+    # Fresh configs stand in for the saved ones that --original_cfg loads.
+    monkeypatch.setattr(
+        play.task_registry,
+        "get_cfgs",
+        lambda name, **kwargs: (Go2Cfg(), Go2RunnerCfg()),
+    )
+    monkeypatch.setattr(play, "set_seed", lambda seed: None)
+    built = []
+
+    def make_env(name, env_cfg, **kwargs):
+        built.append(env_cfg.asset.mujoco_visual_model)
+        raise RuntimeError("stop before the backend loads assets")
+
+    monkeypatch.setattr(play.task_registry, "make_env", make_env)
+    args = get_play_args(["--task", "go2", "--original_cfg", *flags])
+    with pytest.raises(RuntimeError, match="stop before"):
+        play.setup(args)
+    assert built == [expected]

@@ -65,6 +65,12 @@ def get_play_args(argv=None):
         "alongside keyboard teleop)",
     )
     parser.add_argument(
+        "--no-visual-model",
+        action="store_true",
+        help="render the URDF geometry instead of asset.mujoco_visual_model, an "
+        "optional machine-local visual donor that never affects dynamics",
+    )
+    parser.add_argument(
         "--keyboard",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -96,6 +102,8 @@ def setup(args):
     env_cfg.init_state.reset_mode = "reset_to_basic"
     if hasattr(env_cfg, "viewer"):
         env_cfg.viewer.show_ui = args.viewer_ui
+    if args.no_visual_model:
+        env_cfg.asset.mujoco_visual_model = None
 
     if args.seed is not None:
         env_cfg.seed = args.seed

@@ -13,6 +13,19 @@ from abc import ABC, abstractmethod
 
 
 class CustomConfig(ABC):
+    # Override these defaults when the training control settings differ.
+    ctrl_freq = 100
+    kp = 30.0
+    kd = 2.0
+    exp_moving_avg = True
+    control_log_fields = ()
+
+    def prepare_for_deployment(self) -> None:
+        """Open required resources before the controller connects to the robot."""
+
+    def get_log_metadata(self) -> dict:
+        return {}
+
     # Class attributes every subclass must define, with their expected types.
     REQUIRED_ATTRIBUTES = {
         # Task name (e.g. "go2trot"): the policy is loaded from the latest run
