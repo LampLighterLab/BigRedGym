@@ -399,7 +399,7 @@ class Go2Stand(Go2):
             data = json.load(f)
         states = torch.tensor(data["state"], dtype=torch.float, device=self.device)
         stage = torch.tensor(data["stage"], device=self.device)
-        states = states[stage <= cfg.max_stage]
+        states = states[(stage >= cfg.min_stage) & (stage <= cfg.max_stage)]
         a = self.num_actuators
         assert states.shape[1] == 13 + 3 * a, states.shape
         self._handover_states = states

@@ -1649,7 +1649,10 @@ def test_the_recorded_hand_over_states_are_well_formed():
     stage = torch.tensor(data["stage"])
     assert states.shape == (len(stage), 13 + 3 * 12)
     assert len(stage) > 500
-    assert stage.min() >= 0 and stage.max() <= Go2StandCfg.handover_starts.max_stage
+    starts = Go2StandCfg.handover_starts
+    assert starts.min_stage <= Go2StandCfg.kickup.handover_stage <= starts.max_stage
+    used = (stage >= starts.min_stage) & (stage <= starts.max_stage)
+    assert used.sum() > 300
     # unit quaternions, scalar last, near the handstand attitude
     quat = states[:, 3:7]
     assert torch.allclose(quat.norm(dim=1), torch.ones(len(quat)), atol=1e-3)

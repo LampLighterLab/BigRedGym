@@ -17,12 +17,13 @@ uv run --frozen scripts/train.py --task go2stand --headless --seed 1 --run_name 
 ```
 
 - **Task:** `go2stand`. **Iterations:** 3000 (the config default).
-- Training climbs a curriculum of harder and harder starting states. The
-  kick-up hands over only inside the stage the run reached, and catches
-  reliably from **stage 8** up. To check the stage:
+- Training climbs a curriculum of harder and harder starting states, and
+  starts a quarter of its episodes from the states the kick-up hands over.
+  To check how far it got and how often it catches a hand-over:
 
   ```bash
   grep -o '"stand/curriculum_stage_max": [0-9.]*' logs/go2stand/<run>/vitals.jsonl | tail -1
+  grep -o '"stand/handover_survival_rate": [0-9.]*' logs/go2stand/<run>/vitals.jsonl | tail -1
   ```
 
 - A stopped run continues with `--resume --load_run <run>`, keeping its

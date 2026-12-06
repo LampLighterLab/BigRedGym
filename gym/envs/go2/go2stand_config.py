@@ -353,8 +353,11 @@ class Go2StandCfg(Go2Cfg):
         # Share of each reset's non-exam envs. Exam envs keep the
         # curriculum's states, so promotion still means what it meant.
         fraction = 0.25
-        # The kick-up hands over once the robot is inside the stage training
-        # reached; a policy promoted past this never sees states beyond it.
+        # Recorded states to draw from, by the curriculum stage each belongs
+        # to: the kick-up hands over at the first tick inside
+        # kickup.handover_stage (10), so two stages either side of it --
+        # earlier in the kick (11, 12) and later (8, 9).
+        min_stage = 8
         max_stage = 12
 
     class kickup:
@@ -388,6 +391,19 @@ class Go2StandCfg(Go2Cfg):
         # within near_handstand (rad) of the handstand pitch, the state has
         # got worsen_stages stages worse than the best it reached (the kick
         # is past its best moment); or the plan ended grace_s ago.
+        #
+        # FIXED, not the stage training reached. It used to be that, on the
+        # argument that the network can only catch what the curriculum showed
+        # it -- but the curriculum never shows it a hand-over at all (legs at
+        # the pose, targets at rest), handover_starts does, and tying the two
+        # meant a run that reached a LOWER stage handed over LATER, into the
+        # roughest part of the kick. Measured through the course deploy on
+        # Dec06_21-01-05_ @ 3000 (curriculum stage 6), nominal / 10
+        # sim-to-real draws staying up:
+        #     stage  6: fell         4/10      stage 11: 8.3 s of 10   7/10
+        #     stage  8: 9.5 s of 10  4/10      stage 12: 6.6 s of 10   7/10
+        #     stage 10: 10.0 s of 10 7/10
+        handover_stage = 10
         worsen_stages = 2
         near_handstand = 0.2
         grace_s = 0.25

@@ -125,9 +125,6 @@ class Go2StandRunner(OnPolicyRunner):
             logger.register_category(category, self.env, attributes)
 
     def save(self):
-        stage = getattr(self.env, "curriculum_stage_max", None)
-        if stage is not None and self.alg.actor.kickup is not None:
-            self.alg.actor.kickup.handover_stage.fill_(int(stage))
         os.makedirs(self.log_dir, exist_ok=True)
         path = os.path.join(self.log_dir, "model_{}.pt".format(self.it))
         temporary = path + ".tmp"
@@ -150,6 +147,11 @@ class Go2StandRunner(OnPolicyRunner):
 
     def load(self, path, load_optimizer=True):
         super().load(path, load_optimizer)
+        # The hand-over stage is the config's, not the checkpoint's: runs
+        # before 2026-12-06 saved the curriculum stage they had reached there.
+        kickup = self.alg.actor.kickup
+        if kickup is not None:
+            kickup.handover_stage.fill_(int(self.env.cfg.kickup.handover_stage))
         state = torch.load(path, weights_only=True, map_location="cpu")
         self.loaded_env_state = state.get("env_state", {})
         # Only a resumed training run takes the env state; export and

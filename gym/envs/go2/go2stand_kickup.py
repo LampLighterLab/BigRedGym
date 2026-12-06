@@ -11,8 +11,9 @@ itself, as TorchScript state that persists between calls:
     KICK     once B has been pressed, the crouch has settled and the robot is
              still: play the trajectory-optimized plan, with pitch feedback
              on the front thighs once the rear feet leave the ground
-    BALANCE  the trained network, from the first tick the robot is inside a
-             curriculum stage the network was trained to catch
+    BALANCE  the trained network, from the first tick the robot is inside
+             curriculum stage cfg.kickup.handover_stage -- states the
+             training starts a share of its episodes from
     FALLEN   tipped more than fall_tilt from the handstand: targets follow
              the measured joints, so the motors only damp (kd) -- the robot
              folds instead of fighting; press X as usual
@@ -243,10 +244,13 @@ class KickupThenBalance(nn.Module):
         thighs[list(REAR_THIGHS)] = 1.0
         self.register_buffer("rear_thighs", thighs, persistent=False)
 
-        # The curriculum stage the network had reached when its checkpoint
-        # was saved (Go2StandRunner.save): it hands over only inside it. In
-        # the state dict, so the checkpoint carries it into the export.
-        self.register_buffer("handover_stage", torch.zeros((), dtype=torch.long))
+        # The curriculum stage the kick-up hands over inside
+        # (cfg.kickup.handover_stage). A buffer so a test or a simulation can
+        # move it on a loaded bundle; Go2StandRunner.load re-applies the
+        # config's value over whatever an old checkpoint carried.
+        self.register_buffer(
+            "handover_stage", torch.tensor(int(s.handover_stage), dtype=torch.long)
+        )
 
         # Run-time state, reset whenever the clock observation goes back.
         self.register_buffer(

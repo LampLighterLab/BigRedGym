@@ -302,11 +302,21 @@ def test_the_bundle_keeps_the_state_machine(runner, cfg, tmp_path):
         assert int(kick.phase) == STANCE
 
 
-def test_the_checkpoint_carries_the_stage_reached(runner, tmp_path):
+def test_the_hand_over_stage_is_the_configs_not_the_curriculums(runner, tmp_path):
+    """It was the curriculum stage reached, which made a run that reached a
+    lower stage hand over later. A checkpoint from then (stage 6 saved in its
+    state dict) loads with the config's value, and saving keeps it."""
+    fixed = Go2StandCfg.kickup.handover_stage
     runner.env.curriculum_stage_max = 7
     runner.log_dir = str(tmp_path)
     runner.it = 3
+    runner.alg.actor.kickup.handover_stage.fill_(6)  # as an old run saved it
     runner.save()
-    state = torch.load(tmp_path / "model_3.pt", map_location="cpu")
-    assert int(state["actor_state_dict"]["kickup.handover_stage"]) == 7
+    runner.load(str(tmp_path / "model_3.pt"))
+    assert int(runner.alg.actor.kickup.handover_stage) == fixed
+
+    runner.it = 4
+    runner.save()
+    state = torch.load(tmp_path / "model_4.pt", map_location="cpu")
+    assert int(state["actor_state_dict"]["kickup.handover_stage"]) == fixed
     assert state["env_state"]["curriculum_stage_max"] == 7
