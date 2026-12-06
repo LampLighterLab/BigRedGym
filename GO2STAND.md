@@ -85,6 +85,10 @@ Leave the D-pad alone: the policy trained at kp 30 / kd 2 only.
   the training code.
 - `gym/envs/go2/go2stand*.py`, `go2stand_kickup_plan.json`: the task, its
   runner (`Go2StandRunner`, registered by the task itself) and the kick-up.
+- `gym/envs/go2/go2stand_handover_states.json`: states the kick-up hands the
+  network, recorded through the course deploy loop
+  (`experiments/go2_kickup/handover_states.py`); a quarter of the training
+  episodes start from them.
 - `gym/envs/__init__.py`: the four lines that register `go2stand`, which
   the export reads from the training run's snapshot.
 - `experiments/go2_kickup/`: the kick-up's trajectory optimization and the

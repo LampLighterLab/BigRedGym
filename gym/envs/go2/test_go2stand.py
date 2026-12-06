@@ -13,7 +13,11 @@ import pytest
 import torch
 
 from gym.envs.go2.go2stand import Go2Stand
-from gym.envs.go2.go2stand_config import Go2StandCfg, Go2StandRunnerCfg
+from gym.envs.go2.go2stand_config import (
+    HANDSTAND_PITCH,
+    Go2StandCfg,
+    Go2StandRunnerCfg,
+)
 
 # Handstand-ish geometry, rounded: the measured pose has the centre of mass
 # 0.5806 m above the support anchor and the front feet 0.284 m apart.
@@ -1625,3 +1629,61 @@ def test_the_height_floor_spares_any_lean_the_attitude_limit_allows():
     chord = Go2StandCfg.termination.max_attitude_error
     lean = 2.0 * math.asin(0.5 * chord)
     assert gate.com_height * math.cos(lean) > limit
+
+
+# ------------ hand-over starts ----------------
+
+
+def _handover_data():
+    import json
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), Go2StandCfg.handover_starts.file)
+    with open(path) as f:
+        return json.load(f)
+
+
+def test_the_recorded_hand_over_states_are_well_formed():
+    data = _handover_data()
+    states = torch.tensor(data["state"])
+    stage = torch.tensor(data["stage"])
+    assert states.shape == (len(stage), 13 + 3 * 12)
+    assert len(stage) > 500
+    assert stage.min() >= 0 and stage.max() <= Go2StandCfg.handover_starts.max_stage
+    # unit quaternions, scalar last, near the handstand attitude
+    quat = states[:, 3:7]
+    assert torch.allclose(quat.norm(dim=1), torch.ones(len(quat)), atol=1e-3)
+    pitch = 2.0 * torch.atan2(quat[:, 1], quat[:, 3])
+    assert (pitch - HANDSTAND_PITCH).abs().max() < 0.8
+    # the base above the front feet, not beside them
+    assert states[:, 2].min() > 0.4
+    assert states[:, :2].abs().max() < 0.3
+    # what makes them worth training on: rear legs still swinging
+    rear_thigh_speed = states[:, 13 + 12 + 7].abs()
+    assert rear_thigh_speed.median() > 2.0
+
+
+def test_hand_over_starts_take_non_exam_envs_and_keep_the_filter_state():
+    task = Go2Stand.__new__(Go2Stand)
+    task.cfg = Go2StandCfg()
+    task.cfg.handover_starts.fraction = 1.0
+    task.num_envs, task.device, task.num_actuators = 4, "cpu", 12
+    task._pendulum = SimpleNamespace(pivot_x=0.25)
+    task.exam_env_mask = torch.tensor([True, False, False, False])
+    state = torch.arange(49, dtype=torch.float) / 100.0
+    task._handover_states = state.unsqueeze(0)
+    task._from_handover = torch.zeros(4, dtype=torch.bool)
+    task._handover_target = torch.zeros(4, 12)
+    task.root_states = torch.zeros(4, 13)
+    task.dof_pos = torch.zeros(4, 12)
+    task.dof_vel = torch.zeros(4, 12)
+    reset = torch.tensor([True, True, True, False])
+    task._start_from_handover(reset)
+    assert task._from_handover.tolist() == [False, True, True, False]
+    assert task.root_states[1, 0].item() == pytest.approx(0.25)  # x + pivot
+    assert task.root_states[1, 1:13].tolist() == pytest.approx(state[1:13].tolist())
+    assert task.dof_pos[2].tolist() == pytest.approx(state[13:25].tolist())
+    assert task.dof_vel[2].tolist() == pytest.approx(state[25:37].tolist())
+    assert task._handover_target[1].tolist() == pytest.approx(state[37:].tolist())
+    assert task.root_states[0].abs().sum() == 0  # exam env untouched
+    assert task.root_states[3].abs().sum() == 0  # not reset

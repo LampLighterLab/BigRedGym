@@ -44,7 +44,9 @@ cannot do is *hold* L_p at zero, because the identity above has no term it can
 fake.
 """
 
+import json
 import math
+import os
 
 import torch
 
@@ -104,6 +106,7 @@ class Go2Stand(Go2):
             "com_height",
             "curriculum_stage",
             "curriculum_stage_max",
+            "handover_survival_rate",
             "curriculum_window_rate",
             "curriculum_good_reviews",
             "curriculum_survival_rate",
@@ -345,6 +348,7 @@ class Go2Stand(Go2):
             torch.arange(self.num_envs, device=self.device) < n_exam if n_exam else None
         )
         self._review_population = n_exam or self.num_envs
+        self._init_handover_starts()
         # max_episode_length comes from _parse_cfg, which LeggedRobot.__init__
         # runs before _init_buffers; it is a float from np.ceil.
         self._hold_start_step = int(
@@ -360,6 +364,89 @@ class Go2Stand(Go2):
         self._update_heading()
 
     # ------------ curriculum ----------------
+
+    # ------------ hand-over starts ----------------
+
+    def _init_handover_starts(self):
+        """Load the kick-up's recorded hand-over states (cfg.handover_starts).
+
+        The curriculum varies the trunk's lean and lean rate with the legs at
+        the handstand pose and the targets at rest. The deploy hands over with
+        the rear thighs still swinging up at ~5 rad/s, the rear calves 0.5 rad
+        off the pose and the moving average still holding the kick's targets
+        -- states no curriculum episode ever showed the policy. The first 100
+        Hz policy to reach stage 8 held the nominal hand-over and only 3 of 10
+        sim-to-real draws. So a share of the training episodes (never the exam
+        envs, which grade the curriculum) starts from what the kick-up really
+        hands over, recorded through the course deploy by
+        experiments/go2_kickup/handover_states.py.
+        """
+        n = self.num_envs
+        self._from_handover = torch.zeros(n, dtype=torch.bool, device=self.device)
+        # Seconds each env's closest joint has been on its stop without a
+        # break -- see _check_terminations_and_timeouts.
+        self._stop_time = torch.zeros(n, device=self.device)
+        self._handover_target = torch.zeros(n, self.num_actuators, device=self.device)
+        self.handover_survival_rate = 0.0
+        self._handover_episodes = 0.0
+        self._handover_survivals = 0.0
+        cfg = self.cfg.handover_starts
+        self._handover_states = None
+        if not cfg.fraction:
+            return
+        path = os.path.join(os.path.dirname(__file__), cfg.file)
+        with open(path) as f:
+            data = json.load(f)
+        states = torch.tensor(data["state"], dtype=torch.float, device=self.device)
+        stage = torch.tensor(data["stage"], device=self.device)
+        states = states[stage <= cfg.max_stage]
+        a = self.num_actuators
+        assert states.shape[1] == 13 + 3 * a, states.shape
+        self._handover_states = states
+
+    def _start_from_handover(self, reset_mask):
+        """Overwrite a cfg.handover_starts.fraction share of the reset
+        non-exam envs with recorded hand-over states. The base is placed
+        relative to the front feet as recorded, about the same contact line
+        the curriculum's states pivot on."""
+        self._from_handover.masked_fill_(reset_mask, False)
+        if self._handover_states is None:
+            return
+        chosen = reset_mask & (
+            torch.rand(self.num_envs, device=self.device)
+            < self.cfg.handover_starts.fraction
+        )
+        if self.exam_env_mask is not None:
+            chosen &= ~self.exam_env_mask
+        if not chosen.any():
+            return
+        states = self._handover_states
+        pick = torch.randint(len(states), (self.num_envs,), device=self.device)
+        s = states[pick]
+        a = self.num_actuators
+        root = s[:, :13].clone()
+        root[:, 0] += self._pendulum.pivot_x
+        masked_update(self.root_states, root, chosen)
+        masked_update(self.dof_pos, s[:, 13 : 13 + a], chosen)
+        masked_update(self.dof_vel, s[:, 13 + a : 13 + 2 * a], chosen)
+        masked_update(self._handover_target, s[:, 13 + 2 * a :], chosen)
+        self._from_handover |= chosen
+
+    def _score_handover_starts(self, reset_mask):
+        """Fraction of finished hand-over episodes that survived the horizon,
+        published every 256 of them (stand/handover_survival_rate)."""
+        finished = reset_mask & self._from_handover
+        count = int(finished.sum())
+        if not count:
+            return
+        survived = finished & self.timed_out & ~self.terminated
+        self._handover_episodes += count
+        self._handover_survivals += float(survived.sum())
+        if self._handover_episodes >= 256:
+            self.handover_survival_rate = (
+                self._handover_survivals / self._handover_episodes
+            )
+            self._handover_episodes = self._handover_survivals = 0.0
 
     def _apply_curriculum_stage(self):
         """Cache what depends on the stage index, including termination.
@@ -659,9 +746,11 @@ class Go2Stand(Go2):
             self._pendulum.to_root_state(theta, theta_dot),
             reset_mask,
         )
+        self._start_from_handover(reset_mask)
 
     def _reset_idx(self, reset_mask):
         self._score_curriculum(reset_mask)
+        self._score_handover_starts(reset_mask)
         super()._reset_idx(reset_mask)
         # These episodes begin now, so they belong to the open window -- AFTER
         # _score_curriculum has had its chance to close one and open another,
@@ -676,6 +765,7 @@ class Go2Stand(Go2):
         # Same reason, for the gate hold clock.
         self._gate_hold_s.masked_fill_(reset_mask, 0.0)
         self._gate_best_hold_s.masked_fill_(reset_mask, 0.0)
+        self._stop_time.masked_fill_(reset_mask, 0.0)
         self._tail_gate_steps.masked_fill_(reset_mask, 0.0)
         self._tail_max_joint_speed.masked_fill_(reset_mask, 0.0)
         self.gate_in.masked_fill_(reset_mask, 0.0)
@@ -686,6 +776,12 @@ class Go2Stand(Go2):
         # posture on the first step after every reset. Zero means "hold the
         # posture you were reset into".
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        # ...except a hand-over start, which begins with the deploy's moving
+        # average still holding the kick-up's target -- see
+        # reset_to_curriculum.
+        handover = reset_mask & self._from_handover
+        if handover.any():
+            masked_update(self.dof_pos_target, self._handover_target, handover)
         masked_update(
             self.dof_pos_history,
             self.dof_pos_target.tile(1, 3),
@@ -1161,17 +1257,23 @@ class Go2Stand(Go2):
         # robot is still righting itself -- see _settle_drift.
         self.terminated |= self._foot_drift() > self.cfg.termination.max_foot_drift
 
-        # A joint on its stop. At kp 30 the policy found it could fold the
-        # front thighs and a rear leg onto their stops and rest there: a rigid
-        # structure 18 degrees past the handstand that never falls, so it
-        # collected the full alive reward while _reward_gate_joint_range
-        # charged it less than a tenth of that (Dec06_00-54-58_, from
-        # iteration 200). Resting on a stop is not balancing, and the strict
-        # gate's range check already fails a whole run on one touch. Every
-        # curriculum reset starts at least 0.26 rad clear of every stop.
-        self.terminated |= (
-            self._joint_clearance() < self.cfg.termination.min_joint_clearance
-        )
+        # A joint RESTING on its stop. At kp 30 the policy found it could
+        # fold the front thighs and a rear leg onto their stops and rest
+        # there: a rigid structure 18 degrees past the handstand that never
+        # falls, so it collected the full alive reward while
+        # _reward_gate_joint_range charged it less than a tenth of that
+        # (Dec06_00-54-58_, from iteration 200).
+        #
+        # Sustained contact only. A touch is part of a real recovery: from the
+        # nominal kick-up hand-over the stage-8 policy swings 12 degrees past
+        # the handstand, bottoms a front thigh on its stop for a moment and
+        # holds on -- in the deploy simulator and in this env alike -- and the
+        # kick-up itself straightens a front calf onto its stop late in some
+        # kicks, so a hand-over start may begin there. Curriculum starts are
+        # always 0.26 rad clear of every stop.
+        on_stop = self._joint_clearance() < self.cfg.termination.min_joint_clearance
+        self._stop_time = (self._stop_time + self.dt) * on_stop
+        self.terminated |= self._stop_time > self.cfg.termination.max_stop_s
 
         # Anything but a foot on the ground. The inherited check covers only
         # the trunk ("base"), and the Dec06_01-20-06_ policy spent all 3000

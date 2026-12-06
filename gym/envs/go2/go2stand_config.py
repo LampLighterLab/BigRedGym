@@ -343,6 +343,20 @@ class Go2StandCfg(Go2Cfg):
         # Motor strength: torque (after the limit) scaled by this per episode.
         motor_strength_range = [0.9, 1.05]
 
+    class handover_starts:
+        """Training episodes that start where the kick-up hands over -- see
+        Go2Stand._init_handover_starts. Recorded through the course deploy by
+        experiments/go2_kickup/handover_states.py; rerun it if the kick-up
+        changes."""
+
+        file = "go2stand_handover_states.json"
+        # Share of each reset's non-exam envs. Exam envs keep the
+        # curriculum's states, so promotion still means what it meant.
+        fraction = 0.25
+        # The kick-up hands over once the robot is inside the stage training
+        # reached; a policy promoted past this never sees states beyond it.
+        max_stage = 12
+
     class kickup:
         """The kick-up the exported policy runs before the network takes
         over (gym/envs/go2/go2stand_kickup.py). Training never runs it: it
@@ -410,12 +424,14 @@ class Go2StandCfg(Go2Cfg):
         # while still ending the walker's episodes in well under a second.
         max_foot_drift = 0.30
 
-        # Radians: an episode ends once any joint is closer than this to its
+        # Radians: an episode ends once a joint stays closer than this to its
         # stop -- see Go2Stand._check_terminations_and_timeouts. Inside
         # strict_gate.joint_range_margin (0.05), so the penalty still grades
         # the approach; MuJoCo's soft limits let a joint pressed on its stop
         # read a hair inside it, hence not 0.
         min_joint_clearance = 0.01
+        # ...for longer than this many seconds without a break -- see the env.
+        max_stop_s = 0.25
 
         # Metres: an episode ends once the centre of mass is this low above
         # the support feet -- see Go2Stand._check_terminations_and_timeouts.
