@@ -253,6 +253,47 @@ code cell starts training in a separate process and prints the log and
 checkpoint paths. Run the second code cell while training to check progress.
 W&B is disabled in the launcher.
 
+#### TA run from scratch with a scheduled switch at iteration 3,100
+
+On a GPU, clone the PR branch and run this command from the checkout.
+It installs the locked Python 3.11 GPU environment and runs both phases.
+
+```bash
+python3 scripts/train_go2_ta.py --schedule
+```
+
+| Absolute PPO updates | Training phase | Checkpoint |
+| --- | --- | --- |
+| 1–3,100 (3,100 updates) | Original fixed-start/one-shot PPO learns the kick-up and initial catch. | `model_3100.pt` |
+| 3,101–6,000 (2,900 more updates) | Continue from the actor, critic and optimizer at 3,100. Enable recorded catch-state replay and front-leg pitch feedback. | `model_6000.pt` |
+
+Leave the run active through **3,100 updates** to reach the switch. The same
+launcher starts the second phase automatically and records the switch path
+in the log. It saves every 100 updates and at each phase boundary. The
+friction and orientation levels still advance based on standing-start
+hold success. The switch at update 3,100 is independent of those levels,
+and it does not guarantee a five-second hold.
+
+For MoLab, upload `go2-ta-scheduled-curriculum.pyz` to the workspace, pick
+a GPU, and run this Python cell. The archive contains the source checkout.
+
+```python
+import subprocess as _subprocess
+import sys as _sys
+
+_subprocess.run(
+    [_sys.executable, "go2-ta-scheduled-curriculum.pyz", "--schedule", "--background"],
+    check=True,
+)
+```
+
+The run prints one training log and a checkpoint root. Check the log for
+`[schedule] Phase 2` and keep both phase directories. The phase-two PPO
+counter starts at 1 again, so add 3,100 to get the absolute update number.
+Evaluate saved phase-two checkpoints using the same pitch feedback and
+compare 0.5-second and five-second continuous holds on standing starts.
+The pitch feedback in this PR is available in simulation.
+
 #### Continue model 2400 with recorded catch resets
 
 Upload the versioned package `go2-ta-continue.pyz` and `model_2400.pt` to

@@ -43,7 +43,8 @@ def main():
     parser.add_argument("--seed", type=int, default=420042)
     parser.add_argument("--trials", type=int, default=24)
     parser.add_argument(
-        "--tilted-starts", action="store_true",
+        "--tilted-starts",
+        action="store_true",
         help="Generate a new manifest using the full transfer reset orientation range",
     )
     args = parser.parse_args()
@@ -54,10 +55,13 @@ def main():
     if not args.manifest.exists():
         args.manifest.parent.mkdir(parents=True, exist_ok=True)
         with args.manifest.open("x") as output:
-            json.dump(generate(args.seed, args.trials, args.tilted_starts), output, indent=2)
+            json.dump(
+                generate(args.seed, args.trials, args.tilted_starts), output, indent=2
+            )
             output.write("\n")
     if args.tilted_starts and not all(
-        case.get("tilted_start") for case in json.loads(args.manifest.read_text())["cases"]
+        case.get("tilted_start")
+        for case in json.loads(args.manifest.read_text())["cases"]
     ):
         parser.error("Use a new manifest path for --tilted-starts")
     if not args.checkpoint:

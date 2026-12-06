@@ -48,11 +48,16 @@ def main():
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--device", choices=("cpu", "cuda:0"), default="cuda:0")
     parser.add_argument("--num-envs", type=int)
-    parser.add_argument("--iterations", type=int, default=1000)
+    parser.add_argument(
+        "--iterations", type=int, help="Total for --schedule, additional otherwise."
+    )
+    parser.add_argument(
+        "--schedule", action="store_true", help="Train both phases from scratch"
+    )
+    parser.add_argument("--switch-iteration", type=int, default=3100)
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=Path("model_3100.pt"),
         help="A PPO checkpoint or a results ZIP containing model_3100.pt.",
     )
     parser.add_argument(
@@ -67,20 +72,32 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--background", action="store_true", help="Return after launch")
     args = parser.parse_args()
-    checkpoint = args.checkpoint.expanduser().resolve()
-    if not checkpoint.is_file():
-        parser.error(f"Upload the starting checkpoint first: {checkpoint}")
+    iterations = args.iterations
+    if iterations is None:
+        iterations = 6000 if args.schedule else 1000
+    checkpoint = None
+    if args.schedule:
+        if args.checkpoint is not None or args.evaluate:
+            parser.error(
+                "--schedule cannot be combined with a checkpoint or evaluation"
+            )
+        if not 0 < args.switch_iteration < iterations:
+            parser.error("Require 0 < switch iteration < final iteration")
+    else:
+        checkpoint = (args.checkpoint or Path("model_3100.pt")).expanduser().resolve()
+        if not checkpoint.is_file():
+            parser.error(f"Upload the starting checkpoint first: {checkpoint}")
     gpu = args.device.startswith("cuda:")
     num_envs = args.num_envs if args.num_envs is not None else (512 if gpu else 8)
     if args.evaluate and args.num_envs is None:
         num_envs = 32
-    if num_envs < 1 or args.iterations < 1:
+    if num_envs < 1 or iterations < 1:
         parser.error("--num-envs and --iterations must be positive")
     if gpu:
         subprocess.run(["nvidia-smi", "-L"], check=True)
 
     repo = trainer_source(args.workspace.resolve())
-    if checkpoint.suffix.lower() == ".zip":
+    if checkpoint is not None and checkpoint.suffix.lower() == ".zip":
         checkpoint = checkpoint_from_zip(checkpoint, repo)
     train_script = repo / "scripts" / "train.py"
     if not train_script.is_file():
@@ -125,7 +142,7 @@ def main():
         "--num_envs",
         str(num_envs),
         "--max_iterations",
-        str(args.iterations),
+        str(iterations),
         "--save_interval",
         "100",
         "--seed",
@@ -134,7 +151,8 @@ def main():
         name,
     ]
 
-    command += ["--continue-from", str(checkpoint)]
+    if checkpoint is not None:
+        command += ["--continue-from", str(checkpoint)]
     if args.mode in {"catch-replay", "pitch-feedback"}:
         command.append("--handstand-catch-replay")
     if args.mode == "pitch-feedback":
@@ -161,6 +179,23 @@ def main():
         if args.mode == "pitch-feedback":
             command.append("--pitch-feedback")
         print(f"Evaluation CSV: {result}", flush=True)
+
+    if args.schedule:
+        command = [
+            command[0],
+            "-u",
+            str(repo / "scripts" / "train_go2_curriculum.py"),
+            "--device",
+            args.device,
+            "--num-envs",
+            str(num_envs),
+            "--seed",
+            str(args.seed),
+            "--switch-iteration",
+            str(args.switch_iteration),
+            "--iterations",
+            str(iterations),
+        ]
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     log = repo / f"training-{stamp}.log"
