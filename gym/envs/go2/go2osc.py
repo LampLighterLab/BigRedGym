@@ -1,15 +1,14 @@
 import torch
-import torch.nn.functional as F
 import math
 
 from gym.envs.go2.go2 import Go2
-from gym.envs.go2.go2_oscillators import phase_rate, step, desired_force
+from gym.envs.go2.go2_oscillators import desired_force
 from gym.utils.sampling import masked_update
 from gym.envs.go2.gait_phase_controller import sample_supported_offsets
 
 
-def _heading_horizontal_force_error(task):
-    """Measured minus requested foot force in heading axes, in body weights."""
+def _heading_horizontal_force(task):
+    """Measured foot force in heading axes, in body weights."""
     weight = 9.81 * task._backend.link_mass.sum(dim=1, keepdim=True)
     world_force = (
         task.contact_forces[:, task.feet_indices, :2] / weight[:, None, :]
@@ -22,18 +21,7 @@ def _heading_horizontal_force_error(task):
         (cos_yaw * world_x + sin_yaw * world_y,
          -sin_yaw * world_x + cos_yaw * world_y), dim=-1,
     )
-    target = task.target_force_vector.reshape(task.num_envs, 4, 3)[:, :, :2]
-    return measured_heading - target
-
-
-def _horizontal_force_tracking_loss(task, axis):
-    """Emphasize small horizontal errors without squaring contact spikes."""
-    error = _heading_horizontal_force_error(task)[:, :, axis]
-    gain = task.cfg.reward_settings.horizontal_force_error_gain
-    beta = task.cfg.reward_settings.horizontal_force_huber_beta
-    return F.smooth_l1_loss(
-        gain * error, torch.zeros_like(error), beta=beta, reduction="none"
-    ).mean(dim=1)
+    return measured_heading
 
 
 class Go2Osc(Go2):
@@ -60,9 +48,11 @@ class Go2Osc(Go2):
         self.phase_frequency = torch.zeros_like(self.phase)
         self.measured_grf = torch.zeros_like(self.phase)
         self.target_grf = torch.zeros_like(self.phase)
-        self.force_vector_ratios = torch.zeros(self.num_envs, 4, 3, device=self.device)
-        self.force_vector_ratios[:, :, 2] = 1.0
-        self.target_force_vector = torch.zeros(self.num_envs, 12, device=self.device)
+        self.reward_target_grf = torch.zeros_like(self.phase)
+        self.reward_phase_frequency = torch.zeros_like(self.phase)
+        self.peak_force_command = torch.full(
+            (self.num_envs, 1), self.cfg.osc.amplitude, device=self.device
+        )
         self.next_force_resample_step = torch.zeros(
             self.num_envs, dtype=torch.long, device=self.device
         )
@@ -115,57 +105,25 @@ class Go2Osc(Go2):
             
         self.measured_grf = self._vertical_grndforce()
 
-        nominal_force = desired_force(self.phase, self.cfg.osc.amplitude)
-        self.target_force_vector = (
-            nominal_force[:, :, None] * self.force_vector_ratios
-        ).reshape(self.num_envs, 12)
-        self.target_grf = self.target_force_vector.reshape(self.num_envs, 4, 3)[:, :, 2]
+        self.target_grf = desired_force(self.phase, self.peak_force_command)
 
         self.phase_obs = torch.cat((torch.sin(self.phase), torch.cos(self.phase)),dim=1)
 
-        feedback = self._oscillator_feedback()
-        natural_rate = phase_rate(self.phase, feedback, self.cfg.osc.omega,self.cfg.osc.sigma,self.cfg.osc.xi) / (2 * math.pi)
+        nominal_rate = torch.full_like(self.phase, self.cfg.osc.omega)
         controller = getattr(self, "gait_phase_controller", None)
         self.phase_frequency = (
-            natural_rate if controller is None else controller.rate(self.phase, natural_rate)
+            nominal_rate if controller is None else controller.rate(self.phase, nominal_rate)
         )
-
-    def _oscillator_feedback(self):
-        # Runs saved before the estimator was introduced used measured force
-        # both as an observation and as oscillator feedback.
-        source = getattr(
-            getattr(self.cfg, "estimator_sensors", None),
-            "force_feedback_source",
-            "measured",
-        )
-        if source == "estimated":
-            return self.estimated_grf.clamp(0.0, 1.0)
-        if source == "measured":
-            return self._vertical_grndforce().clamp(0.0, 1.0)
-        raise ValueError(f"Invalid force feedback source: {source}")
 
     def _post_physics_step(self):
         super()._post_physics_step()
-
-        grf = self._oscillator_feedback()
-
         dt = self.dt / self.cfg.control.decimation
-
         controller = getattr(self, "gait_phase_controller", None)
-        if controller is None:
-            self.phase = step(
-                self.phase, grf, self.cfg.osc.omega, self.cfg.osc.sigma,
-                self.cfg.osc.xi, dt
-            )
-        else:
-            natural_rate = phase_rate(
-                self.phase, grf, self.cfg.osc.omega, self.cfg.osc.sigma,
-                self.cfg.osc.xi
-            ) / (2 * math.pi)
-            rate = controller.rate(self.phase, natural_rate)
-            self.phase = (self.phase + 2 * math.pi * rate * dt).remainder(2 * math.pi)
+        nominal_rate = torch.full_like(self.phase, self.cfg.osc.omega)
+        rate = nominal_rate if controller is None else controller.rate(self.phase, nominal_rate)
+        self.phase = (self.phase + 2 * math.pi * rate * dt).remainder(2 * math.pi)
+        if controller is not None:
             controller.advance(dt)
-
         self._update_oscillator_observations()
 
     def _post_decimation_step(self):
@@ -178,7 +136,11 @@ class Go2Osc(Go2):
             frame = torch.where(stale[:, None], self.proprio_history[:, :self.proprio_frame_size], frame)
         self.proprio_history = self.proprio_history.roll(self.proprio_frame_size, dims=1)
         self.proprio_history[:, :self.proprio_frame_size] = frame
-        self._resample_force_vectors(
+        # Rewards describe the interval just executed, before sampling the
+        # commands exposed to the actor for its next action.
+        self.reward_target_grf.copy_(self.target_grf)
+        self.reward_phase_frequency.copy_(self.phase_frequency)
+        self._resample_peak_force(
             self.episode_length_buf >= self.next_force_resample_step
         )
         controller = getattr(self, "gait_phase_controller", None)
@@ -186,36 +148,23 @@ class Go2Osc(Go2):
             controller.after_control_step()
         self._update_oscillator_observations()
 
-    def _resample_force_vectors(self, mask, initialize=False):
-        if getattr(self, "force_vector_override", False):
+    def _resample_peak_force(self, mask, initialize=False):
+        if getattr(self, "peak_force_override", False):
             return
         count = int(mask.sum())
         if count == 0:
             return
-        cfg = self.cfg.force_vector_training
+        cfg = self.cfg.peak_force_training
+        low, high = cfg.range
         if initialize:
-            horizontal = cfg.horizontal_common_limit * (
-                2.0 * torch.rand(count, 2, device=self.device) - 1.0
+            self.peak_force_command[mask] = low + (high - low) * torch.rand(
+                count, 1, device=self.device
             )
-            low, high = cfg.vertical_scale_range
-            vertical = low + (high - low) * torch.rand(count, 1, device=self.device)
-            shared = torch.cat((horizontal, vertical), dim=-1)
         else:
-            shared = self.force_vector_ratios[mask, 0].clone()
-            choice = torch.randint(0, 7, (count,), device=self.device)
-            active = choice > 0
-            rows = torch.arange(count, device=self.device)[active]
-            axis = (choice[active] - 1) // 2
-            direction = 1 - 2 * ((choice[active] - 1) % 2)
-            shared[rows, axis] += direction * cfg.command_step
-            shared[:, :2].clamp_(
-                -cfg.horizontal_common_limit, cfg.horizontal_common_limit
-            )
-            shared[:, 2].clamp_(*cfg.vertical_scale_range)
-        horizontal = shared[:, :2]
-        norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        horizontal *= (cfg.horizontal_ratio_limit / norm).clamp(max=1.0)
-        self.force_vector_ratios[mask] = shared[:, None, :].expand(-1, 4, -1)
+            delta = torch.randint(-1, 2, (count, 1), device=self.device)
+            self.peak_force_command[mask] = (
+                self.peak_force_command[mask] + delta * cfg.command_step
+            ).clamp(low, high)
         low_s, high_s = cfg.resample_interval_s
         low_steps = max(1, round(low_s / self.dt))
         high_steps = max(low_steps, round(high_s / self.dt))
@@ -259,7 +208,7 @@ class Go2Osc(Go2):
         if controller is not None:
             controller.reset(reset_mask)
 
-        self._resample_force_vectors(reset_mask, initialize=True)
+        self._resample_peak_force(reset_mask, initialize=True)
 
         self.estimated_grf.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.dof_pos_target.masked_fill_(reset_mask.unsqueeze(1), 0.0)
@@ -278,11 +227,21 @@ class Go2Osc(Go2):
         return -(shortfall.square() * mid_swing).mean(dim=1)
 
     def _reward_force_vertical_tracking(self):
-        error = self.measured_grf - self.target_grf
+        error = self.measured_grf - self.reward_target_grf
         return -torch.mean(error**2, dim=1)
 
-    def _reward_force_forward_tracking(self):
-        return -_horizontal_force_tracking_loss(self, 0)
+    def _reward_force_forward_direction(self):
+        # Bounded, smooth sign reward: no requested horizontal magnitude.
+        # Zero rate and swing contribute zero; opposite force is penalized.
+        force = _heading_horizontal_force(self)[:, :, 0]
+        aligned = self.reward_phase_frequency.sign() * force
+        stance = (-self.phase.sin()).clamp_min(0.0)
+        return (stance * torch.tanh(
+            aligned / self.cfg.reward_settings.forward_direction_scale
+        )).mean(dim=1)
 
-    def _reward_force_lateral_tracking(self):
-        return -_horizontal_force_tracking_loss(self, 1)
+    def _reward_lateral_drift(self):
+        return -self.base_lin_vel[:, 1].square()
+
+    def _reward_yaw_drift(self):
+        return -self.base_ang_vel[:, 2].square()

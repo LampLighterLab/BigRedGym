@@ -18,11 +18,11 @@ def test_deploy_obs_matches_training_without_foot_sensor():
     sizes = {"base_ang_vel": 3, "projected_gravity": 3,
              "dof_pos_obs": 12, "dof_vel": 12, "dof_pos_target": 12}
     sizes.update(cfg.custom_obs_sizes)
-    assert sum(sizes[name] for name in cfg.obs_vector) == 402
+    assert sum(sizes[name] for name in cfg.obs_vector) == 391
     assert "measured_grf" not in cfg.obs_vector
     assert "target_grf" not in cfg.obs_vector
     assert "commands" not in cfg.obs_vector
-    assert "target_force_vector" in cfg.obs_vector
+    assert "peak_force_command" in cfg.obs_vector
 
 
 def test_oscillator_uses_previous_estimate_and_builds_history():
@@ -49,13 +49,13 @@ def test_oscillator_uses_previous_estimate_and_builds_history():
     initial = controller.phase.clone()
     update_custom_buffers(controller, 10.0)
     update_custom_buffers(controller, 10.02)
-    expected_rate = 2.0 - controller.rl_controller.last_grf * controller.phase.cos()
+    expected_rate = controller.phase_rate_mpc.current_rate
 
     assert controller.phase.shape == (4,)
     assert not torch.allclose(initial, controller.phase)
     assert torch.allclose(controller.phase_frequency, expected_rate)
     assert controller.proprio_history.shape == (336,)
-    assert controller.target_force_vector.shape == (12,)
+    assert controller.peak_force_command.shape == (1,)
     assert torch.allclose(
         controller.proprio_history[30:42],
         torch.full((12,), 0.1) / torch.tensor(cfg.DeployScaling.dof_pos_target),

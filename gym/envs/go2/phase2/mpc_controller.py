@@ -44,7 +44,7 @@ class PhaseRateMPC:
         desired = self.reference_phase[:, None] + self.offsets
         error = desired - phase
         correction = (0.5 * torch.atan2(error.sin(), error.cos())).clamp(-0.5, 0.5)
-        return (natural_rate_hz + self.current_rate - 2.0 + correction).clamp(1.0, 3.0)
+        return (self.current_rate + correction).clamp(0.0, 2.5)
 
     def advance(self, dt):
         self.reference_phase = (
@@ -83,165 +83,38 @@ class PhaseRateMPC:
         self.current_rate[0] = rate
 
 
-class FreePhaseRateMPC(PhaseRateMPC):
-    """Search leg rates and one shared 3D force ratio without gait offsets.
-
-    Forward response is calibrated locally. Lateral/yaw response uses a
-    phase-dependent force proxy and has not been identified for this policy.
-    """
+class FreePhaseRateMPC:
+    """Simulation adapter for the shared signed-rate / peak-force planner."""
 
     def __init__(self, env, frequency_hz=2.0):
-        super().__init__(env, gait=None, frequency_hz=frequency_hz)
-        identity = torch.eye(4, device=env.device)
-        self.candidate_offsets = torch.cat(
-            (
-                torch.zeros(1, 4, device=env.device),
-                0.10 * torch.ones(1, 4, device=env.device),
-                -0.10 * torch.ones(1, 4, device=env.device),
-                0.10 * identity,
-                -0.10 * identity,
-            )
-        )
-        self.current_force_command = torch.tensor(
-            [0.0, 0.0, 1.0], device=env.device
-        )
-        force_eye = torch.eye(3, device=env.device)
-        self.force_candidate_offsets = torch.cat(
-            (torch.zeros(1, 3, device=env.device),
-             0.05 * force_eye, -0.05 * force_eye)
-        )
+        from go2_deploy.custom_implementation.signed_phase_mpc import SignedPhaseMPC
+        self.env = env
+        self.planner = SignedPhaseMPC(env.dt, env.device, frequency_hz)
+
+    @property
+    def current_rate(self):
+        return self.planner.current_rate.unsqueeze(0)
+
+    @property
+    def peak_force_command(self):
+        return self.planner.peak_force_command
 
     def reset(self, mask):
-        self.current_rate[mask] = self.frequency_hz
-        self.current_force_command[:] = self.current_force_command.new_tensor(
-            (0.0, 0.0, 1.0)
-        )
-        self.filtered_speed = None
-        self.control_steps = 0
-
-    @staticmethod
-    def _force_ratios(commands):
-        horizontal = commands[..., :2]
-        norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        horizontal = horizontal * (0.25 / norm).clamp(max=1.0)
-        shared = torch.cat((horizontal, commands[..., 2:3]), dim=-1)
-        return shared.unsqueeze(-2).expand(*shared.shape[:-1], 4, 3)
-
-    def force_ratios(self):
-        """Repeat the same heading-frame force ratio for all four feet."""
-        return self._force_ratios(self.current_force_command)
+        if bool(mask.any()):
+            self.planner.reset()
+            self.env.peak_force_command[mask] = self.peak_force_command
 
     def rate(self, phase, natural_rate_hz):
-        return (natural_rate_hz + self.current_rate - 2.0).clamp(1.0, 3.0)
+        return self.current_rate.expand_as(phase)
 
     def advance(self, dt):
         pass
 
-    def plan(
-        self,
-        phase,
-        feet_relative,
-        estimated_velocity,
-        measured_yaw_rate,
-        targets,
-        observed_rate_hz,
-    ):
-        state = torch.cat((estimated_velocity, measured_yaw_rate.reshape(1)))
-        if self.filtered_speed is None:
-            self.filtered_speed = state.clone()
-        else:
-            alpha = self.env.dt / (0.30 + self.env.dt)
-            self.filtered_speed += alpha * (state - self.filtered_speed)
-        self.control_steps += 1
-        if (
-            self.control_steps <= self.warmup_steps
-            or self.control_steps % self.update_interval
-        ):
-            return self.current_rate[0].clone()
+    def set_rate(self, rate):
+        self.planner.current_rate.copy_(rate)
 
-        current = self.current_rate[0]
-        candidates = (current + self.candidate_offsets).clamp(1.5, 2.5)
-        force_lower = self.current_force_command.new_tensor((-0.18, -0.18, 0.9))
-        force_upper = self.current_force_command.new_tensor((0.18, 0.18, 1.1))
-        force_candidates = (
-            self.current_force_command + self.force_candidate_offsets
-        ).clamp(force_lower, force_upper)
-        force_ratios = self._force_ratios(force_candidates)
-        effective_rates = (candidates + observed_rate_hz - current).clamp(1.0, 3.0)
-        future_phase = phase[None, None, :] + (
-            2
-            * math.pi
-            * self.prediction_times[None, :, None]
-            * effective_rates[:, None, :]
-        )
-        forces = (math.pi / 4) * (-future_phase.sin()).clamp_min(0.0)
-        baseline_phase = phase[None, :] + (
-            2 * math.pi * self.prediction_times[:, None] * observed_rate_hz[None, :]
-        )
-        baseline_forces = (
-            (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
-            * self.current_force_command[2]
-        )
-        vertical_force = forces[:, None] * force_ratios[None, :, None, :, 2]
-        leg_height = (-feet_relative[:, 2]).clamp_min(0.10)
-        horizontal_slope = (-feet_relative[:, :2] / leg_height[:, None]).clamp(
-            -0.6, 0.6
-        )
-        force_delta = vertical_force - baseline_forces[None, None]
-        force_acceleration = 0.25 * 9.81 * (force_delta @ horizontal_slope)
-        force_speed_change = (0.05 * force_acceleration).cumsum(dim=2)
-        response = 1 - torch.exp(-self.prediction_times / 0.40)
-        shared_speed_change = (0.48 * (candidates.mean(dim=1) - current.mean()))[
-            :, None
-        ] * response
-        horizontal_force = (
-            forces[:, None, :, :, None]
-            * force_ratios[None, :, None, :, :2]
-        )
-        force_command_speed_change = (
-            9.81 * 0.05 * horizontal_force.sum(dim=3).cumsum(dim=2)
-        )
-        predicted_xy = (
-            self.filtered_speed[:2]
-            + force_speed_change
-            + force_command_speed_change
-        )
-        predicted_xy[..., 0] += shared_speed_change[:, None, :]
-        # Vertical support imbalance across the left/right feet is only a
-        # rough yaw proxy: actual yaw depends on unmodeled tangential forces.
-        yaw_acceleration = 12.0 * (force_delta @ feet_relative[:, 1])
-        horizontal_yaw_moment = (
-            feet_relative[None, None, None, :, 0] * horizontal_force[..., 1]
-            - feet_relative[None, None, None, :, 1] * horizontal_force[..., 0]
-        ).sum(dim=3)
-        predicted_yaw = (
-            self.filtered_speed[2]
-            + (0.05 * yaw_acceleration).cumsum(dim=2)
-            + (12.0 * 0.05 * horizontal_yaw_moment).cumsum(dim=2)
-        )
-        error = predicted_xy - targets[:2]
-        speed_cost = error[:, :, :, 0].square().mean(dim=2)
-        speed_cost += 3.0 * error[:, :, :, 1].square().mean(dim=2)
-        speed_cost += 0.5 * (predicted_yaw - targets[2]).square().mean(dim=2)
-        support_cost = (vertical_force.sum(dim=-1) - 1.0).square().mean(dim=2)
-        rate_cost = (candidates - current).square().mean(dim=1)
-        force_cost = (
-            force_candidates - force_candidates.new_tensor((0.0, 0.0, 1.0))
-        ).square().mean(dim=1)
-        force_change_cost = (
-            force_candidates - self.current_force_command
-        ).square().mean(dim=1)
-        cost = (
-            speed_cost + 0.08 * support_cost
-            + 0.002 * rate_cost[:, None]
-            + 0.01 * force_cost[None]
-            + 0.01 * force_change_cost[None]
-        )
-        best = cost.reshape(-1).argmin()
-        rate_index = torch.div(best, force_candidates.shape[0], rounding_mode="floor")
-        force_index = best % force_candidates.shape[0]
-        self.current_force_command = force_candidates[force_index].clone()
-        return candidates[rate_index]
+    def plan(self, *args):
+        return self.planner.plan(*args)
 
 
 class OscillatorMPC:

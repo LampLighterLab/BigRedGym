@@ -11,31 +11,17 @@ class Go2OscCfg(Go2Cfg):
 
     class gait_training:
         enabled = True
-        # Each leg starts at an independent phase. Relative phase targets are
-        # resampled independently during the episode, with no fixed gait mix.
-        frequency_range_hz = [1.5, 2.5]
-        leg_rate_bias_hz = 0.15
-        gait_change_interval_s = [3.0, 6.0]
+        # Independent signed rates; all legs use the same vertical waveform.
         rate_change_interval_s = [1.0, 2.5]
-        mpc_rate_interval_s = 0.2
-        mpc_rate_step_hz = 0.1
-        mpc_rate_max_offset_hz = 0.3
-        phase_gain_hz_per_rad = 0.5
-        max_phase_correction_hz = 0.5
 
     class reward_settings(Go2Cfg.reward_settings):
         base_height_target = 0.35
-        horizontal_force_error_gain = 3.0
-        horizontal_force_huber_beta = 0.5
+        forward_direction_scale = 0.05  # body weights; bounded sign reward
 
-    class force_vector_training:
-        # Forces are in fractions of body weight, in a heading-aligned frame.
-        # One shared 3D ratio is applied to every leg's phase-dependent
-        # stance envelope. MPC changes this ratio and the four phase rates.
-        horizontal_ratio_limit = 0.25
-        horizontal_common_limit = 0.18
-        vertical_scale_range = [0.9, 1.1]
-        command_step = 0.05
+    class peak_force_training:
+        # Shared peak vertical force, as a fraction of total body weight.
+        range = [0.9 * math.pi / 4, 1.1 * math.pi / 4]
+        command_step = 0.05 * math.pi / 4
         resample_interval_s = [0.2, 0.2]
 
     class estimator_sensors:
@@ -46,7 +32,6 @@ class Go2OscCfg(Go2Cfg):
         joint_pos_noise_std = 0.005  # rad
         joint_vel_noise_std = 0.05  # rad/s
         stale_frame_probability = 0.03
-        force_feedback_source = "estimated"  # "measured" is for evaluation only.
 
     class push_robots(Go2Cfg.push_robots):
         toggle = True
@@ -67,8 +52,6 @@ class Go2OscCfg(Go2Cfg):
 
     class osc:
         omega = 2.0
-        sigma = 1.0
-        xi = 0.0
         amplitude = math.pi / 4
 
     class commands(Go2Cfg.commands):
@@ -93,7 +76,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         obs = [
             name for name in Go2RunnerCfg.actor.obs if name != "commands"
         ] + [
-            "target_force_vector",
+            "peak_force_command",
             "phase_obs",
             "phase_frequency",
             "proprio_history",
@@ -109,7 +92,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         obs = [
             name for name in Go2RunnerCfg.critic.obs if name != "commands"
         ] + [
-            "target_force_vector",
+            "peak_force_command",
             "phase_obs",
             "phase_frequency",
             "measured_grf",
@@ -119,8 +102,9 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
         class reward(Go2RunnerCfg.critic.reward):
             class weights(Go2RunnerCfg.critic.reward.weights):
                 force_vertical_tracking = 12.0
-                force_forward_tracking = 24.0
-                force_lateral_tracking = 24.0
+                force_forward_direction = 2.0
+                lateral_drift = 3.0
+                yaw_drift = 1.0
                 rear_swing_clearance = 0.5
                 collision = 2.0
                 min_base_height = 1.5  # Was 3 before

@@ -2,7 +2,7 @@
 
 Example:
     uv run --frozen scripts/play_go2osc_mpc.py \
-        --load_run mixed_gait_forward_500_b60bed9 --checkpoint 500 \
+        --load_run NEW_SIGNED_PHASE_RUN --checkpoint 2000 \
         --target-speed 0.5
 """
 
@@ -130,12 +130,11 @@ def plot_trace(trace, path):
     axes[2, 1].set(title="Oscillator phases", xlabel="Time (s)", ylabel="rad")
     axes[2, 0].legend()
     axes[2, 1].legend()
-    force_targets = trace["target_force_vector"]
     for leg, name in enumerate(("FL", "FR", "RL", "RR")):
-        axes[3, 0].plot(t, [row[3 * leg] for row in force_targets], label=name)
-        axes[3, 1].plot(t, [row[3 * leg + 1] for row in force_targets], label=name)
-    axes[3, 0].set(title="Requested forward foot force", xlabel="Time (s)", ylabel="Body weights")
-    axes[3, 1].set(title="Requested lateral foot force", xlabel="Time (s)", ylabel="Body weights")
+        axes[3, 0].plot(t, [row[leg] for row in trace["target_grf"]], label=name)
+        axes[3, 1].plot(t, [row[leg] for row in trace["phase_rates"]], label=name)
+    axes[3, 0].set(title="Vertical force target", xlabel="Time (s)", ylabel="Body weights")
+    axes[3, 1].set(title="Signed phase rate", xlabel="Time (s)", ylabel="Hz")
     axes[3, 0].legend()
     axes[3, 1].legend()
     fig.savefig(path, dpi=160)
@@ -149,19 +148,21 @@ def plot_force_vectors(trace, path):
     import numpy as np
 
     time = np.asarray(trace["time"])
-    requested = np.asarray(trace["target_force_vector"]).reshape(-1, 4, 3)
+    requested = np.asarray(trace["target_grf"])
     measured = np.asarray(trace["measured_force_vector"]).reshape(-1, 4, 3)
-    rmse = np.sqrt(np.mean((measured - requested) ** 2, axis=0))
+    direction = np.sign(np.asarray(trace["phase_rates"]))
     fig, axes = plt.subplots(4, 3, figsize=(16, 12), sharex=True, constrained_layout=True)
     for leg, leg_name in enumerate(("FL", "FR", "RL", "RR")):
         for axis, axis_name in enumerate(("forward", "lateral", "vertical")):
             chart = axes[leg, axis]
-            chart.plot(time, requested[:, leg, axis], label="Requested", linewidth=1.4)
-            chart.plot(time, measured[:, leg, axis], label="Measured", linewidth=1.0, alpha=0.8)
-            chart.set(
-                title=f"{leg_name} {axis_name}: RMSE {rmse[leg, axis]:.3f} body weights",
-                ylabel="Body weights",
-            )
+            if axis == 2:
+                chart.plot(time, requested[:, leg], label="Vertical target")
+            elif axis == 0:
+                chart.fill_between(time, 0, direction[:, leg] * 0.05, alpha=0.15,
+                                   label="Desired sign (band is not a magnitude target)")
+            chart.plot(time, measured[:, leg, axis], label="Measured", linewidth=1.0)
+            chart.axhline(0, color="gray", linewidth=0.5)
+            chart.set(title=f"{leg_name} {axis_name}", ylabel="Body weights")
             if leg == 3:
                 chart.set_xlabel("Time (s)")
     axes[0, 0].legend()
@@ -397,13 +398,11 @@ def main():
             offsets = env.phase.new_tensor(GAIT_OFFSETS[options.gait])
             env.phase[0] = (env.phase[0, 0] + offsets).remainder(2 * math.pi)
         controller.reset(torch.ones(1, dtype=torch.bool, device=env.device))
-        env.force_vector_override = True
+        env.peak_force_override = True
         if options.gait == "free":
-            env.force_vector_ratios[0] = controller.force_ratios()
+            env.peak_force_command[0] = controller.peak_force_command
         else:
-            env.force_vector_ratios[0] = env.force_vector_ratios.new_tensor(
-                (0.0, 0.0, 1.0)
-            )
+            env.peak_force_command.fill_(env.cfg.osc.amplitude)
         targets = MPCTargets(
             options.target_speed,
             options.target_lateral,
@@ -451,7 +450,7 @@ def main():
             "desired_phases": [],
             "measured_grf": [],
             "target_grf": [],
-            "target_force_vector": [],
+            "phase_rates": [],
             "measured_force_vector": [],
             "target_xy": [initial_xy],
             "actual_xy": [initial_xy],
@@ -460,7 +459,7 @@ def main():
         print(
             f"MPC {'off' if options.no_mpc else 'on'}; gait={options.gait}; "
             f"target=({targets.forward:.2f}, {targets.lateral:.2f}) m/s, "
-            f"yaw={targets.yaw:.2f} rad/s; policy receives force targets only"
+            f"yaw={targets.yaw:.2f} rad/s; policy receives shared peak force and signed phase rates"
         )
         try:
             headless_step_limit = round(options.seconds / env.dt)
@@ -492,7 +491,7 @@ def main():
                         rate = controller.plan(estimated_xy[0], targets.forward)
                     controller.set_rate(rate)
                 if options.gait == "free":
-                    env.force_vector_ratios[0] = controller.force_ratios()
+                    env.peak_force_command[0] = controller.peak_force_command
                 env._update_oscillator_observations()
                 actions = runner.get_inference_actions()
                 if not torch.isfinite(actions).all():
@@ -536,7 +535,7 @@ def main():
                 trace["desired_phases"].append(desired_phase.tolist())
                 trace["measured_grf"].append(env.measured_grf[0].tolist())
                 trace["target_grf"].append(env.target_grf[0].tolist())
-                trace["target_force_vector"].append(env.target_force_vector[0].tolist())
+                trace["phase_rates"].append(env.phase_frequency[0].tolist())
                 trace["measured_force_vector"].append(measured_force_vector(env).tolist())
                 trace["target_xy"].append(target_xy.copy())
                 trace["actual_xy"].append(env.root_states[0, :2].tolist())
@@ -596,10 +595,10 @@ def main():
                 f"Mean rate change {math.sqrt(rate_change / steps):.3f} Hz; "
                 f"last rates {rates[-1].tolist()} Hz"
             )
-            requested_forces = torch.tensor(trace["target_force_vector"]).reshape(-1, 4, 3)
+            requested_forces = torch.tensor(trace["target_grf"])
             measured_forces = torch.tensor(trace["measured_force_vector"])
-            force_rmse = (measured_forces - requested_forces).square().mean(dim=0).sqrt()
-            print(f"Foot-force RMSE (forward/lateral/vertical, body weights): {force_rmse.tolist()}")
+            force_rmse = (measured_forces[:, :, 2] - requested_forces).square().mean(dim=0).sqrt()
+            print(f"Vertical foot-force RMSE (body weights): {force_rmse.tolist()}")
             if options.summary_json is not None:
                 summary = {
                     "seed": args.seed,
@@ -613,7 +612,7 @@ def main():
                     "estimator_rmse": estimator_rmse.tolist(),
                     "mean_velocity": actual_mean.tolist(),
                     "mean_rate_change_hz": math.sqrt(rate_change / steps),
-                    "force_vector_rmse": force_rmse.tolist(),
+                    "vertical_force_rmse": force_rmse.tolist(),
                 }
                 options.summary_json.parent.mkdir(parents=True, exist_ok=True)
                 options.summary_json.write_text(json.dumps(summary, indent=2) + "\n")

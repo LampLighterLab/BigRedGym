@@ -12,8 +12,8 @@ def test_estimator_receives_no_force_ground_truth_and_learns_both_targets():
     assert "target_grf" not in Go2OscRunnerCfg.actor.obs
     assert "measured_grf" in Go2OscRunnerCfg.critic.obs
 
-    actor = EstimatedStateActor(393, 12, [32], normalize_obs=False)
-    critic = Critic(69, [32], normalize_obs=False)
+    actor = EstimatedStateActor(391, 12, [32], normalize_obs=False)
+    critic = Critic(67, [32], normalize_obs=False)
     algorithm = PPO2(
         actor,
         critic,
@@ -23,7 +23,7 @@ def test_estimator_receives_no_force_ground_truth_and_learns_both_targets():
         grf_loss_coef=4.0,
         schedule="fixed",
     )
-    observations = torch.randn(2, 2, 393)
+    observations = torch.randn(2, 2, 391)
     data = TensorDict(
         {
             "actor_obs": observations,

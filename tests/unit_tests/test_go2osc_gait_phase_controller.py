@@ -78,29 +78,17 @@ def test_training_controller_samples_gaits_and_changes_rates_without_phase_jumps
     )
     controller = RandomizedGaitPhaseController(env)
     controller.reset(torch.ones(count, dtype=torch.bool))
-    assert torch.allclose(
-        controller.offsets,
-        (env.phase - env.phase[:, :1]).remainder(2 * math.pi),
-    )
-    assert controller.frequency_hz.min() >= 1.5
-    assert controller.frequency_hz.max() <= 2.5
-    assert controller.rate_bias.abs().max() <= 0.15
-    assert controller.rate(env.phase, torch.full_like(env.phase, 2.0)).min() >= 1.0
-    assert controller.rate(env.phase, torch.full_like(env.phase, 2.0)).max() <= 3.0
-
-    initial_offsets = controller.offsets.clone()
-    initial_frequencies = controller.frequency_hz.clone()
+    rate = controller.rate(env.phase, torch.full_like(env.phase, 2.0))
+    assert rate.min() >= -2.5 and rate.max() <= 2.5
+    assert (rate < 0).any() and (rate > 0).any() and (rate == 0).any()
+    initial = rate.clone()
     for _ in range(310):
         previous_phase = env.phase.clone()
         controller.after_control_step()
-        assert torch.equal(env.phase, previous_phase)  # transitions adjust rates only
-    assert (controller.offsets != initial_offsets).any()
-    assert has_continuous_stance(controller.offsets).all()
-    assert (controller.frequency_hz != initial_frequencies).any()
-    assert controller.mpc_rate_delta.abs().max() <= 0.3
-
-    before = controller.frequency_hz.clone()
+        assert torch.equal(env.phase, previous_phase)
+    assert not torch.equal(controller.current_rate, initial)
+    before = controller.current_rate.clone()
     mask = torch.zeros(count, dtype=torch.bool)
     mask[0] = True
     controller.reset(mask)
-    assert torch.equal(controller.frequency_hz[1:], before[1:])
+    assert torch.equal(controller.current_rate[1:], before[1:])

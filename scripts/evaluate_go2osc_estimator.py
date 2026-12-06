@@ -1,4 +1,4 @@
-"""Evaluate Go2Osc state estimates and oscillator feedback without training.
+"""Evaluate Go2Osc state estimates with directly commanded signed oscillators without training.
 
 Example:
   uv run --frozen scripts/evaluate_go2osc_estimator.py \
@@ -42,7 +42,7 @@ def configure_condition(cfg, condition):
             setattr(sensors, key, 2.0 * getattr(sensors, key))
 
 
-def evaluate(args, feedback_source, condition="randomized", capture_trace=False):
+def evaluate(args, feedback_source="direct", condition="randomized", capture_trace=False):
     import gym.envs  # noqa: F401
 
     env_cfg, train_cfg = task_registry.get_cfgs(
@@ -54,7 +54,8 @@ def evaluate(args, feedback_source, condition="randomized", capture_trace=False)
     env_cfg, train_cfg = copy.deepcopy(env_cfg), copy.deepcopy(train_cfg)
     env_cfg.env.num_envs = args.num_envs
     env_cfg.seed = args.seed
-    env_cfg.estimator_sensors.force_feedback_source = feedback_source
+    if feedback_source != "direct":
+        raise ValueError("Signed oscillators use direct rates, not force feedback")
     configure_condition(env_cfg, condition)
     train_cfg.seed = args.seed
     train_cfg.runner.device = args.device
@@ -175,7 +176,7 @@ def save_plots(records, plot_dir):
             fig.savefig(plot_dir / f"{tag}_{filename}.png", dpi=160)
             plt.close(fig)
 
-    estimated = [summary for summary, _ in records if summary["feedback"] == "estimated"]
+    estimated = [summary for summary, _ in records if summary["feedback"] == "direct"]
     if len(estimated) > 1:
         labels = [row["condition"] for row in estimated]
         fig, axes = plt.subplots(2, 2, figsize=(12, 8))
@@ -210,13 +211,13 @@ def main():
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--contact_threshold", type=float, default=0.05)
     parser.add_argument("--conditions", nargs="+", choices=CONDITIONS, default=["randomized"])
-    parser.add_argument("--feedback", choices=("estimated", "measured", "both"), default="both")
+    parser.add_argument("--feedback", choices=("direct",), default="direct")
     parser.add_argument("--plot_dir", default=None, help="Save comparison and time-series PNGs here")
     args = parser.parse_args()
     if args.num_envs < 1 or args.steps < 1 or args.contact_threshold < 0:
         parser.error("num_envs and steps must be positive; threshold must be nonnegative")
     records = []
-    feedback_modes = ("estimated", "measured") if args.feedback == "both" else (args.feedback,)
+    feedback_modes = (args.feedback,)
     for condition in args.conditions:
         for feedback in feedback_modes:
             result = evaluate(args, feedback, condition, capture_trace=args.plot_dir is not None)
@@ -224,8 +225,6 @@ def main():
             print(json.dumps(result[0], indent=2))
     if args.plot_dir is not None:
         save_plots(records, args.plot_dir)
-    if "measured" in feedback_modes:
-        print("Measured feedback is a simulator-only diagnostic, not a deployable input.")
 
 
 if __name__ == "__main__":

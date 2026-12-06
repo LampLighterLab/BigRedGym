@@ -1,8 +1,6 @@
-"""Go2Osc force-target actor and phase-rate/force-target MPC adapter.
+"""391-input signed-oscillator actor with shared peak-force MPC.
 
-The actor receives 402 proprioceptive and target-force inputs. Estimated vertical foot force
-drives the oscillator; estimated planar velocity and IMU yaw rate drive a
-phase-rate and shared-force MPC. True velocity and force are training targets only.
+True velocity and foot force remain estimator supervision targets only.
 """
 
 import math
@@ -26,113 +24,7 @@ def _foot_positions(joint_positions):
     return torch.stack((x, y, z), dim=-1)
 
 
-class _FreePhaseRateMPC:
-    """Free-gait 77-candidate phase-rate and force planner for one robot."""
-
-    def __init__(self, dt=0.02):
-        self.dt = dt
-        self.current_rate = torch.full((4,), 2.0)
-        self.filtered_speed = None
-        self.control_steps = 0
-        self.update_interval = max(1, round(0.20 / dt))
-        self.warmup_steps = max(0, round(1.0 / dt))
-        self.prediction_times = torch.arange(1, 9) * 0.05
-        eye = torch.eye(4)
-        self.candidate_offsets = torch.cat((
-            torch.zeros(1, 4), 0.10 * torch.ones(1, 4),
-            -0.10 * torch.ones(1, 4), 0.10 * eye, -0.10 * eye,
-        ))
-        self.current_force_command = torch.tensor([0.0, 0.0, 1.0])
-        force_eye = torch.eye(3)
-        self.force_candidate_offsets = torch.cat((
-            torch.zeros(1, 3), 0.05 * force_eye, -0.05 * force_eye,
-        ))
-
-    @staticmethod
-    def _force_ratios(commands):
-        horizontal = commands[..., :2]
-        norm = horizontal.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        horizontal = horizontal * (0.25 / norm).clamp(max=1.0)
-        shared = torch.cat((horizontal, commands[..., 2:3]), dim=-1)
-        return shared.unsqueeze(-2).expand(*shared.shape[:-1], 4, 3)
-
-    def force_ratios(self):
-        return self._force_ratios(self.current_force_command)
-
-    def plan(self, phase, feet, velocity_xy, yaw_rate, target, observed_rate):
-        state = torch.cat((velocity_xy, yaw_rate.reshape(1)))
-        if self.filtered_speed is None:
-            self.filtered_speed = state.clone()
-        else:
-            alpha = self.dt / (0.30 + self.dt)
-            self.filtered_speed += alpha * (state - self.filtered_speed)
-        self.control_steps += 1
-        if self.control_steps <= self.warmup_steps or self.control_steps % self.update_interval:
-            return self.current_rate
-
-        current = self.current_rate
-        candidates = (current + self.candidate_offsets).clamp(1.5, 2.5)
-        force_lower = self.current_force_command.new_tensor((-0.18, -0.18, 0.9))
-        force_upper = self.current_force_command.new_tensor((0.18, 0.18, 1.1))
-        force_candidates = (
-            self.current_force_command + self.force_candidate_offsets
-        ).clamp(force_lower, force_upper)
-        force_ratios = self._force_ratios(force_candidates)
-        effective = (candidates + observed_rate - current).clamp(1.0, 3.0)
-        future_phase = phase[None, None, :] + (
-            2 * math.pi * self.prediction_times[None, :, None] * effective[:, None, :]
-        )
-        forces = (math.pi / 4) * (-future_phase.sin()).clamp_min(0.0)
-        baseline_phase = phase[None, :] + (
-            2 * math.pi * self.prediction_times[:, None] * observed_rate[None, :]
-        )
-        baseline = (
-            (math.pi / 4) * (-baseline_phase.sin()).clamp_min(0.0)
-            * self.current_force_command[2]
-        )
-        vertical_force = forces[:, None] * force_ratios[None, :, None, :, 2]
-        leg_height = (-feet[:, 2]).clamp_min(0.10)
-        slope = (-feet[:, :2] / leg_height[:, None]).clamp(-0.6, 0.6)
-        force_delta = vertical_force - baseline[None, None]
-        acceleration = 0.25 * 9.81 * (force_delta @ slope)
-        speed_change = (0.05 * acceleration).cumsum(dim=2)
-        response = 1 - torch.exp(-self.prediction_times / 0.40)
-        shared_change = (0.48 * (candidates.mean(dim=1) - current.mean()))[:, None] * response
-        horizontal_force = (
-            forces[:, None, :, :, None]
-            * force_ratios[None, :, None, :, :2]
-        )
-        command_speed_change = 9.81 * 0.05 * horizontal_force.sum(dim=3).cumsum(dim=2)
-        predicted_xy = self.filtered_speed[:2] + speed_change + command_speed_change
-        predicted_xy[..., 0] += shared_change[:, None, :]
-        yaw_acceleration = 12.0 * (force_delta @ feet[:, 1])
-        yaw_moment = (
-            feet[None, None, None, :, 0] * horizontal_force[..., 1]
-            - feet[None, None, None, :, 1] * horizontal_force[..., 0]
-        ).sum(dim=3)
-        predicted_yaw = (
-            self.filtered_speed[2]
-            + (0.05 * yaw_acceleration).cumsum(dim=2)
-            + (12.0 * 0.05 * yaw_moment).cumsum(dim=2)
-        )
-        error = predicted_xy - target[:2]
-        cost = error[:, :, :, 0].square().mean(dim=2)
-        cost += 3.0 * error[:, :, :, 1].square().mean(dim=2)
-        cost += 0.5 * (predicted_yaw - target[2]).square().mean(dim=2)
-        cost += 0.08 * (vertical_force.sum(dim=-1) - 1.0).square().mean(dim=2)
-        cost += 0.002 * (candidates - current).square().mean(dim=1)[:, None]
-        cost += 0.01 * (
-            force_candidates - force_candidates.new_tensor((0.0, 0.0, 1.0))
-        ).square().mean(dim=1)[None]
-        cost += 0.01 * (
-            force_candidates - self.current_force_command
-        ).square().mean(dim=1)[None]
-        best = cost.reshape(-1).argmin()
-        rate_index = torch.div(best, force_candidates.shape[0], rounding_mode="floor")
-        force_index = best % force_candidates.shape[0]
-        self.current_rate = candidates[rate_index].clone()
-        self.current_force_command = force_candidates[force_index].clone()
-        return self.current_rate
+from go2_deploy.custom_implementation.signed_phase_mpc import SignedPhaseMPC as _FreePhaseRateMPC
 
 
 class CustomDeployConfig(CustomConfig):
@@ -151,12 +43,12 @@ class CustomDeployConfig(CustomConfig):
 
     obs_vector = [
         "base_ang_vel", "projected_gravity", "dof_pos_obs",
-        "dof_vel", "dof_pos_target", "target_force_vector", "phase_obs",
+        "dof_vel", "dof_pos_target", "peak_force_command", "phase_obs",
         "phase_frequency", "proprio_history",
     ]
     custom_obs_sizes = {
         "phase_obs": 8, "phase_frequency": 4, "proprio_history": 336,
-        "target_force_vector": 12,
+        "peak_force_command": 1,
     }
 
     class DeployScaling:
@@ -174,7 +66,7 @@ class CustomDeployConfig(CustomConfig):
             "phase_obs": torch.cat((phase.sin(), phase.cos())),
             "phase_frequency": torch.full((4,), 2.0),
             "proprio_history": torch.zeros(336),
-            "target_force_vector": self._nominal_force_vector(phase, mpc.force_ratios()),
+            "peak_force_command": mpc.peak_force_command.clone(),
             "last_osc_update_t": None,
             "phase_rate_mpc": mpc,
         }
@@ -204,11 +96,10 @@ class CustomDeployConfig(CustomConfig):
         mpc = controller.phase_rate_mpc
         substeps = max(1, math.ceil(dt / 0.005))
         for _ in range(substeps):
-            natural = 2.0 - feedback * phase.cos()
-            actual_rate = (natural + mpc.current_rate - 2.0).clamp(1.0, 3.0)
+            actual_rate = mpc.current_rate
             phase = (phase + 2 * math.pi * actual_rate * dt / substeps).remainder(2 * math.pi)
 
-        observed_rate = (2.0 - feedback * phase.cos() + mpc.current_rate - 2.0).clamp(1.0, 3.0)
+        observed_rate = mpc.current_rate
         joint_pos = (
             deploy_utility._get_obs_dof_pos_obs(controller, msg)
             + controller.cfg.default_dof_pos
@@ -220,10 +111,8 @@ class CustomDeployConfig(CustomConfig):
         )
         controller.phase = phase
         controller.phase_obs = torch.cat((phase.sin(), phase.cos()))
-        controller.phase_frequency = (2.0 - feedback * phase.cos() + chosen - 2.0).clamp(1.0, 3.0)
-        controller.target_force_vector = self._nominal_force_vector(
-            phase, mpc.force_ratios()
-        )
+        controller.phase_frequency = chosen.clone()
+        controller.peak_force_command = mpc.peak_force_command.clone()
         controller.last_osc_update_t = t
 
         frame = torch.cat((
@@ -246,13 +135,8 @@ class CustomDeployConfig(CustomConfig):
             "phase_obs": lambda controller, _: controller.phase_obs,
             "phase_frequency": lambda controller, _: controller.phase_frequency,
             "proprio_history": lambda controller, _: controller.proprio_history,
-            "target_force_vector": lambda controller, _: controller.target_force_vector,
+            "peak_force_command": lambda controller, _: controller.peak_force_command,
         }
-
-    @staticmethod
-    def _nominal_force_vector(phase, ratios):
-        vertical = (math.pi / 4) * (-phase.sin()).clamp_min(0.0)
-        return (vertical[:, None] * ratios).reshape(12)
 
     def validate_hardware(self, cfg):
         if (cfg.ctrl_freq, cfg.kp, cfg.kd, cfg.exp_moving_avg) != (

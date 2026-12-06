@@ -78,106 +78,41 @@ class GaitPhaseController:
         desired = self.reference_phase[:, None] + offsets
         error = torch.atan2(torch.sin(desired - phase), torch.cos(desired - phase))
         correction = (self.gain_hz_per_rad * error).clamp(-0.5, 0.5)
-        # 2 Hz is the training oscillator's nominal frequency. Keep the
-        # policy-visible rate in its original 1–3 Hz range.
-        return (natural_rate_hz + self.frequency_hz - 2.0 + correction).clamp(1.0, 3.0)
+        return (self.frequency_hz + correction).clamp(0.0, 2.5)
 
 
 class RandomizedGaitPhaseController:
-    """Sample independent leg phase targets and rates without phase jumps."""
+    """Train independent signed rates, including reversals without phase jumps."""
 
     def __init__(self, env):
         self.env = env
-        cfg = env.cfg.gait_training
-        self.cfg = cfg
-        n = env.num_envs
-        self.offsets = torch.zeros(n, 4, device=env.device)
-        self.reference_phase = torch.zeros(n, device=env.device)
-        self.frequency_hz = torch.full((n,), 2.0, device=env.device)
-        self.rate_bias = torch.zeros(n, 4, device=env.device)
-        self.mpc_rate_delta = torch.zeros(n, 4, device=env.device)
-        self.elapsed_steps = torch.zeros(n, dtype=torch.long, device=env.device)
-        self.next_gait_step = torch.zeros_like(self.elapsed_steps)
-        self.next_rate_step = torch.zeros_like(self.elapsed_steps)
-        self.next_mpc_step = torch.zeros_like(self.elapsed_steps)
+        self.current_rate = torch.zeros(env.num_envs, 4, device=env.device)
+        self.steps = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+        self.next_resample = torch.zeros_like(self.steps)
 
-    def _interval_steps(self, seconds, count):
-        low, high = (max(1, round(value / self.env.dt)) for value in seconds)
-        return torch.randint(low, high + 1, (count,), device=self.env.device)
-
-    def _resample_gait(self, mask, initialize=False):
+    def _sample(self, mask):
         count = int(mask.sum())
-        if count == 0:
+        if not count:
             return
-        if initialize:
-            phase = self.env.phase[mask]
-            self.offsets[mask] = (phase - phase[:, :1]).remainder(2 * math.pi)
-        else:
-            offsets = sample_supported_offsets(count, self.env.device)
-            self.offsets[mask] = offsets
-        self.reference_phase[mask] = self.env.phase[mask, 0]
-        self.next_gait_step[mask] = self.elapsed_steps[mask] + self._interval_steps(
-            self.cfg.gait_change_interval_s, count
-        )
-
-    def _resample_rate(self, mask):
-        count = int(mask.sum())
-        if count == 0:
-            return
-        low, high = self.cfg.frequency_range_hz
-        self.frequency_hz[mask] = low + (high - low) * torch.rand(
-            count, device=self.env.device
-        )
-        span = self.cfg.leg_rate_bias_hz
-        self.rate_bias[mask] = (
-            2 * torch.rand(count, 4, device=self.env.device) - 1
-        ) * span
-        self.next_rate_step[mask] = self.elapsed_steps[mask] + self._interval_steps(
-            self.cfg.rate_change_interval_s, count
-        )
+        # Full signed range includes slow transitions through zero and holds.
+        rates = 5.0 * torch.rand(count, 4, device=self.env.device) - 2.5
+        holds = torch.rand(count, 4, device=self.env.device) < 0.05
+        self.current_rate[mask] = rates.masked_fill(holds, 0.0)
+        low, high = self.env.cfg.gait_training.rate_change_interval_s
+        interval = torch.randint(round(low / self.env.dt), round(high / self.env.dt) + 1,
+                                 (count,), device=self.env.device)
+        self.next_resample[mask] = self.steps[mask] + interval
 
     def reset(self, mask):
-        self.elapsed_steps[mask] = 0
-        self.mpc_rate_delta[mask] = 0
-        self.next_mpc_step[mask] = max(1, round(self.cfg.mpc_rate_interval_s / self.env.dt))
-        self._resample_gait(mask, initialize=True)
-        self._resample_rate(mask)
-
-    def _change_mpc_rate(self, mask):
-        count = int(mask.sum())
-        if count == 0:
-            return
-        step = self.cfg.mpc_rate_step_hz
-        choice = torch.randint(-1, 2, (count, 4), device=self.env.device)
-        self.mpc_rate_delta[mask] = (
-            self.mpc_rate_delta[mask] + choice * step
-        ).clamp(-self.cfg.mpc_rate_max_offset_hz, self.cfg.mpc_rate_max_offset_hz)
-        self.next_mpc_step[mask] = self.elapsed_steps[mask] + max(
-            1, round(self.cfg.mpc_rate_interval_s / self.env.dt)
-        )
+        self.steps[mask] = 0
+        self._sample(mask)
 
     def after_control_step(self):
-        self.elapsed_steps += 1
-        self._resample_gait(self.elapsed_steps >= self.next_gait_step)
-        self._resample_rate(self.elapsed_steps >= self.next_rate_step)
-        self._change_mpc_rate(self.elapsed_steps >= self.next_mpc_step)
+        self.steps += 1
+        self._sample(self.steps >= self.next_resample)
 
     def advance(self, dt):
-        self.reference_phase = (
-            self.reference_phase + 2 * math.pi * self.frequency_hz * dt
-        ).remainder(2 * math.pi)
+        pass
 
     def rate(self, phase, natural_rate_hz):
-        desired = self.reference_phase[:, None] + self.offsets
-        error = torch.atan2(torch.sin(desired - phase), torch.cos(desired - phase))
-        correction = (self.cfg.phase_gain_hz_per_rad * error).clamp(
-            -self.cfg.max_phase_correction_hz, self.cfg.max_phase_correction_hz
-        )
-        return (
-            natural_rate_hz
-            + self.frequency_hz[:, None]
-            - 2.0
-            + self.rate_bias
-            + self.mpc_rate_delta
-            + correction
-        ).clamp(1.0, 3.0)
+        return self.current_rate
