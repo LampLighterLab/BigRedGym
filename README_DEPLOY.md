@@ -89,21 +89,30 @@ controller semantics.
 
 ### Export a fresh PPO run
 
-Train `go2handstand` using the [README training command](README.md#train-the-go2-handstand-from-scratch).
-Then export the run with the standard Go2 exporter:
+Train task `go2handstand` to **6,000 PPO updates** using the
+[scheduled TA run](README.md#ta-run-from-scratch-with-a-scheduled-switch-at-iteration-3100).
+Export `model_6000.pt` from the phase-two folder ending in `_capture`.
 
 ```bash
-uv run --frozen python scripts/export_go2_policy.py --task go2handstand --name handstand_v1
+uv run --frozen python scripts/export_go2_policy.py --task go2handstand \
+  --name handstand_v1 --run_name "<phase-two-run>" --checkpoint 6000
 ```
 
-This selects the latest run containing a checkpoint. Pass `--run_name` with
-the exact folder name under `logs/go2handstand/` to select a specific run.
-The export writes `logs/policies/handstand_v1/` and checks the saved run's
-observation layout, scaling, gains, and nominal posture. The actor uses angular
-velocity, projected gravity, joint position and velocity, and the previous
-applied target. The curriculum stage is available to the critic during training.
+The PPO `CustomConfig` declares its complete actor contract locally.
+The order and widths are angular velocity (3), projected gravity (3),
+joint position offset (12), joint velocity (12), and previous applied
+target offset (12), totaling 42 inputs. Curriculum and contact observations
+are critic-only. PPO outputs 12 joint-position offsets in FL/FR/RL/RR
+order. Joystick velocity commands are unused.
 
-For a supervised test, run the hold-only diagnostic described below first.
+The exporter writes `logs/policies/handstand_v1/` and checks the actor
+layout, scales, 100 Hz control rate, posture, and 20/0.5 policy gains.
+The final scheduled checkpoint also carries the pitch-feedback profile.
+Deployment reads it automatically and runs the shared correction before
+limiting the targets. The correction uses LowState foot-force estimates
+and forward kinematics. Near-floor head clearance is estimated from
+geometry and the front-foot plane. There is no hardware-readiness flag.
+
 After staff have confirmed the robot's IMU frame, timing, motor limits, and
 recovery, the PPO runner can be launched from a Linux machine with the Unitree
 SDK and CycloneDDS setup above. Replace `eth0` with the robot-facing interface.

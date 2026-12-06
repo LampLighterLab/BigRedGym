@@ -388,7 +388,7 @@ class HandstandCurriculum:
 
     def training_state_dict(self):
         """Persist curriculum progress, not transient robot states."""
-        return {
+        state = {
             "handstand_curriculum": {
                 "level": self.curriculum_level,
                 "episodes": self._curriculum_episodes,
@@ -397,6 +397,10 @@ class HandstandCurriculum:
                 "success_rate": self.curriculum_success_rate,
             }
         }
+
+        if getattr(self, "pitch_feedback", False):
+            state["handstand_pitch_feedback"] = dict(self._pitch_settings)
+        return state
 
     @torch.inference_mode()
     def load_training_state_dict(self, state):

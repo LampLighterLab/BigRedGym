@@ -1,35 +1,50 @@
 """Deploy the actor produced by the registered Go2 handstand PPO task."""
 
 import math
+from pathlib import Path
 
 import torch
 
 from go2_deploy.custom_implementation.custom_config import CustomConfig
-from go2_deploy.custom_implementation.go2handstand import JOINTS, SPEED, build_fk_model
 from go2_deploy.utility import deploy_utility
+from go2_deploy.utility.go2_pitch_geometry import Go2PitchGeometry, load_go2_geometry
 from gym import GYM_ROOT_DIR
-from gym.envs.base.urdf_limits import parse_urdf_limits
-from gym.envs.go2.go2handstand_config import Go2HandstandCfg, Go2HandstandRunnerCfg
-from gym.envs.go2.handstand_command_limits import feasible_target_bounds
+from gym.utils.joint_target_limits import feasible_target_bounds
+from gym.utils.urdf_limits import parse_urdf_limits
+
+
+GO2_URDF = Path(GYM_ROOT_DIR) / "resources/robots/go2/urdf/go2.urdf"
+JOINTS = [
+    f"{leg}_{part}_joint"
+    for leg in ("FL", "FR", "RL", "RR")
+    for part in ("hip", "thigh", "calf")
+]
 
 
 class PPOHandstandDeployConfig(CustomConfig):
     task_name = "go2handstand"
     one_press_start = fixed_gains = True
-    obs_vector = list(Go2HandstandRunnerCfg.actor.obs)
+    obs_vector = [
+        "base_ang_vel",
+        "projected_gravity",
+        "dof_pos_obs",
+        "dof_vel",
+        "dof_pos_target",
+    ]
     custom_obs_sizes = {}
-    default_dof_pos = [
-        Go2HandstandCfg.init_state.default_joint_angles[joint]
-        for joint in ("hip", "thigh", "calf")
-    ] * 4
+    default_dof_pos = 4 * [0.0, 0.66, -1.36]
 
-    class DeployScaling(Go2HandstandCfg.scaling):
-        pass
+    class DeployScaling:
+        base_ang_vel = 0.3
+        projected_gravity = 1.0
+        dof_pos_obs = 4 * [1.0472, 2.53075, 0.94247]
+        dof_vel = 4 * [2.0, 2.0, 4.0]
+        dof_pos_target = 12 * [1.5]
 
     def configure_deploy(self, cfg):
-        cfg.kp = Go2HandstandCfg.control.stiffness["hip"]
-        cfg.kd = Go2HandstandCfg.control.damping["hip"]
-        cfg.ctrl_freq = Go2HandstandCfg.control.ctrl_frequency
+        cfg.kp = 20.0
+        cfg.kd = 0.5
+        cfg.ctrl_freq = 100
         cfg.exp_moving_avg = False
         cfg.command_limits = dict.fromkeys(cfg.command_limits, 0.0)
 
@@ -70,6 +85,14 @@ class PPOHandstandDeployConfig(CustomConfig):
             "ppo_handstand_snapshot_age_ms": None,
             "ppo_handstand_prewrite_age_ms": None,
             "ppo_handstand_inference_ms": None,
+            "ppo_handstand_pitch_blend": 0.0,
+            "ppo_handstand_next_pitch_blend": 0.0,
+            "ppo_handstand_foot_force": None,
+            "ppo_handstand_gravity": None,
+            "ppo_handstand_gyro": None,
+            "ppo_handstand_measured_position": None,
+            "ppo_handstand_measured_velocity": None,
+            "ppo_handstand_upright": False,
         }
 
     def reset_maneuver(self, controller):
@@ -88,24 +111,24 @@ class PPOHandstandDeployConfig(CustomConfig):
         return self._maneuver_buffers()
 
     def initialize_controller(self, controller):
-        if controller.cfg.ctrl_freq != Go2HandstandCfg.control.ctrl_frequency:
+        if controller.cfg.ctrl_freq != 100:
             raise ValueError("PPO handstand requires the training control frequency")
-        model = build_fk_model()
+        model = load_go2_geometry(GO2_URDF)
         controller.ppo_handstand_bounds = torch.tensor(
             model.jnt_range[[model.joint(name).id for name in JOINTS]]
         )
+        limits = parse_urdf_limits(GO2_URDF)
         controller.ppo_handstand_slew = torch.tensor(
-            0.7 * SPEED / controller.cfg.ctrl_freq
-        )
-        limits = parse_urdf_limits(
-            Go2HandstandCfg.asset.file.format(GYM_ROOT_DIR=GYM_ROOT_DIR)
-        )
+            [limits[joint][1] for joint in JOINTS]
+        ) * (0.7 / controller.cfg.ctrl_freq)
         controller.ppo_handstand_effort = torch.tensor(
             [limits[joint][0] for joint in JOINTS]
         )
+        if getattr(controller.cfg, "handstand_pitch_feedback", None):
+            controller.ppo_handstand_pitch_geometry = Go2PitchGeometry(model, JOINTS)
 
     def update_custom_buffers(self, controller, t):
-        pass
+        """Snapshot state is updated once in get_custom_obs_pieces."""
 
     def get_custom_obs_pieces(self):
         return {
@@ -150,6 +173,17 @@ class PPOHandstandDeployConfig(CustomConfig):
             raise ValueError("PPO handstand requires finite joint telemetry")
         controller.ppo_handstand_measured_position = position
         controller.ppo_handstand_measured_velocity = velocity
+        if getattr(controller.cfg, "handstand_pitch_feedback", None):
+            force = torch.as_tensor(getattr(msg, "foot_force", []), dtype=torch.float32)
+            controller.ppo_handstand_foot_force = (
+                force[[1, 0, 3, 2]].clamp_min(0)
+                if force.shape == (4,) and torch.isfinite(force).all()
+                else None
+            )
+            controller.ppo_handstand_gravity = (
+                deploy_utility._get_obs_projected_gravity(controller, msg)
+            )
+            controller.ppo_handstand_gyro = gyro
         controller.ppo_handstand_sample_time = sample_time
         controller.ppo_handstand_snapshot_age_ms = (now - sample_time) * 1000
         controller.ppo_handstand_upright = (
@@ -243,6 +277,26 @@ class PPOHandstandDeployConfig(CustomConfig):
             return controller.cfg.kp, controller.cfg.kd
         return 60.0, 5.0
 
+    def _apply_pitch_feedback(self, controller, target):
+        settings = getattr(controller.cfg, "handstand_pitch_feedback", None)
+        phase = controller.ppo_handstand_phase
+        force = controller.ppo_handstand_foot_force
+        controller.ppo_handstand_next_pitch_blend = 0.0
+        if settings is None or phase not in ("launch", "policy") or force is None:
+            return
+        geometry = controller.ppo_handstand_pitch_geometry
+        correction, blend = geometry.correction(
+            settings,
+            1 / controller.cfg.ctrl_freq,
+            controller.ppo_handstand_pitch_blend,
+            controller.ppo_handstand_gravity,
+            controller.ppo_handstand_gyro,
+            controller.ppo_handstand_measured_position,
+            force,
+        )
+        target[geometry.actuators] += correction
+        controller.ppo_handstand_next_pitch_blend = blend
+
     def bound_command(self, controller, offset, kp_mult=1.0, kd_mult=1.0):
         if kp_mult != 1.0 or kd_mult != 1.0:
             raise ValueError("PPO handstand requires the training gains")
@@ -253,9 +307,15 @@ class PPOHandstandDeployConfig(CustomConfig):
         position = controller.ppo_handstand_measured_position
         if previous is None:
             previous = position
+        self._apply_pitch_feedback(controller, target)
         kp, kd = self.command_gains(controller)
+        bounds = controller.ppo_handstand_bounds
+        if getattr(controller.cfg, "handstand_pitch_feedback", None) and (
+            controller.ppo_handstand_phase in ("launch", "policy")
+        ):
+            bounds = bounds + bounds.new_tensor([0.05, -0.05])
         low, high = feasible_target_bounds(
-            controller.ppo_handstand_bounds,
+            bounds,
             previous,
             controller.ppo_handstand_slew,
             position,
@@ -284,6 +344,7 @@ class PPOHandstandDeployConfig(CustomConfig):
         target = torch.tensor([motor.q for motor in command.motor_cmd[:12]])
         target = target[deploy_utility.UNITREE_TO_QGYM_JOINT_IDX]
         controller.ppo_handstand_previous_target = target
+        controller.ppo_handstand_pitch_blend = controller.ppo_handstand_next_pitch_blend
         if controller.ppo_handstand_phase == "launch":
             controller.ppo_handstand_active = True
             self._phase(controller, "policy")

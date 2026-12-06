@@ -94,6 +94,9 @@ def setup_actor(run_name=None, deploy_cfg=None, checkpoint_iteration=-1):
                 ).eval()
                 state = torch.load(checkpoint, map_location="cpu", weights_only=True)
                 actor.load_state_dict(state["actor_state_dict"])
+                deploy_cfg.handstand_pitch_feedback = state.get(
+                    "environment_training_state", {}
+                ).get("handstand_pitch_feedback")
             else:
                 runner = task_registry.make_alg_runner(env, train_cfg)
                 runner.load(str(checkpoint))

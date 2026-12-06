@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -87,7 +88,27 @@ def main():
         raise RuntimeError(
             f"Expected one final phase 2 checkpoint, found {checkpoints}"
         )
-    print(f"[schedule] Finished: {checkpoints[0]}", flush=True)
+    final_checkpoint = checkpoints[0]
+    print(f"[schedule] Finished: {final_checkpoint}", flush=True)
+    video = final_checkpoint.with_suffix(".gif")
+    render = [
+        sys.executable,
+        "-u",
+        str(repo / "scripts" / "render_go2_handstand.py"),
+        str(final_checkpoint),
+        "--output",
+        str(video),
+        "--seed",
+        str(args.seed),
+    ]
+    result = subprocess.run(render, cwd=repo, check=False)
+    if result.returncode:
+        print(
+            "[schedule] MuJoCo render failed. Checkpoints are saved. "
+            "Retry the render command on a MuJoCo-capable desktop:",
+            flush=True,
+        )
+        print(shlex.join(render), flush=True)
 
 
 if __name__ == "__main__":

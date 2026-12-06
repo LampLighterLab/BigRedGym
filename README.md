@@ -274,7 +274,7 @@ friction and orientation levels still advance based on standing-start
 hold success. The switch at update 3,100 is independent of those levels,
 and it does not guarantee a five-second hold.
 
-For MoLab, upload `go2-ta-scheduled-curriculum.pyz` to the workspace, pick
+For MoLab, upload `go2-ta-scheduled-curriculum-r2.pyz` to the workspace, pick
 a GPU, and run this Python cell. The archive contains the source checkout.
 
 ```python
@@ -282,7 +282,7 @@ import subprocess as _subprocess
 import sys as _sys
 
 _subprocess.run(
-    [_sys.executable, "go2-ta-scheduled-curriculum.pyz", "--schedule", "--background"],
+    [_sys.executable, "go2-ta-scheduled-curriculum-r2.pyz", "--schedule", "--background"],
     check=True,
 )
 ```
@@ -292,7 +292,19 @@ The run prints one training log and a checkpoint root. Check the log for
 counter starts at 1 again, so add 3,100 to get the absolute update number.
 Evaluate saved phase-two checkpoints using the same pitch feedback and
 compare 0.5-second and five-second continuous holds on standing starts.
-The pitch feedback in this PR is available in simulation.
+The launcher attempts to render a MuJoCo GIF beside the final checkpoint.
+To render any checkpoint on demand from the project environment:
+
+```bash
+PYTHONPATH=. uv run --frozen python scripts/render_go2_handstand.py \
+  "logs/go2handstand/<phase-two-run>/model_6000.pt" --output model_6000.gif
+```
+
+The renderer uses MuJoCo CPU and reads pitch feedback settings directly
+from the checkpoint. The GIF opens in a browser and can be downloaded from
+MoLab. If the runtime cannot open a headless graphics context, the schedule
+keeps the checkpoints and prints the command to rerun the render on a
+machine with MuJoCo graphics support.
 
 #### Continue model 2400 with recorded catch resets
 
@@ -360,8 +372,8 @@ The launcher reads only the iteration 3100 checkpoint from the results ZIP.
 It restores the optimizer and adds 1,000 updates with catch-state replay.
 Use `--mode catch-replay` for the matched control without pitch feedback.
 To evaluate a checkpoint with either configuration, add `--evaluate`.
-The assistance is part of the simulation action path. A hardware build
-would need the same feedback, contact gating, and command guard.
+New feedback checkpoints store the action profile. The Go2 exporter and
+deployment runner pick it up automatically. See [deployment](README_DEPLOY.md).
 
 For a quiet-catch experiment, add `--handstand-quiet-catch` to the transfer
 command. It adds a continuous reward for low angular rates, low front-foot

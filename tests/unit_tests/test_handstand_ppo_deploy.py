@@ -112,3 +112,39 @@ def test_stale_or_unsettled_maneuver_cannot_launch(runner):
     observe(6.01, speed=0.4)
     with pytest.raises(ValueError, match="stationary crouch"):
         impl.prepare_action(c)
+
+
+def test_supported_pitch_feedback_uses_same_snapshot_and_commits_on_write(runner):
+    impl, c, _, _, publish = runner
+    c.cfg.handstand_pitch_feedback = {
+        "start_deg": 12.0,
+        "full_deg": 4.0,
+        "ramp_s": 0.1,
+        "kp": 0.16,
+        "kd": 0.04,
+        "max_rad": 0.025,
+    }
+    impl.initialize_controller(c)
+    position = c.cfg.default_dof_pos.clone()
+    position[[1, 4]] = -0.9
+    position[[2, 5]] = -1.0
+    c.ppo_handstand_phase = "policy"
+    c.ppo_handstand_previous_target = position.clone()
+    c.last_lowstate_received_time = 1.0
+    msg = SimpleNamespace(
+        tick=1000,
+        motor_state=[
+            SimpleNamespace(q=float(q), dq=0.0)
+            for q in position[QGYM_TO_UNITREE_JOINT_IDX]
+        ],
+        imu_state=SimpleNamespace(
+            quaternion=[2**-0.5, 0.0, 2**-0.5, 0.0], gyroscope=[0.0, 2.0, 0.0]
+        ),
+        foot_force=[60, 60, 0, 0],
+    )
+    assert lowstate_to_obs(c, msg).shape == (42,)
+    target = publish(position - c.cfg.default_dof_pos)
+    correction = target - position
+    assert 0 < correction.abs().max() <= 0.002501
+    torch.testing.assert_close(correction[[0, 3, 6, 7, 8, 9, 10, 11]], torch.zeros(8))
+    assert c.ppo_handstand_pitch_blend == pytest.approx(0.1)

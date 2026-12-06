@@ -84,6 +84,9 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
             **(provenance or {}),
         },
     }
+    pitch_feedback = getattr(cfg, "handstand_pitch_feedback", None)
+    if pitch_feedback is not None:
+        meta["handstand_pitch_feedback"] = pitch_feedback
     meta_path = os.path.join(out_dir, META_FILE)
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
@@ -122,6 +125,7 @@ def config_from_meta(meta, custom_impl=None):
     # Optional per-bundle timing. Old bundles keep their current defaults.
     cfg.ctrl_freq = meta.get("ctrl_freq", cfg.ctrl_freq)
     cfg.exp_moving_avg = meta.get("exp_moving_avg", cfg.exp_moving_avg)
+    cfg.handstand_pitch_feedback = meta.get("handstand_pitch_feedback")
     cfg.bundle_meta = meta
     cfg.validate()
     return cfg

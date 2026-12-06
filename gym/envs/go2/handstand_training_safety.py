@@ -2,7 +2,7 @@
 
 import torch
 
-from gym.envs.go2.handstand_command_limits import feasible_target_bounds
+from gym.utils.joint_target_limits import feasible_target_bounds
 
 
 class HandstandTrainingSafety:
