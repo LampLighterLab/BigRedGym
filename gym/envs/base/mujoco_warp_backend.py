@@ -344,6 +344,18 @@ class MuJocoWarpBackend(MuJocoBackendBase):
             mjw.forward(self._m, self._d)
         self._sync_assembled_states()
 
+    def refresh_reset_contact_forces(self, ids: torch.Tensor) -> None:
+        """Publish forces for selected restored poses without integrating time."""
+        previous = self._cfrc_t.clone()
+        with self._wp_ctx:
+            mjw.rne_postconstraint(self._m, self._d)
+        selected = self._cfrc_t[ids]
+        self._cfrc_t.copy_(previous)
+        self._cfrc_t[ids] = selected
+        self._contact_forces_t[ids] = selected.index_select(
+            1, self._canonical_to_native_body
+        )[..., 3:6]
+
     def set_all_root_states(self) -> None:
         if not self._has_free_joint:
             return
