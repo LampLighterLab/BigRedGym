@@ -236,3 +236,31 @@ def test_catch_replay_preserves_geometry_and_cannot_promote(monkeypatch):
     env._catch_recorded.zero_()
     env._score_quiet_catch()
     assert env.catch_pairs_buffered == 16
+
+
+def test_replay_only_preserves_recorded_state_without_changing_reward(monkeypatch):
+    env = quiet_catch_task()
+    env.cfg.robustness.quiet_catch = False
+    env.cfg.robustness.catch_replay = True
+    env._head_contact = torch.zeros_like(env._primary_reset)
+    env._init_quiet_catch()
+    assert env.catch_replay_enabled and not env.quiet_catch
+    assert env._catch_replay_fraction == 0.20
+    env._primary_reset[0] = True
+    env.episode_length_buf[0] = 2
+    env.root_states[0, 7:10] = torch.tensor([0.1, 0.2, 0.3])
+    env._applied_target[0] = 0.25
+    expected = env._catch_state()[0].clone()
+    env._previous_catch_state[0] = expected
+    env._record_catch()
+    assert env.catch_pairs_buffered == 1
+    for _ in range(15):
+        env._store_catch_pairs(torch.tensor([0]))
+    env.root_states.zero_()
+    env._applied_target.zero_()
+    monkeypatch.setattr(torch, "rand", lambda *args, **kwargs: torch.zeros(1))
+    env._mix_catch_resets(torch.tensor([True]))
+    assert env._catch_replay[0] and not env._primary_reset[0]
+    torch.testing.assert_close(env.root_states[0], expected[:13])
+    torch.testing.assert_close(env._catch_reset_target[0], expected[-12:])
+    assert env._reward_handstand_quiet_catch()[0] == 0

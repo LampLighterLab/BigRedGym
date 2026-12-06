@@ -69,13 +69,13 @@ class Go2Handstand(
 
     def reset_to_handstand(self, reset_mask):
         super().reset_to_handstand(reset_mask)
-        if self.quiet_catch:
+        if self.catch_replay_enabled:
             self._mix_catch_resets(reset_mask)
 
     def _reset_idx(self, reset_mask):
         self._record_handstand_episodes(reset_mask)
         self._reset_stage[reset_mask] = 0
-        if self.quiet_catch:
+        if self.catch_replay_enabled:
             self._catch_replay[reset_mask] = False
             self._catch_recorded[reset_mask] = False
             self._catch_time[reset_mask] = 0
@@ -89,7 +89,7 @@ class Go2Handstand(
         target = self.dof_pos.index_select(
             1, self.actuated_dof_indices
         ) - self.default_dof_pos.index_select(1, self.actuated_dof_indices)
-        if self.quiet_catch:
+        if self.catch_replay_enabled:
             replay = reset_mask & self._catch_replay
             target[replay] = self._catch_reset_target[replay]
             self._catch_bonus_paid[reset_mask] = self._catch_replay[reset_mask]
@@ -115,7 +115,7 @@ class Go2Handstand(
             self._rear_grounded[reset_mask] = True
             self._rear_touchdowns[reset_mask] = 0
             self._rear_touchdown_cost[reset_mask] = 0
-            if self.quiet_catch:
+            if self.catch_replay_enabled:
                 self._rear_lifted[reset_mask] = self._catch_replay[reset_mask]
                 self._rear_grounded[reset_mask] = ~self._catch_replay[reset_mask]
         if self.robustness_enabled:
@@ -306,7 +306,7 @@ class Go2Handstand(
         calm = torch.exp(-rates[:, 0].square() / 0.6**2 - rates[:, 1].square() / 1.2**2)
         return supported * rear_airborne * clearance * upright * sharing * calm
 
-    def _reward_handstand_balance(self):
+    def _handstand_balance_factors(self):
         s = self.cfg.reward_settings
         load = self._handstand_loads()
         front = load[:, :2]
@@ -324,9 +324,22 @@ class Go2Handstand(
         clearance = (self._rear_clearance().amin(dim=1) / s.balance_clearance).clamp(
             0, 1
         )
-        stable = torch.exp(
-            -self.base_ang_vel.square().sum(dim=1) / s.angular_sigma**2
-            - self.base_lin_vel.square().sum(dim=1) / s.linear_sigma**2
+        angular = self.base_ang_vel.square().sum(dim=1) / s.angular_sigma**2
+        linear = self.base_lin_vel.square().sum(dim=1) / s.linear_sigma**2
+        return (
+            support,
+            sharing,
+            rear_off,
+            vertical,
+            clearance,
+            self._rear_extension().amin(dim=1),
+            angular,
+            linear,
+        )
+
+    def _reward_handstand_balance(self):
+        support, sharing, rear_off, vertical, clearance, extension, angular, linear = (
+            self._handstand_balance_factors()
         )
         return (
             (self.handstand_stage >= 2)
@@ -335,8 +348,8 @@ class Go2Handstand(
             * rear_off
             * vertical
             * clearance
-            * self._rear_extension().amin(dim=1)
-            * stable
+            * extension
+            * torch.exp(-angular - linear)
         )
 
     def _reward_handstand_slip(self):
@@ -349,10 +362,12 @@ class Go2Handstand(
         self._update_handstand_hold()
         if self.quiet_catch:
             self._score_quiet_catch()
+        elif self.catch_replay_enabled:
+            self._record_catch()
 
     def _pre_decimation_step(self):
         super()._pre_decimation_step()
-        if self.quiet_catch:
+        if self.catch_replay_enabled:
             self._previous_catch_state.copy_(self._catch_state())
         if self.four_foot_randomization:
             cfg = self.cfg.robustness

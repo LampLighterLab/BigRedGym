@@ -224,7 +224,7 @@ class OnPolicyRunner(BaseRunner):
                 ["curriculum_level", "curriculum_success_rate"],
             )
 
-        if getattr(self.env, "quiet_catch", False):
+        if getattr(self.env, "catch_replay_enabled", False):
             logger.register_category(
                 "catch", self.env, ["catch_pairs_buffered", "catch_replay_resets"]
             )

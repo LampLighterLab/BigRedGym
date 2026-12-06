@@ -41,6 +41,8 @@ class Go2HandstandCfg(Go2Cfg):
             [0.25, 1.35],
         ]
         quiet_catch = False
+        catch_replay = False
+        log_hold_diagnostics = False
         hold_before_push_s = 0.5
         friction_range = [0.25, 1.35]
         crouch_thigh_range = [0.56, 0.92]

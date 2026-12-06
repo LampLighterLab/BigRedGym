@@ -253,6 +253,43 @@ code cell starts training in a separate process and prints the log and
 checkpoint paths. Run the second code cell while training to check progress.
 W&B is disabled in the launcher.
 
+#### Continue model 2400 with recorded catch resets
+
+Upload the versioned package `go2-ta-continue.pyz` and `model_2400.pt` to
+the MoLab workspace. Start one mode at a time on the GPU. Both modes
+restore the actor, critic, and optimizer and run 1,000 additional PPO
+iterations by default. They start new log folders.
+
+```python
+import subprocess as _subprocess
+import sys as _sys
+
+_subprocess.run(
+    [_sys.executable, "go2-ta-continue.pyz", "--checkpoint", "model_2400.pt",
+     "--mode", "catch-replay", "--background"],
+    check=True,
+)
+```
+
+Use `--mode baseline` for ordinary continuation from the same checkpoint
+and seed. Both modes use the original reward. The replay mode records the
+full state and previous PD target just before and at the first supported
+catch within 10° of vertical. After 16 pairs are stored, approximately 20%
+of resets replay those states. Replay episodes are excluded from curriculum
+promotion. The memory buffer refills after restarting a run.
+
+The training log reports mean best standing-start hold and five-second
+success, plus interruptions by the weakest balance factor or explicit
+stop condition. At those interruptions it reports mean front-foot load,
+front-foot speed, rear-foot clearance, and torso angular speed.
+
+Compare checkpoints from the same additional iteration under both modes.
+Use the same launcher with `--evaluate --checkpoint /path/to/model_XXXX.pt`
+to write a standing-start evaluation CSV with 0.5-second and 5-second pass
+counts. Stage 0 is deterministic. Add `--eval-level 1 --seed 42` for matched
+mildly randomized standing starts. For a checkout, use
+`python scripts/train_go2_ta.py` with the same arguments.
+
 For a quiet-catch experiment, add `--handstand-quiet-catch` to the transfer
 command. It adds a continuous reward for low angular rates, low front-foot
 slip and even front-foot loading while the rear feet are clear. The first

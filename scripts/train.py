@@ -122,6 +122,16 @@ def make_train_parser():
         action="store_true",
         help="Reward stable catches and replay capture states during transfer.",
     )
+    parser.add_argument(
+        "--continue-from",
+        type=Path,
+        help="Continue from the supplied PPO checkpoint in a new run directory.",
+    )
+    parser.add_argument(
+        "--handstand-catch-replay",
+        action="store_true",
+        help="Mix observed catch-state resets into the fixed-start curriculum.",
+    )
     parser.add_argument("--headless", action="store_true", default=False)
     # wandb
     parser.add_argument("--disable_wandb", action="store_true", default=False)
@@ -191,6 +201,21 @@ def setup(args=None, env_cfg=None, train_cfg=None):
         startup.contact_friction_range = [0.75, 0.75]
         startup.link_mass_scale_range = None
         env_cfg.domain_randomization.episode.scale_ranges = {}
+
+    continue_from = getattr(args, "continue_from", None)
+    catch_replay = getattr(args, "handstand_catch_replay", False)
+    if continue_from is not None:
+        if args.resume or args.original_cfg or args.load_run is not None:
+            raise ValueError("--continue-from selects a checkpoint directly")
+        if not continue_from.is_file():
+            raise FileNotFoundError(continue_from)
+    if catch_replay and not reset_curriculum:
+        raise ValueError(
+            "--handstand-catch-replay requires --handstand-reset-curriculum"
+        )
+    if reset_curriculum:
+        env_cfg.robustness.catch_replay = catch_replay
+        env_cfg.robustness.log_hold_diagnostics = continue_from is not None
 
     if getattr(args, "handstand_capture_reward", False) or transfer:
         if not four_foot:
@@ -284,6 +309,17 @@ def setup(args=None, env_cfg=None, train_cfg=None):
         randomize_episode_counters(env)
 
     policy_runner = task_registry.make_alg_runner(env, train_cfg)
+    if continue_from is not None:
+        policy_runner.load(str(continue_from))
+        if getattr(env, "log_hold_diagnostics", False):
+            # Preserve level and training state, but start a fresh measured batch.
+            env._curriculum_episodes = 0
+            env._curriculum_successes = 0
+            env._curriculum_passes = 0
+        print(
+            f"Continuing from iteration {policy_runner.it} in {continue_from}",
+            flush=True,
+        )
 
     local_code_save_helper.save_local_files_to_logs(
         train_cfg.log_dir,

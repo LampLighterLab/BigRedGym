@@ -7,7 +7,11 @@ class HandstandQuietCatch:
     def _init_quiet_catch(self):
         robust = getattr(self.cfg, "robustness", None)
         self.quiet_catch = getattr(robust, "quiet_catch", False)
-        if not self.quiet_catch:
+        self.catch_replay_enabled = self.quiet_catch or getattr(
+            robust, "catch_replay", False
+        )
+        self._catch_replay_fraction = 0.25 if self.quiet_catch else 0.20
+        if not self.catch_replay_enabled:
             return
 
         self._catch_time = torch.zeros_like(self._hold_time)
@@ -27,9 +31,11 @@ class HandstandQuietCatch:
     def _catch_state(self):
         root = self.root_states.clone()
         root[:, :3] -= self.env_origins
-        return torch.cat((root, self.dof_pos, self.dof_vel, self._applied_target), dim=1)
+        return torch.cat(
+            (root, self.dof_pos, self.dof_vel, self._applied_target), dim=1
+        )
 
-    def _score_quiet_catch(self):
+    def _record_catch(self):
         loads = self._handstand_loads()
         front = loads[:, :2]
         front_min = front.amin(dim=1)
@@ -41,6 +47,26 @@ class HandstandQuietCatch:
             & ~self.terminated
             & ~self.timed_out
         )
+        replay_candidate = captured
+        if not self.quiet_catch:
+            # Replay high, loaded catches from the standing-start policy.
+            replay_candidate = captured & ~self._head_contact
+            replay_candidate &= self.projected_gravity[:, 0] >= 0.98480775  # cos(10°)
+        fresh = (
+            replay_candidate
+            & self._primary_reset
+            & ~self._catch_recorded
+            & (self.episode_length_buf > 1)
+        )
+        self._catch_recorded |= fresh
+        ids = fresh.nonzero(as_tuple=True)[0]
+        if ids.numel():
+            self._store_catch_pairs(ids)
+
+        return captured, front, front_min
+
+    def _score_quiet_catch(self):
+        captured, front, front_min = self._record_catch()
         slip_sq = self._rigid_body_lin_vel[:, self.feet_indices[:2], :2].square()
         slip_sq = slip_sq.sum(dim=2).amax(dim=1)
         roll, pitch = self.base_ang_vel[:, :2].unbind(dim=1)
@@ -56,21 +82,14 @@ class HandstandQuietCatch:
         # The runner scales reward rates by dt. The first catch earns one unit.
         self._quiet_catch_reward[:] = quality + first.float() / self.dt
 
-        fresh = (
-            captured & self._primary_reset & ~self._catch_recorded
-            & (self.episode_length_buf > 1)
-        )
-        self._catch_recorded |= fresh
-        ids = fresh.nonzero(as_tuple=True)[0]
-        if ids.numel():
-            self._store_catch_pairs(ids)
-
     def _store_catch_pairs(self, ids):
         capacity = len(self._catch_bank)
         if ids.numel() > capacity:
             ids = ids[torch.randperm(ids.numel(), device=self.device)[:capacity]]
         count = ids.numel()
-        slots = (self._catch_cursor + torch.arange(count, device=self.device)) % capacity
+        slots = (
+            self._catch_cursor + torch.arange(count, device=self.device)
+        ) % capacity
         self._catch_bank[slots, 0] = self._previous_catch_state[ids]
         self._catch_bank[slots, 1] = self._catch_state()[ids]
         self._catch_cursor = (self._catch_cursor + count) % capacity
@@ -79,20 +98,24 @@ class HandstandQuietCatch:
     def _mix_catch_resets(self, reset_mask):
         if self.catch_pairs_buffered < 16:
             return
-        # Keep 75% of resets on the primary, four-foot distribution in expectation.
         draw = torch.rand(self.num_envs, device=self.device)
-        ids = (reset_mask & (draw < 0.25)).nonzero(as_tuple=True)[0]
+        ids = (reset_mask & (draw < self._catch_replay_fraction)).nonzero(
+            as_tuple=True
+        )[0]
         if not ids.numel():
             return
-        slots = torch.randint(self.catch_pairs_buffered, (ids.numel(),), device=self.device)
+        slots = torch.randint(
+            self.catch_pairs_buffered, (ids.numel(),), device=self.device
+        )
         phase = torch.randint(2, (ids.numel(),), device=self.device)
         root, pos, vel, target = self._catch_bank[slots, phase].split(
             (13, self.num_dof, self.num_dof, self.dof_pos_target.shape[1]), dim=1
         )
-        # Preserve the contact geometry and perturb only the recorded velocities.
-        root[:, 7:10] += (2 * torch.rand_like(root[:, 7:10]) - 1) * 0.05
-        root[:, 10:13] += (2 * torch.rand_like(root[:, 10:13]) - 1) * 0.15
-        vel += (2 * torch.rand_like(vel) - 1) * 0.10
+        if self.quiet_catch:
+            # Legacy quiet-catch profile perturbs the recorded velocities.
+            root[:, 7:10] += (2 * torch.rand_like(root[:, 7:10]) - 1) * 0.05
+            root[:, 10:13] += (2 * torch.rand_like(root[:, 10:13]) - 1) * 0.15
+            vel += (2 * torch.rand_like(vel) - 1) * 0.10
         self.root_states[ids] = root
         self.dof_pos[ids] = pos
         self.dof_vel[ids] = vel

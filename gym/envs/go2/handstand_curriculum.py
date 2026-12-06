@@ -74,6 +74,13 @@ class HandstandCurriculum:
             self.num_envs, dtype=torch.bool, device=self.device
         )
         self._episode_active = torch.zeros_like(self._primary_reset)
+        robust = getattr(self.cfg, "robustness", None)
+        self.log_hold_diagnostics = getattr(robust, "log_hold_diagnostics", False)
+        if self.log_hold_diagnostics:
+            self._drop_counts = torch.zeros(11, device=self.device)
+            self._drop_measures = torch.zeros(4, device=self.device)
+            self._completed_hold_s = torch.zeros((), device=self.device)
+            self._completed_five_s = torch.zeros((), device=self.device)
         self._curriculum_pitch = torch.tensor(c.pitch_degrees, device=self.device)
         self._curriculum_tilt = torch.tensor(c.tilt_noise_degrees, device=self.device)
         self._curriculum_velocity = torch.tensor(
@@ -93,6 +100,9 @@ class HandstandCurriculum:
             & (self.terminated | self.timed_out)
         )
         self._curriculum_episodes += int(eligible.sum().item())
+        if getattr(self, "log_hold_diagnostics", False):
+            self._completed_hold_s += (self._best_hold * eligible).sum()
+            self._completed_five_s += (eligible & (self._best_hold >= 5 - 1e-5)).sum()
         hold_seconds = c.hold_seconds
         if getattr(self, "four_foot_randomization", False):
             hold_seconds = self.cfg.robustness.hold_seconds_by_level[
@@ -114,6 +124,8 @@ class HandstandCurriculum:
             f"episodes={self._curriculum_episodes}",
             flush=True,
         )
+        if getattr(self, "log_hold_diagnostics", False):
+            self._report_hold_diagnostics()
         self._curriculum_episodes = self._curriculum_successes = 0
         if (
             self._curriculum_passes >= c.required_batches
@@ -136,8 +148,86 @@ class HandstandCurriculum:
         )
         if getattr(self, "fixed_shape_reset_curriculum", False):
             held &= ~self._head_contact
+        if getattr(self, "log_hold_diagnostics", False):
+            self._record_hold_drop(held)
         self._hold_time[:] = torch.where(held, self._hold_time + self.dt, 0.0)
         self._best_hold[:] = torch.maximum(self._best_hold, self._hold_time)
+
+    def _record_hold_drop(self, held):
+        # Diagnose interruptions on eligible standing starts only. A hard stop,
+        # head contact, or timeout takes priority over a weak balance factor.
+        dropped = (self._hold_time > 0) & ~held & self._primary_reset
+        dropped &= self._reset_level == self.curriculum_level
+        support, sharing, rear, upright, clearance, extension, angular, linear = (
+            self._handstand_balance_factors()
+        )
+        factors = torch.stack(
+            (
+                support,
+                sharing,
+                rear,
+                upright,
+                clearance,
+                extension,
+                torch.exp(-angular),
+                torch.exp(-linear),
+            ),
+            dim=1,
+        )
+        reason = factors.argmin(dim=1)
+        reason = torch.where(self._head_contact, 8, reason)
+        reason = torch.where(self.terminated, 9, reason)
+        reason = torch.where(self.timed_out, 10, reason)
+        self._drop_counts.scatter_add_(0, reason, dropped.to(self._drop_counts.dtype))
+        loads = self._handstand_loads()[:, :2].amin(dim=1)
+        slip = (
+            self._rigid_body_lin_vel[:, self.feet_indices[:2], :2]
+            .norm(dim=2)
+            .amax(dim=1)
+        )
+        clearance_m = self._rear_clearance().amin(dim=1)
+        angular_rad_s = self.base_ang_vel.norm(dim=1)
+        measures = torch.stack((loads, slip, clearance_m, angular_rad_s), dim=1)
+        self._drop_measures.add_(torch.where(dropped[:, None], measures, 0).sum(dim=0))
+
+    def _report_hold_diagnostics(self):
+        names = (
+            "front_load",
+            "load_sharing",
+            "rear_contact",
+            "tilt",
+            "rear_clearance",
+            "rear_extension",
+            "angular_velocity",
+            "linear_velocity",
+            "head_contact",
+            "terminated",
+            "timeout",
+        )
+        counts = self._drop_counts.int().tolist()
+        total = sum(counts)
+        means = (self._drop_measures / max(1, total)).tolist()
+        mean_hold = float(self._completed_hold_s) / self._curriculum_episodes
+        five_s = float(self._completed_five_s) / self._curriculum_episodes
+        reasons = " ".join(
+            f"{name}={count}" for name, count in zip(names, counts) if count
+        )
+        print(
+            f"[handstand hold] mean_best_s={mean_hold:.3f} success_5s={five_s:.1%} "
+            f"drop_count={total} {reasons or 'no_interruptions'}",
+            flush=True,
+        )
+        if total:
+            print(
+                f"[handstand hold drop] front_min_bw={means[0]:.3f} "
+                f"front_speed_m_s={means[1]:.3f} rear_clearance_m={means[2]:.3f} "
+                f"angular_rad_s={means[3]:.3f}",
+                flush=True,
+            )
+        self._drop_counts.zero_()
+        self._drop_measures.zero_()
+        self._completed_hold_s.zero_()
+        self._completed_five_s.zero_()
 
     def reset_to_handstand(self, reset_mask):
         """Sample a pose, rotate its leg geometry, and place front feet at terrain."""
