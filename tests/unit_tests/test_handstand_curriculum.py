@@ -357,3 +357,40 @@ def test_reset_curriculum_starts_fixed_then_varies_friction_and_pose():
         assert torch.count_nonzero(env.dof_vel) == 0
     finally:
         backend.close()
+
+
+def test_pitch_feedback_is_bounded_and_gated_by_support(env):
+    env.cfg.robustness.pitch_feedback = True
+    env._init_pitch_feedback()
+    env._head_contact.zero_()
+    env.contact_forces.zero_()
+    env.contact_forces[:, env.feet_indices[:2], 2] = 50.0
+    original = env.dof_pos_target.clone()
+
+    env.projected_gravity[:] = torch.tensor([0.0, 0.0, -1.0])
+    env.base_ang_vel[:, 1] = 2.0
+    env._apply_pitch_feedback()
+    torch.testing.assert_close(env.dof_pos_target, original)
+
+    env.projected_gravity[:] = torch.tensor([1.0, 0.0, 0.0])
+    env._apply_pitch_feedback()
+    forward = env.dof_pos_target - original
+    assert torch.count_nonzero(forward) > 0
+    assert forward.abs().max() <= env.cfg.robustness.pitch_feedback_max_rad + 1e-7
+    unused = [i for i in range(12) if i not in env._pitch_actuators]
+    assert torch.count_nonzero(forward[:, unused]) == 0
+    assert env._pitch_blend.max() <= env.dt / env.cfg.robustness.pitch_feedback_ramp_s
+
+    env.dof_pos_target.copy_(original)
+    env._pitch_blend.zero_()
+    env.base_ang_vel[:, 1] = -2.0
+    env._apply_pitch_feedback()
+    torch.testing.assert_close(
+        env.dof_pos_target - original, -forward, atol=1e-7, rtol=1e-5
+    )
+
+    env.dof_pos_target.copy_(original)
+    env.contact_forces[:, env.feet_indices[0], 2] = 0.0
+    env._apply_pitch_feedback()
+    torch.testing.assert_close(env.dof_pos_target, original)
+    assert env._pitch_blend.count_nonzero() == 0

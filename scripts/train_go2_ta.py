@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import mkdtemp
 from zipfile import ZipFile, is_zipfile
 
 
@@ -25,15 +26,39 @@ def trainer_source(workspace):
     return Path(__file__).resolve().parents[1]
 
 
+def checkpoint_from_zip(result_zip, repo):
+    """Extract only the intended checkpoint, regardless of its ZIP directory."""
+    with ZipFile(result_zip) as archive:
+        members = [
+            entry
+            for entry in archive.infolist()
+            if not entry.is_dir() and Path(entry.filename).name == "model_3100.pt"
+        ]
+        if len(members) != 1:
+            raise ValueError(f"Expected one model_3100.pt in {result_zip}")
+        target = Path(mkdtemp(prefix="checkpoint-", dir=repo)) / "model_3100.pt"
+        with archive.open(members[0]) as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+    print(f"Loaded input archive: {result_zip}", flush=True)
+    return target
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--device", choices=("cpu", "cuda:0"), default="cuda:0")
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--iterations", type=int, default=1000)
-    parser.add_argument("--checkpoint", type=Path, default=Path("model_2400.pt"))
     parser.add_argument(
-        "--mode", choices=("baseline", "catch-replay"), default="catch-replay"
+        "--checkpoint",
+        type=Path,
+        default=Path("model_3100.pt"),
+        help="A PPO checkpoint or a results ZIP containing model_3100.pt.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("baseline", "catch-replay", "pitch-feedback"),
+        default="pitch-feedback",
     )
     parser.add_argument(
         "--evaluate", action="store_true", help="Evaluate instead of training"
@@ -55,6 +80,8 @@ def main():
         subprocess.run(["nvidia-smi", "-L"], check=True)
 
     repo = trainer_source(args.workspace.resolve())
+    if checkpoint.suffix.lower() == ".zip":
+        checkpoint = checkpoint_from_zip(checkpoint, repo)
     train_script = repo / "scripts" / "train.py"
     if not train_script.is_file():
         raise FileNotFoundError(f"Missing training entry point {train_script}")
@@ -108,8 +135,10 @@ def main():
     ]
 
     command += ["--continue-from", str(checkpoint)]
-    if args.mode == "catch-replay":
+    if args.mode in {"catch-replay", "pitch-feedback"}:
         command.append("--handstand-catch-replay")
+    if args.mode == "pitch-feedback":
+        command.append("--handstand-pitch-feedback")
     if args.evaluate:
         result = repo.parent / "standing_evaluation.csv"
         evaluator = repo / "scripts" / "evaluate_go2_continuation.py"
@@ -129,6 +158,8 @@ def main():
             "--device",
             args.device,
         ]
+        if args.mode == "pitch-feedback":
+            command.append("--pitch-feedback")
         print(f"Evaluation CSV: {result}", flush=True)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")

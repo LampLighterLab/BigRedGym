@@ -42,6 +42,13 @@ class Go2HandstandCfg(Go2Cfg):
         ]
         quiet_catch = False
         catch_replay = False
+        pitch_feedback = False
+        pitch_feedback_start_deg = 12.0
+        pitch_feedback_full_deg = 4.0
+        pitch_feedback_ramp_s = 0.10
+        pitch_feedback_kp = 0.16
+        pitch_feedback_kd = 0.04
+        pitch_feedback_max_rad = 0.025
         log_hold_diagnostics = False
         hold_before_push_s = 0.5
         friction_range = [0.25, 1.35]

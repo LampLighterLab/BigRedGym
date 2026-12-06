@@ -4,12 +4,17 @@ import torch
 
 from gym.envs.go2.go2 import Go2
 from gym.envs.go2.handstand_curriculum import HandstandCurriculum
+from gym.envs.go2.handstand_pitch_feedback import HandstandPitchFeedback
 from gym.envs.go2.handstand_quiet_catch import HandstandQuietCatch
 from gym.envs.go2.handstand_training_safety import HandstandTrainingSafety
 
 
 class Go2Handstand(
-    HandstandTrainingSafety, HandstandQuietCatch, HandstandCurriculum, Go2
+    HandstandPitchFeedback,
+    HandstandTrainingSafety,
+    HandstandQuietCatch,
+    HandstandCurriculum,
+    Go2,
 ):
     @property
     def handstand_stage_obs(self):
@@ -23,6 +28,7 @@ class Go2Handstand(
         self._init_handstand_curriculum()
         self._init_quiet_catch()
         self._init_training_safety()
+        self._init_pitch_feedback()
         robust = getattr(self.cfg, "robustness", None)
         self.robustness_enabled = robust is not None and robust.enabled
         self.four_foot_randomization = self.robustness_enabled and getattr(
@@ -75,6 +81,8 @@ class Go2Handstand(
     def _reset_idx(self, reset_mask):
         self._record_handstand_episodes(reset_mask)
         self._reset_stage[reset_mask] = 0
+        if self.pitch_feedback:
+            self._pitch_blend[reset_mask] = 0
         if self.catch_replay_enabled:
             self._catch_replay[reset_mask] = False
             self._catch_recorded[reset_mask] = False
@@ -389,6 +397,8 @@ class Go2Handstand(
                 self.root_states[pushed, 7:9] += delta
                 self._push_step[pushed] = -1
                 self._backend.set_all_root_states()
+        if self.pitch_feedback:
+            self._apply_pitch_feedback()
         self._apply_training_target()
 
     def _reward_handstand_takeoff_progress(self):

@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--num-envs", type=int, default=32)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--pitch-feedback", action="store_true")
     args = parser.parse_args()
     if not args.checkpoint.is_file():
         parser.error(f"Checkpoint not found: {args.checkpoint}")
@@ -40,6 +41,7 @@ def main():
             "standing_evaluation",
         ]
     )
+    train_args.handstand_pitch_feedback = args.pitch_feedback
     _, runner = setup(train_args)
     runner.load(str(args.checkpoint), load_optimizer=False)
     runner.switch_to_eval()

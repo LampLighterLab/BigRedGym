@@ -132,6 +132,11 @@ def make_train_parser():
         action="store_true",
         help="Mix observed catch-state resets into the fixed-start curriculum.",
     )
+    parser.add_argument(
+        "--handstand-pitch-feedback",
+        action="store_true",
+        help="Add bounded pitch PD feedback to the loaded front legs near upright.",
+    )
     parser.add_argument("--headless", action="store_true", default=False)
     # wandb
     parser.add_argument("--disable_wandb", action="store_true", default=False)
@@ -213,7 +218,13 @@ def setup(args=None, env_cfg=None, train_cfg=None):
         raise ValueError(
             "--handstand-catch-replay requires --handstand-reset-curriculum"
         )
+    pitch_feedback = getattr(args, "handstand_pitch_feedback", False)
+    if pitch_feedback and not reset_curriculum:
+        raise ValueError(
+            "--handstand-pitch-feedback requires --handstand-reset-curriculum"
+        )
     if reset_curriculum:
+        env_cfg.robustness.pitch_feedback = pitch_feedback
         env_cfg.robustness.catch_replay = catch_replay
         env_cfg.robustness.log_hold_diagnostics = continue_from is not None
 

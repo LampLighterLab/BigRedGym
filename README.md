@@ -290,6 +290,38 @@ counts. Stage 0 is deterministic. Add `--eval-level 1 --seed 42` for matched
 mildly randomized standing starts. For a checkout, use
 `python scripts/train_go2_ta.py` with the same arguments.
 
+#### Supported pitch feedback
+
+The pitch-feedback branch layers a small torso-pitch PD correction over
+the PPO joint targets during a supported catch. It uses both front feet's
+loaded geometry to convert the torso correction into front thigh and calf
+offsets. The offset cap is 0.025 rad per joint, with a 100 ms blend ramp.
+The correction drops to zero when bilateral front support is lost or rear
+or head contact is detected. It ramps out when the torso leaves the
+near-upright activation window. The existing
+position, slew, and effort guard receives the final summed targets.
+
+Upload `go2-ta-pitch-feedback.pyz` and the MoLab results ZIP containing
+`model_3100.pt`. Run this cell on a GPU to continue training.
+
+```python
+import subprocess as _subprocess
+import sys as _sys
+
+_subprocess.run(
+    [_sys.executable, "go2-ta-pitch-feedback.pyz", "--checkpoint",
+     "1498839-83-kqo7jDr4.zip", "--mode", "pitch-feedback", "--background"],
+    check=True,
+)
+```
+
+The launcher reads only the iteration 3100 checkpoint from the results ZIP.
+It restores the optimizer and adds 1,000 updates with catch-state replay.
+Use `--mode catch-replay` for the matched control without pitch feedback.
+To evaluate a checkpoint with either configuration, add `--evaluate`.
+The assistance is part of the simulation action path. A hardware build
+would need the same feedback, contact gating, and command guard.
+
 For a quiet-catch experiment, add `--handstand-quiet-catch` to the transfer
 command. It adds a continuous reward for low angular rates, low front-foot
 slip and even front-foot loading while the rear feet are clear. The first

@@ -229,6 +229,13 @@ class OnPolicyRunner(BaseRunner):
                 "catch", self.env, ["catch_pairs_buffered", "catch_replay_resets"]
             )
 
+        if getattr(self.env, "pitch_feedback", False):
+            logger.register_category(
+                "pitch_feedback",
+                self.env,
+                ["pitch_feedback_active_fraction", "pitch_feedback_mean_rad"],
+            )
+
         logger.attach_torch_obj_to_wandb((self.alg.actor, self.alg.critic))
 
     def save(self):
