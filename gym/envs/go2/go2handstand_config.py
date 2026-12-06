@@ -89,8 +89,6 @@ class Go2HandstandCfg(Go2Cfg):
         dof_pos_target = 12 * [1.5]
 
     class reward_settings(Go2Cfg.reward_settings):
-        quiet_top_angle_deg = 5.0
-        quiet_top_rate_rad_s = 0.6
         handstand_joint_margin_rad = 0.05
         handstand_joint_limit_tolerance_rad = 0.01
         lean_share_sigma = 0.25

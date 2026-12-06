@@ -1,6 +1,5 @@
 """Handstand rewards distinguish support and held sequences from exploits."""
 
-import math
 from types import SimpleNamespace
 
 import pytest
@@ -237,28 +236,3 @@ def test_catch_replay_preserves_geometry_and_cannot_promote(monkeypatch):
     env._catch_recorded.zero_()
     env._score_quiet_catch()
     assert env.catch_pairs_buffered == 16
-
-
-def test_quiet_top_rewards_low_angular_velocity_only_with_upright_support():
-    env = task()
-    env._head_contact = torch.zeros(1, dtype=torch.bool)
-    assert env._reward_handstand_quiet_top().item() == pytest.approx(1)
-    for axis in range(3):
-        env.base_ang_vel.zero_()
-        env.base_ang_vel[0, axis] = 1.2
-        assert env._reward_handstand_quiet_top().item() == pytest.approx(math.exp(-4))
-
-    env.base_ang_vel.zero_()
-    tilt = math.radians(6)
-    env.projected_gravity[0] = torch.tensor([math.cos(tilt), 0, -math.sin(tilt)])
-    assert env._reward_handstand_quiet_top().item() == 0
-
-    env.projected_gravity[0] = torch.tensor([1.0, 0.0, 0.0])
-    env.contact_forces[0, 0, 2] = 0
-    assert env._reward_handstand_quiet_top().item() == 0
-    env.contact_forces[0, 0, 2] = 49.05
-    env.contact_forces[0, 2, 2] = 10
-    assert env._reward_handstand_quiet_top().item() == 0
-    env.contact_forces[0, 2, 2] = 0
-    env._head_contact[0] = True
-    assert env._reward_handstand_quiet_top().item() == 0

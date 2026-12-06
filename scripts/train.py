@@ -187,7 +187,6 @@ def setup(args=None, env_cfg=None, train_cfg=None):
 
     if reset_curriculum:
         env_cfg.robustness.reset_curriculum = True
-        train_cfg.critic.reward.weights.handstand_quiet_top = 2.0
         startup = env_cfg.domain_randomization.startup
         startup.contact_friction_range = [0.75, 0.75]
         startup.link_mass_scale_range = None

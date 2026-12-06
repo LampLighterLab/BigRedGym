@@ -1,7 +1,5 @@
 """Staged front-foot handstand primitives; all positive rewards are bounded."""
 
-import math
-
 import torch
 
 from gym.envs.go2.go2 import Go2
@@ -307,22 +305,6 @@ class Go2Handstand(
         rates = self.base_ang_vel
         calm = torch.exp(-rates[:, 0].square() / 0.6**2 - rates[:, 1].square() / 1.2**2)
         return supported * rear_airborne * clearance * upright * sharing * calm
-
-    def _reward_handstand_quiet_top(self):
-        settings = self.cfg.reward_settings
-        gravity_limit = math.cos(math.radians(settings.quiet_top_angle_deg))
-        tilt_error = 1 - self.projected_gravity[:, 0]
-        upright = (1 - tilt_error / (1 - gravity_limit)).clamp(0, 1)
-        loads = self._handstand_loads()
-        supported = (
-            (loads[:, :2].amin(dim=1) >= 0.08)
-            & (loads[:, 2:].amax(dim=1) <= 0.025)
-            & (self._rear_clearance().amin(dim=1) >= 0.08)
-            & ~self._head_contact
-        )
-        angular_speed_squared = self.base_ang_vel.square().sum(dim=1)
-        calm = torch.exp(-angular_speed_squared / settings.quiet_top_rate_rad_s**2)
-        return upright * supported * calm
 
     def _reward_handstand_balance(self):
         s = self.cfg.reward_settings

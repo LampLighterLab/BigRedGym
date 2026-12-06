@@ -247,24 +247,11 @@ Promotion uses the transfer profile's completed-episode hold criterion. A
 head contact interrupts the qualifying hold and incurs the training penalty.
 It leaves the episode active unless another termination condition applies.
 
-The fixed-start profile also rewards low torso angular velocity within
-five degrees of inverted vertical when both front feet are loaded, the
-rear feet are clear, and the head is free of contact. This adds a reward
-at the top while preserving the kick-up terms and strict hold criterion.
-
-For the single-file MoLab workflow, upload `go2-ta-train-quiet-top.pyz` and
-run this Python cell on a GPU. The archive includes the Python launcher and
-its source checkout. It prints the log and checkpoint paths and keeps W&B disabled.
-
-```python
-import subprocess as _subprocess
-import sys as _sys
-
-_subprocess.run(
-    [_sys.executable, "go2-ta-train-quiet-top.pyz", "--background"],
-    check=True,
-)
-```
+Open `notebooks/go2_reset_curriculum.ipynb` in MoLab, upload the matching
+`go2-reset-curriculum-source.zip` beside it, and select a GPU. The first
+code cell starts training in a separate process and prints the log and
+checkpoint paths. Run the second code cell while training to check progress.
+W&B is disabled in the launcher.
 
 For a quiet-catch experiment, add `--handstand-quiet-catch` to the transfer
 command. It adds a continuous reward for low angular rates, low front-foot
