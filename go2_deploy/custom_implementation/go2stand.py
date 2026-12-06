@@ -68,7 +68,7 @@ class Go2StandBase(CustomConfig):
         projected_gravity = 1.0
         dof_pos_obs = 4 * [1.0472, 2.53075, 0.94247]  # scaling.dof_pos_meas
         dof_vel = 4 * [2.0, 2.0, 4.0]
-        dof_pos_target = 4 * [0.1, 0.2, 0.2]
+        dof_pos_target = 4 * [0.2, 0.4, 0.4]
         go2stand_command = 1.0
 
     def get_custom_buffers_dict(self):

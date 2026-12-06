@@ -827,7 +827,15 @@ class Go2StandCfg(Go2Cfg):
         # of output swings a thigh over a radian -- with init_noise_std = 1.0
         # the untrained policy's exploration noise alone destroys the pose on
         # the first step. Balance needs finer authority than locomotion.
-        dof_pos_target = 4 * [0.1, 0.2, 0.2]
+        #
+        # DOUBLED from 4 * [0.1, 0.2, 0.2] for the course actuator. Those
+        # values were tuned at kp 60, where one unit of thigh output is 12 Nm;
+        # at the course deploy's kp 30 it was 6 Nm, and the deploy's 95 ms
+        # moving average filters the per-step exploration noise further. The
+        # first 100 Hz / kp 30 run learned to hold at a fraction of the 40 Hz
+        # runs' pace (3 s episodes at iteration 1600 vs 10 s by 500). Doubled,
+        # a unit of output is the same torque it was at kp 60.
+        dof_pos_target = 4 * [0.2, 0.4, 0.4]
 
 
 class Go2StandRunnerCfg(Go2RunnerCfg):

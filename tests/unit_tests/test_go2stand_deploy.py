@@ -242,7 +242,8 @@ def test_balance_is_the_network_clipped_like_training(kick):
     balance = torch.tensor([1.0, -1.0] + 10 * [100.0])
     out = kick(_obs(kick, 1.01, gravity=_handstand_gravity()), balance)
     offset = out * kick.action_scale
-    assert offset[:2].tolist() == pytest.approx([0.1, -0.2])
+    scale = Go2StandCfg.scaling.dof_pos_target
+    assert offset[:2].tolist() == pytest.approx([scale[0], -scale[1]])
     assert offset[2:].max().item() == pytest.approx(
         Go2StandCfg.control.max_dof_pos_target
     )
