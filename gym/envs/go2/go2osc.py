@@ -274,6 +274,21 @@ class Go2Osc(Go2):
         error = self.measured_grf - self.reward_target_grf
         return -torch.mean(error**2, dim=1)
 
+    def _reward_force_vertical_support(self):
+        # Redistribute a body-weight budget using the command's stance envelope.
+        # Fade support in when all feet are near swing instead of dividing by
+        # a vanishing envelope and asking one near-swing foot for full load.
+        envelope = self.reward_target_grf
+        # Above the fade-in threshold, preserve the commanded peak relative
+        # to nominal. The command used for this interval must precede resampling.
+        stance = (-self._force_profile_phase().sin()).clamp_min(0)
+        target = envelope / stance.sum(dim=1, keepdim=True).clamp_min(0.5)
+        target = target / self.cfg.osc.amplitude
+        error = self.measured_grf - target
+        return -2 * F.huber_loss(
+            error, torch.zeros_like(error), delta=0.25, reduction="none"
+        ).mean(dim=1)
+
     def _reward_force_forward_tracking(self):
         force = _heading_horizontal_force(self)[:, :, 0]
         target = forward_force_target(self.phase, self.reward_phase_frequency)

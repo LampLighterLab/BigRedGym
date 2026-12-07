@@ -73,7 +73,7 @@ def heading_from_quaternion(quaternion):
 
 
 def measured_force_vector(env):
-    """Four measured foot forces in the target's heading frame, in body weights."""
+    """Four measured foot forces in the robot's heading frame, in body weights."""
     weight = 9.81 * env._backend.link_mass[0].sum()
     world = (env.contact_forces[0, env.feet_indices] / weight).clamp(-3.0, 3.0)
     heading = heading_from_quaternion(env.base_quat[0])
@@ -86,6 +86,39 @@ def measured_force_vector(env):
         ),
         dim=-1,
     )
+
+
+def force_diagnostics(trace, dt, contact_threshold=0.05):
+    measured = torch.tensor(trace["measured_force_vector"])
+    vertical_target = torch.tensor(trace["target_grf"])
+    forward_target = torch.tensor(trace["target_forward_grf"])
+    vertical = measured[:, :, 2]
+    forward = measured[:, :, 0]
+    stance = torch.tensor(trace["phases"]).sin() < 0
+    contact = vertical > contact_threshold
+    denominator = stance.sum(dim=0) + contact.sum(dim=0)
+    contact_f1 = 2 * (stance & contact).sum(dim=0) / denominator.clamp_min(1)
+    support = vertical.sum(dim=1)
+    forward_net = forward.sum(dim=1)
+    vertical_speed = torch.tensor(trace["world_vertical_speed"])
+    return {
+        "contact_threshold_bw": contact_threshold,
+        "contact_f1_per_foot": [
+            score if count else None
+            for score, count in zip(contact_f1.tolist(), denominator.tolist())
+        ],
+        "mean_total_vertical_bw": support.mean().item(),
+        "mean_requested_vertical_bw": vertical_target.sum(dim=1).mean().item(),
+        "total_vertical_rmse_to_one_bw": (support - 1).square().mean().sqrt().item(),
+        "world_vertical_speed_rms_m_s": vertical_speed.square().mean().sqrt().item(),
+        "mean_forward_force_bw": forward_net.mean().item(),
+        "mean_requested_forward_bw": forward_target.sum(dim=1).mean().item(),
+        "forward_impulse_error_per_foot_bw_s": (
+            dt * (forward - forward_target).sum(dim=0)
+        ).tolist(),
+        "forward_braking_impulse_bw_s": (dt * (-forward_net).clamp_min(0).sum()).item(),
+        "forward_propulsive_impulse_bw_s": (dt * forward_net.clamp_min(0).sum()).item(),
+    }
 
 
 def plot_trace(trace, path):
@@ -326,6 +359,18 @@ def main():
                         help="Save time series for paired evaluations")
     parser.add_argument("--no-plots", action="store_true")
     parser.add_argument(
+        "--initial-trot", action="store_true",
+        help="Start free-gait playback from coordinated trot phases.",
+    )
+    parser.add_argument(
+        "--oracle-velocity", action="store_true",
+        help="Feed simulated planar velocity to MPC for an estimator ablation.",
+    )
+    parser.add_argument(
+        "--open-loop-impulse", type=float,
+        help="Hold this Go2Osc impulse command in BW·s; requires --no-mpc.",
+    )
+    parser.add_argument(
         "--show-plot",
         action="store_true",
         help="Open plot windows after saving (requires a working graphical display)",
@@ -336,6 +381,10 @@ def main():
         help="Save plots without opening windows (the default)",
     )
     options, playback_args = parser.parse_known_args()
+    if options.initial_trot and options.gait != "free":
+        parser.error("--initial-trot applies to free gait")
+    if options.oracle_velocity and options.no_mpc:
+        parser.error("--oracle-velocity requires MPC")
     if options.policy_command_speed is not None:
         parser.error("--policy-command-speed is obsolete; use --target-speed")
     if not all(
@@ -349,22 +398,36 @@ def main():
     args = get_play_args(
         ["--task", "go2osc", "--device", "cpu", "--num_envs", "1", *playback_args]
     )
+    impulse_task = args.task == "go2osc_impulse"
+    if impulse_task and (options.gait != "trot" or options.target_lateral or options.target_yaw):
+        parser.error("go2osc_impulse requires --gait trot and straight-line targets")
+    if options.open_loop_impulse is not None and (
+        not impulse_task or not options.no_mpc or not math.isfinite(options.open_loop_impulse)
+    ):
+        parser.error("--open-loop-impulse requires go2osc_impulse, --no-mpc and a finite command")
     if not (options.show_plot and not options.no_show_plot and not args.headless):
         import matplotlib
 
         matplotlib.use("Agg")
     if (
-        args.task != "go2osc"
+        args.task not in {"go2osc", "go2osc_impulse"}
         or args.device != "cpu"
         or args.num_envs != 1
         or args.backend != "mujoco"
     ):
-        parser.error("use --task go2osc --device cpu --num_envs 1 --backend mujoco")
+        parser.error("use a Go2Osc task with --device cpu --num_envs 1 --backend mujoco")
     if args.gait is not None:
         parser.error("use --gait on this script rather than passing it to play.py")
 
     env, runner = setup(args)
     try:
+        if impulse_task:
+            env.begin_manual_impulse()
+            if (
+                options.open_loop_impulse is not None
+                and abs(options.open_loop_impulse) > env.cfg.impulse.limit_bw_s
+            ):
+                parser.error("--open-loop-impulse exceeds the trained command limit")
         actor = runner.alg.actor
         if not hasattr(actor, "estimate"):
             raise RuntimeError(
@@ -384,7 +447,7 @@ def main():
             if options.gait == "free"
             else PhaseRateMPC(env, options.gait, options.frequency)
         )
-        if options.gait != "free":
+        if options.gait != "free" and not impulse_task:
             print(
                 "Fixed-gait comparison optimizes forward speed only; "
                 "lateral and yaw targets do not affect its plan."
@@ -393,8 +456,13 @@ def main():
         offsets = None
         if options.gait == "free":
             # setup() initialized the training-time randomized gait controller;
-            # start this comparison from independent phases instead.
-            env.phase[0] = 2 * math.pi * torch.rand_like(env.phase[0])
+            # use the same sampled reference and RNG stream for both starts.
+            initial_phase = 2 * math.pi * torch.rand_like(env.phase[0])
+            if options.initial_trot:
+                initial_phase = initial_phase[0] + env.phase.new_tensor(
+                    GAIT_OFFSETS["trot"]
+                )
+            env.phase[0] = initial_phase.remainder(2 * math.pi)
         else:
             offsets = env.phase.new_tensor(GAIT_OFFSETS[options.gait])
             env.phase[0] = (env.phase[0, 0] + offsets).remainder(2 * math.pi)
@@ -409,8 +477,8 @@ def main():
             options.target_lateral,
             options.target_yaw,
             forward_limits=(lower, upper),
-            lateral_limit=ranges.lin_vel_y,
-            yaw_limit=ranges.yaw_vel,
+            lateral_limit=0.0 if impulse_task else ranges.lin_vel_y,
+            yaw_limit=0.0 if impulse_task else ranges.yaw_vel,
         )
         env._update_oscillator_observations()
         if args.keyboard and not args.headless:
@@ -454,14 +522,24 @@ def main():
             "target_forward_grf": [],
             "phase_rates": [],
             "measured_force_vector": [],
+            "world_vertical_speed": [],
             "target_xy": [initial_xy],
             "actual_xy": [initial_xy],
             "estimated_xy": [initial_xy],
         }
+        impulse_windows = []
+        controller_label = (
+            ("Open-loop impulse" if options.no_mpc else "Velocity-to-impulse control")
+            if impulse_task else f"MPC {'off' if options.no_mpc else 'on'}"
+        )
+        policy_inputs = (
+            "signed impulse, window progress and trot phases"
+            if impulse_task else "shared peak force and signed phase rates"
+        )
         print(
-            f"MPC {'off' if options.no_mpc else 'on'}; gait={options.gait}; "
+            f"{controller_label}; gait={options.gait}; "
             f"target=({targets.forward:.2f}, {targets.lateral:.2f}) m/s, "
-            f"yaw={targets.yaw:.2f} rad/s; policy receives shared peak force and signed phase rates"
+            f"yaw={targets.yaw:.2f} rad/s; policy receives {policy_inputs}"
         )
         try:
             headless_step_limit = round(options.seconds / env.dt)
@@ -479,18 +557,28 @@ def main():
                 tracking_error += (measured - target_vector).square()
                 estimate_error += (estimated_xy[0] - measured[:2]).square()
                 previous_rate = controller.current_rate[0].clone()
-                if not options.no_mpc:
+                if impulse_task:
+                    if env.impulse_step.item() == 0:
+                        if options.no_mpc:
+                            env.set_impulse(options.open_loop_impulse or 0.0)
+                        else:
+                            velocity = measured[0] if options.oracle_velocity else estimated_xy[0, 0]
+                            env.set_velocity_impulse(targets.forward, velocity.item())
+                elif not options.no_mpc:
+                    planner_velocity = (
+                        measured[:2] if options.oracle_velocity else estimated_xy[0]
+                    )
                     if options.gait == "free":
                         rate = controller.plan(
                             env.phase[0],
                             foot_positions(env.dof_pos[0]),
-                            estimated_xy[0],
+                            planner_velocity,
                             measured[2],
                             target_vector,
                             env.phase_frequency[0],
                         )
                     else:
-                        rate = controller.plan(estimated_xy[0], targets.forward)
+                        rate = controller.plan(planner_velocity, targets.forward)
                     controller.set_rate(rate)
                 if options.gait == "free":
                     env.peak_force_command[0] = controller.peak_force_command
@@ -500,6 +588,12 @@ def main():
                     raise RuntimeError("Policy returned nonfinite actions")
                 runner.set_actions(runner.actor_cfg["actions"], actions)
                 env.step()
+                if impulse_task and env.impulse_complete.item() and not env.terminated.item():
+                    impulse_windows.append({
+                        "end_s": (steps + 1) * env.dt,
+                        "command_bw_s": env.completed_command.item(),
+                        "measured_bw_s": env.completed_impulse.item(),
+                    })
                 rates.append(controller.current_rate[0].clone())
                 dt = env.dt
                 target_heading += targets.yaw * dt
@@ -540,6 +634,7 @@ def main():
                 trace["target_forward_grf"].append(env.target_forward_grf[0].tolist())
                 trace["phase_rates"].append(env.phase_frequency[0].tolist())
                 trace["measured_force_vector"].append(measured_force_vector(env).tolist())
+                trace["world_vertical_speed"].append(env.root_states[0, 9].item())
                 trace["target_xy"].append(target_xy.copy())
                 trace["actual_xy"].append(env.root_states[0, :2].tolist())
                 trace["estimated_xy"].append(estimated_xy_world.copy())
@@ -604,12 +699,15 @@ def main():
             print(f"Vertical foot-force RMSE (body weights): {force_rmse.tolist()}")
             forward_rmse = (measured_forces[:, :, 0] - torch.tensor(
                 trace["target_forward_grf"])).square().mean(dim=0).sqrt()
-            print(f"Forward foot-force RMSE (body weights): {forward_rmse.tolist()}")
+            if not impulse_task:
+                print(f"Forward foot-force RMSE (body weights): {forward_rmse.tolist()}")
             if options.summary_json is not None:
                 summary = {
                     "seed": args.seed,
                     "gait": options.gait,
+                    "initial_trot": options.initial_trot or options.gait == "trot",
                     "mpc": not options.no_mpc,
+                    "oracle_velocity": options.oracle_velocity,
                     "requested_seconds": options.seconds if args.headless else None,
                     "elapsed_seconds": steps * env.dt,
                     "terminated": ever_terminated,
@@ -620,11 +718,31 @@ def main():
                     "mean_rate_change_hz": math.sqrt(rate_change / steps),
                     "vertical_force_rmse": force_rmse.tolist(),
                     "forward_force_rmse": forward_rmse.tolist(),
+                    **force_diagnostics(trace, env.dt),
                 }
+                if impulse_task:
+                    error_sq = [
+                        (w["measured_bw_s"] - w["command_bw_s"]) ** 2
+                        for w in impulse_windows
+                    ]
+                    summary.update(
+                        controller="velocity_impulse" if not options.no_mpc else "open_loop",
+                        impulse_windows=impulse_windows,
+                        impulse_rmse_bw_s=(
+                            math.sqrt(sum(error_sq) / len(error_sq)) if error_sq else None
+                        ),
+                    )
+                    for key in (
+                        "forward_force_rmse", "mean_requested_forward_bw",
+                        "forward_impulse_error_per_foot_bw_s",
+                    ):
+                        del summary[key]
                 options.summary_json.parent.mkdir(parents=True, exist_ok=True)
                 options.summary_json.write_text(json.dumps(summary, indent=2) + "\n")
                 print(f"Saved MPC summary: {options.summary_json.resolve()}")
             if options.trace_json is not None:
+                if impulse_task:
+                    trace["impulse_windows"] = impulse_windows
                 options.trace_json.parent.mkdir(parents=True, exist_ok=True)
                 options.trace_json.write_text(json.dumps(trace) + "\n")
             if options.no_plots:
@@ -641,7 +759,8 @@ def main():
             )
             figures.append(plot_gait_contacts(trace, gait_contact_path, options.gait))
             force_plot_path = plot_path.with_name(f"{plot_path.stem}_force_vectors.png")
-            figures.append(plot_force_vectors(trace, force_plot_path))
+            if not impulse_task:
+                figures.append(plot_force_vectors(trace, force_plot_path))
             import matplotlib.pyplot as plt
 
             try:

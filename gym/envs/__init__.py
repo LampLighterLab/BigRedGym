@@ -22,6 +22,7 @@ class_dict = {
     "Go2Trot": ".go2.go2trot",
     "Go2Load": ".go2.go2_load",
     "Go2Osc": ".go2.go2osc",
+    "Go2OscImpulse": ".go2.go2osc_impulse",
 }
 
 config_dict = {
@@ -41,6 +42,7 @@ config_dict = {
     "Go2LoadCfg": ".go2.go2_load_config",
     "Go2FootLoadCfg": ".go2.go2_load_config",
     "Go2OscCfg": ".go2.go2osc_config",
+    "Go2OscImpulseCfg": ".go2.go2osc_config",
 }
 
 runner_config_dict = {
@@ -60,6 +62,7 @@ runner_config_dict = {
     "Go2LoadRunnerCfg": ".go2.go2_load_config",
     "Go2FootLoadRunnerCfg": ".go2.go2_load_config",
     "Go2OscRunnerCfg": ".go2.go2osc_config",
+    "Go2OscImpulseRunnerCfg": ".go2.go2osc_config",
 }
 
 task_dict = {
@@ -99,6 +102,7 @@ task_dict = {
     "go2hipload": ["Go2Load", "Go2LoadCfg", "Go2LoadRunnerCfg"],
     "go2footload": ["Go2Load", "Go2FootLoadCfg", "Go2FootLoadRunnerCfg"],
     "go2osc": ["Go2Osc", "Go2OscCfg", "Go2OscRunnerCfg"],
+    "go2osc_impulse": ["Go2OscImpulse", "Go2OscImpulseCfg", "Go2OscImpulseRunnerCfg"],
 }
 
 

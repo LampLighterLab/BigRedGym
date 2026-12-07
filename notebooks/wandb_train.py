@@ -132,7 +132,7 @@ def _(mo):
     mo.md("""
     ## 1 Setup
     
-    This notebook trains `go2osc` from the `dev-straight-phase2-estimator-sim2real`
+    This notebook trains Go2 policies from the `dev-straight-phase2-estimator-sim2real`
     branch of [sidharthmrao/BigRedGym](https://github.com/sidharthmrao/BigRedGym).
     """)
     return
@@ -285,10 +285,12 @@ def _(mo, wandb_key, subprocess, REPO, ENV):
 @app.cell
 def _():
     # --- edit, run this cell, then **run the next one** --------------------------
-    TASK = "go2osc"
+    TASK = "go2osc_impulse"  # Use go2osc for the waveform baseline.
     DEVICE = "cuda:0"  # specifies which GPU to use - do not edit this line unless you know what this means!
     NUM_ENVS = 512  # 16,384 rollout samples / 512 robots = 32 steps per robot.
     MAX_ITERATIONS = 2000
+    GRF_REWARD = "waveform"  # Legacy go2osc only: waveform, impulse, or support
+    TRAIN_SEED = None  # Leave unset for randomized training.
     EXPERIMENT_NAME = ""  # blank -> task name; also used in the W&B run name
     RESUME = False  # resume the newest run for this experiment (if you stopped a training run)
     USE_WANDB = True
@@ -302,10 +304,12 @@ def _():
     return (
         DEVICE,
         EXPERIMENT_NAME,
+        GRF_REWARD,
         MAX_ITERATIONS,
         NUM_ENVS,
         RESUME,
         TASK,
+        TRAIN_SEED,
         UPLOAD_MODEL_TO_WANDB,
         USE_WANDB,
         WANDB_ENTITY,
@@ -318,11 +322,13 @@ def _(
     DEVICE,
     ENV,
     EXPERIMENT_NAME,
+    GRF_REWARD,
     MAX_ITERATIONS,
     NUM_ENVS,
     REPO,
     RESUME,
     TASK,
+    TRAIN_SEED,
     UPLOAD_MODEL_TO_WANDB,
     USE_WANDB,
     WANDB_ENTITY,
@@ -336,6 +342,11 @@ def _(
     _cmd += ["--num_envs", str(int(NUM_ENVS))]
     _cmd += ["--max_iterations", str(int(MAX_ITERATIONS))]
     _run_label = EXPERIMENT_NAME.strip() or TASK
+    if TASK == "go2osc" and GRF_REWARD != "waveform":
+        _cmd += ["--go2osc-grf-reward", GRF_REWARD]
+        _run_label += f"_{GRF_REWARD}"
+    if TRAIN_SEED is not None:
+        _cmd += ["--seed", str(int(TRAIN_SEED))]
     _cmd += ["--run_name", _run_label]
     if EXPERIMENT_NAME.strip():
         _cmd += ["--experiment_name", EXPERIMENT_NAME.strip()]

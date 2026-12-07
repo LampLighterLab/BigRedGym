@@ -130,3 +130,34 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
     class runner(Go2RunnerCfg.runner):
         experiment_name = "go2osc"
         max_iterations = 2000
+
+
+class Go2OscImpulseCfg(Go2OscCfg):
+    class impulse:
+        window_s = 0.24
+        limit_bw_s = 0.025
+        zero_probability = 0.25
+        velocity_error_gain = 0.5
+
+    class gait_training(Go2OscCfg.gait_training):
+        # Learn signed response with coordinated trot phases.
+        max_free_probability = 0.0
+
+
+class Go2OscImpulseRunnerCfg(Go2OscRunnerCfg):
+    class actor(Go2OscRunnerCfg.actor):
+        obs = Go2OscRunnerCfg.actor.obs + ["impulse_obs"]
+
+    class critic(Go2OscRunnerCfg.critic):
+        obs = Go2OscRunnerCfg.critic.obs + ["impulse_obs", "impulse_progress"]
+
+        class reward(Go2OscRunnerCfg.critic.reward):
+            class weights(Go2OscRunnerCfg.critic.reward.weights):
+                force_vertical_tracking = 0.0
+                force_vertical_support = 12.0
+                force_forward_tracking = 0.0
+                forward_impulse_tracking = 0.0
+                commanded_impulse_tracking = 2.0
+
+    class runner(Go2OscRunnerCfg.runner):
+        experiment_name = "go2osc_impulse"

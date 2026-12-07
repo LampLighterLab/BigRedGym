@@ -48,6 +48,12 @@ def make_train_parser():
     )
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
     parser.add_argument(
+        "--go2osc-grf-reward",
+        choices=("waveform", "impulse", "support"),
+        default="waveform",
+        help="Go2Osc GRF reward experiment (default: waveform).",
+    )
+    parser.add_argument(
         "--batch_size", type=int, default=None, help="Override batch_size from cfg"
     )
     parser.add_argument(
@@ -121,6 +127,17 @@ def setup(args=None, env_cfg=None, train_cfg=None):
         raise ValueError("original_cfg cannot be combined with supplied configs")
 
     # Apply CLI overrides
+    if args.go2osc_grf_reward != "waveform":
+        if args.task != "go2osc":
+            raise ValueError("--go2osc-grf-reward requires --task go2osc")
+        weights = train_cfg.critic.reward.weights
+        weights.force_forward_tracking = 0.0
+        if args.go2osc_grf_reward == "impulse":
+            weights.forward_impulse_tracking = 2.0
+        else:
+            weights.forward_impulse_tracking = 0.0
+            weights.force_vertical_support = weights.force_vertical_tracking
+            weights.force_vertical_tracking = 0.0
     if args.num_envs is not None:
         env_cfg.env.num_envs = args.num_envs
     if args.max_iterations is not None:

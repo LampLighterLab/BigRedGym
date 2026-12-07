@@ -107,6 +107,28 @@ def test_reward_uses_executed_commands_after_next_command_changes():
     assert Go2Osc._reward_force_vertical_tracking(task).item() == 0
 
 
+def test_vertical_support_shares_load_and_fades_near_swing():
+    task = force_task()
+    task.phase = torch.tensor([
+        [1.5 * math.pi, 1.5 * math.pi, math.pi / 2, math.pi / 2],
+        [math.pi + 0.1, math.pi / 2, math.pi / 2, math.pi / 2],
+        [math.pi / 2] * 4,
+    ])
+    task._force_profile_phase = lambda: task.phase
+    executed_peak = task.cfg.osc.amplitude * torch.tensor([[1.1], [1.0], [1.0]])
+    task.reward_target_grf = desired_force(task.phase, executed_peak)
+    task.peak_force_command = torch.zeros_like(executed_peak)
+    task.measured_grf = torch.tensor([
+        [0.55, 0.55, 0.0, 0.0],
+        [2 * math.sin(0.1), 0.0, 0.0, 0.0],
+        [0.0] * 4,
+    ])
+    reward = Go2Osc._reward_force_vertical_support(task)
+    torch.testing.assert_close(reward, torch.zeros_like(reward))
+    task.measured_grf[0, 2] = 0.2
+    assert Go2Osc._reward_force_vertical_support(task)[0].item() == pytest.approx(-0.01)
+
+
 def impulse_task():
     task = force_task()
     task.dt = 0.02
