@@ -1,15 +1,4 @@
-import importlib.util
-from pathlib import Path
+from go2_deploy.custom_implementation import go2osc_swing_custom as custom_impl
 
-def get_custom_impl_module(name="go2osc_custom.py"):
-    repo_path = Path(__file__).resolve().parent.parent  
-    path = Path(repo_path / "custom_implementation" / name)
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load file at {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
-implementation = "go2osc"
-custom_impl = get_custom_impl_module()
+implementation = custom_impl.CustomDeployConfig.task_name

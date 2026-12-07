@@ -5,8 +5,8 @@ The training task on this branch is `go2osc`. The Phase 1 branches
 use the task name `go2osc`; the branch and saved training snapshot determine
 which policy was trained.
 
-This branch has one deployment adapter:
-`go2_deploy/custom_implementation/go2osc_custom.py`. The policy takes a
+The legacy `go2osc` deployment adapter is
+`go2_deploy/custom_implementation/go2osc_custom.py`. Its policy takes a
 391-value observation with a shared vertical peak and per-foot phase inputs.
 The actor exports 12 joint actions, two estimated planar velocities, and
 four estimated vertical foot forces. The action head consumes the six
@@ -173,14 +173,23 @@ playback continues after falls and timeouts until Ctrl-C or viewer close;
 `--seconds` applies only to headless playback. On exit, the script saves
 trajectory, gait, and requested-versus-measured 3D foot-force plots.
 
-## Export after training
+## Deploy `go2osc_swing`
+
+On this branch deployment uses `go2osc_swing` at a fixed 2 Hz trot, with a
+shared 5 cm swing height and 20 cm stride. The policy has no joystick
+velocity input. The export defaults to checkpoint 1700 of
+`Dec07_10-38-54_go2osc_swing`.
 
 ```bash
 uv run --frozen python scripts/export_go2_policy.py \
-  --name <bundle_name> --run_name <run_name> --checkpoint <iteration>
+  --name go2osc_swing
 ```
 
-The bundle is written to `logs/policies/<bundle_name>/`. Hardware control
-remains gated until the Go2's joint position limits are verified and course
-staff approve the configuration. The MPC response gains have not been fitted
-to this policy on a robot; validate its velocity tracking and stability first.
+The bundle goes to `logs/policies/go2osc_swing/`. To export a different swing
+checkpoint, pass `--run_name` and `--checkpoint`. Use the setup in
+`README_DEPLOY.md` and pass the robot's Ethernet interface.
+
+```bash
+uv run --frozen --extra unitree_sdk python -m go2_deploy.deploy eth0 \
+  --bundle logs/policies/go2osc_swing
+```

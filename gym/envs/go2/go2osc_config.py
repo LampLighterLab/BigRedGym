@@ -190,8 +190,8 @@ class Go2OscSwingCfg(Go2OscCfg):
         yaw_rate_sigma_rad_s = 0.40
 
     class swing:
-        height_range_m = (0.04, 0.06)
-        length_range_m = (0.17, 0.23)
+        height_range_m = (0.03, 0.09)
+        length_range_m = (0.12, 0.28)
         height_tolerance_m = 0.035
         length_tolerance_m = 0.10
         height_huber_delta_m = 0.05
