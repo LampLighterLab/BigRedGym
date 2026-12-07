@@ -634,3 +634,107 @@ class Go2SEJumpBoostRunnerCfg(Go2SEJumpRunnerCfg):
             class weights(Go2SEJumpRunnerCfg.critic.reward.weights):
                 jump_takeoff = 6.0  # was 2.0
                 jump_height = 30.0  # was 20.0
+
+
+# * ----------------------------------------------------------------------
+# * go2_se_jump_full: the go2_se_jump_real policy trained from scratch in
+# * one run (4000 iterations). The runner switches phases by iteration,
+# * reusing each stage's own weights (walk = go2_se_paper, jump =
+# * go2_se_jump, boost = go2_se_jump_boost, gentle and full hardening =
+# * go2_se_jump_real_early / go2_se_jump_real); the env stays
+# * Go2SEJumpReal and set_phase() switches jumps and sim-to-real gaps.
+# * ----------------------------------------------------------------------
+
+
+def _attrs(cls):
+    return {k: getattr(cls, k) for k in dir(cls) if not k.startswith("_")}
+
+
+def _rewards(runner_cfg):
+    r = runner_cfg.critic.reward
+    return _attrs(r.weights), _attrs(r.negative_weights)
+
+
+# * env settings while training in plain simulation (walk, jump, boost):
+# * go2_se_jump's values, sim-to-real gaps off
+_SIM_ENV = {
+    "jump.max_takeoff_vel": Go2SEJumpCfg.jump.max_takeoff_vel,
+    "jump.max_height": Go2SEJumpCfg.jump.max_height,
+    "jump.mean_interval": Go2SEJumpCfg.jump.mean_interval,
+    "sim2real.latency_blend": [0.0, 0.0],
+    "sim2real.torque_speed_knee": 0.999,  # torque limit only at top speed
+    "sim2real.slippery_prob": 0.0,
+    "domain_randomization.startup.contact_friction_range": list(
+        Go2SEJumpCfg.domain_randomization.startup.contact_friction_range
+    ),
+    "domain_randomization.episode.scale_ranges": dict(
+        Go2SEJumpCfg.domain_randomization.episode.scale_ranges
+    ),
+    "push_robots.toggle": Go2SEJumpCfg.push_robots.toggle,
+    "push_robots.interval_s": Go2SEJumpCfg.push_robots.interval_s,
+    "commands.zero_command_prob": Go2SEJumpCfg.commands.zero_command_prob,
+}
+# * hardening: go2_se_jump_real's values
+_REAL_ENV = {
+    "jump.max_takeoff_vel": Go2SEJumpRealCfg.jump.max_takeoff_vel,
+    "jump.max_height": Go2SEJumpRealCfg.jump.max_height,
+    "jump.mean_interval": Go2SEJumpRealCfg.jump.mean_interval,
+    "sim2real.latency_blend": list(Go2SEJumpRealCfg.sim2real.latency_blend),
+    "sim2real.torque_speed_knee": Go2SEJumpRealCfg.sim2real.torque_speed_knee,
+    "sim2real.slippery_prob": Go2SEJumpRealCfg.sim2real.slippery_prob,
+    "domain_randomization.startup.contact_friction_range": list(
+        Go2SEJumpRealCfg.domain_randomization.startup.contact_friction_range
+    ),
+    "domain_randomization.episode.scale_ranges": dict(
+        Go2SEJumpRealCfg.domain_randomization.episode.scale_ranges
+    ),
+    "push_robots.toggle": Go2SEJumpRealCfg.push_robots.toggle,
+    "push_robots.interval_s": Go2SEJumpRealCfg.push_robots.interval_s,
+    "commands.zero_command_prob": Go2SEJumpRealCfg.commands.zero_command_prob,
+}
+
+
+def _phase(name, start, runner_cfg, env, noise_cfg, critic_warmup=0, **extra):
+    weights, negative = _rewards(runner_cfg)
+    r = runner_cfg.critic.reward
+    return dict(
+        name=name,
+        start=start,
+        weights=weights,
+        negative_weights=negative,
+        neg_ramp_start=getattr(r, "neg_ramp_start", 1.0),
+        neg_ramp_iterations=getattr(r, "neg_ramp_iterations", 0),
+        noise=_attrs(noise_cfg.actor.noise),
+        env=env,
+        critic_warmup=critic_warmup,
+        **extra,
+    )
+
+
+class Go2SEJumpFullCfg(Go2SEJumpRealCfg):
+    pass
+
+
+class Go2SEJumpFullRunnerCfg(Go2SEJumpRealRunnerCfg):
+    class runner(Go2SEJumpRealRunnerCfg.runner):
+        experiment_name = "go2_se_jump_full"
+        max_iterations = 4000
+        critic_warmup_iterations = 0  # per phase instead
+        # * iteration ranges: walk 0-1300, jump 1300-3100, boost 3100-3400,
+        # * gentle hardening 3400-3800, hardening 3800-4000. Each hardening
+        # * phase starts with 50 critic-only iterations (entering hardening
+        # * shocked the critic and shrank the jump, 2026-12-07)
+        phases = [
+            _phase("walk", 0, Go2SEPaperRunnerCfg, dict(_SIM_ENV, random_jumps=False),
+                   Go2SEJumpRunnerCfg),
+            _phase("jump", 1300, Go2SEJumpRunnerCfg, dict(_SIM_ENV, random_jumps=True),
+                   Go2SEJumpRunnerCfg, critic_warmup=50),
+            _phase("jump_boost", 3100, Go2SEJumpBoostRunnerCfg,
+                   dict(_SIM_ENV, random_jumps=True), Go2SEJumpRunnerCfg),
+            _phase("harden_gentle", 3400, Go2SEJumpRealEarlyRunnerCfg,
+                   dict(_REAL_ENV, random_jumps=True), Go2SEJumpRealRunnerCfg,
+                   critic_warmup=50),
+            _phase("harden", 3800, Go2SEJumpRealRunnerCfg,
+                   dict(_REAL_ENV, random_jumps=True), Go2SEJumpRealRunnerCfg,
+                   critic_warmup=50),
+        ]

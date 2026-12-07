@@ -34,6 +34,8 @@ from go2_deploy.custom_implementation.custom_config import CustomConfig
 from go2_deploy.utility import deploy_utility
 
 TASK_NAME = "go2_se_jump_real"
+# * same policy trained from scratch in one run (go2_se_jump_full task)
+FULL_TASK_NAME = "go2_se_jump_full"
 ESTIMATOR_FILE = "se_estimator.pt"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -124,9 +126,9 @@ def _newest_checkpoint(run_dir):
     return Path(run_dir) / models[-1]
 
 
-def _newest_run_dir():
+def _newest_run_dir(task_name=TASK_NAME):
     # * same rule as go2_deploy.rl_controller.resolve_run_dir(task, None)
-    task_dir = REPO_ROOT / "logs" / TASK_NAME
+    task_dir = REPO_ROOT / "logs" / task_name
     runs = [d for d in task_dir.iterdir() if d.is_dir() and any(d.glob("model_*.pt"))]
     if not runs:
         raise FileNotFoundError(f"No runs with a checkpoint in {task_dir}")
@@ -143,7 +145,7 @@ def _bundle_dir_from_argv():
     return None
 
 
-def load_estimator_state_dict():
+def load_estimator_state_dict(task_name=TASK_NAME):
     """(state_dict, source description). Raises if the weights can't be found,
     so deploy stops before it ever commands the robot."""
     bundle = _bundle_dir_from_argv()
@@ -162,7 +164,7 @@ def load_estimator_state_dict():
                 f"{path} was written for a different policy.pt; rewrite it"
             )
         return saved["estimator_state_dict"], f"{path} (from {saved['checkpoint']})"
-    checkpoint = _newest_checkpoint(_newest_run_dir())
+    checkpoint = _newest_checkpoint(_newest_run_dir(task_name))
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     return saved["estimator_state_dict"], str(checkpoint)
 
@@ -173,8 +175,8 @@ def write_bundle_estimator(bundle_dir):
     bundle_dir = Path(bundle_dir)
     with open(bundle_dir / "deploy_meta.json") as f:
         meta = json.load(f)
-    if meta["task_name"] != TASK_NAME:
-        raise ValueError(f"bundle is for {meta['task_name']}, not {TASK_NAME}")
+    if meta["task_name"] not in (TASK_NAME, FULL_TASK_NAME):
+        raise ValueError(f"bundle is for {meta['task_name']}, not {TASK_NAME} or {FULL_TASK_NAME}")
     checkpoint = _newest_checkpoint(meta["provenance"]["run_dir"])
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     build_estimator(saved["estimator_state_dict"])  # shape check
@@ -243,8 +245,8 @@ class Go2SEJumpReal(CustomConfig):
     # ------------------------------------------------------------------
 
     def get_custom_buffers_dict(self):
-        state_dict, source = load_estimator_state_dict()
-        print(f"[{TASK_NAME}] state estimator loaded from {source}")
+        state_dict, source = load_estimator_state_dict(self.task_name)
+        print(f"[{self.task_name}] state estimator loaded from {source}")
         return {
             "se_estimator": build_estimator(state_dict),
             # * commanded joint targets (offsets): rows a_{t-1}, a_{t-2}, a_{t-3}
@@ -401,6 +403,14 @@ class Go2SEJumpReal(CustomConfig):
         estimate[CONTACT_SLICE] = torch.sigmoid(estimate[CONTACT_SLICE])
         # * same guard as EstimatorRunner.get_actor_inputs
         return estimate.nan_to_num(0.0).clamp(-100.0, 100.0)
+
+
+class Go2SEJumpFull(Go2SEJumpReal):
+    """go2_se_jump_full: the same observations, scaling, buffers and jump
+    button; only the training differs (one run with a phase curriculum
+    instead of chained go2_se_jump -> go2_se_jump_real stages)."""
+
+    task_name = FULL_TASK_NAME
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+import math
+
 import torch
 
 from gym.envs.go2.go2_se import Go2SE
@@ -556,3 +558,30 @@ def _smooth(name):
 
 for _name in ("joint_speed", "joint_acc", "action_smoothness1", "action_smoothness2"):
     setattr(Go2SEJumpReal, f"_reward_{_name}", _smooth(_name))
+
+
+class Go2SEJumpFull(Go2SEJumpReal):
+    """go2_se_jump_real trained from scratch in one run. The runner's
+    curriculum (Go2SEJumpFullRunnerCfg.runner.phases) calls set_phase() as
+    training moves from walking to jumping to sim-to-real hardening; each
+    phase sets cfg values by dotted path (e.g. "sim2real.latency_blend")
+    and turns random jumps on or off."""
+
+    def set_phase(self, settings):
+        for path, value in settings.items():
+            if path == "random_jumps":
+                self.random_jumps = bool(value)
+                continue
+            obj = self.cfg
+            *parents, name = path.split(".")
+            for parent in parents:
+                obj = getattr(obj, parent)
+            setattr(obj, name, value)
+        # * values cached at startup
+        self.cfg.push_interval = math.ceil(self.cfg.push_robots.interval_s / self.dt)
+        ranges = self.cfg.domain_randomization.episode.scale_ranges
+        cached = self.domain_randomizer._episode_scale_ranges
+        for name in cached:
+            cached[name] = ranges[name]
+        everyone = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        self._sample_latency(everyone)

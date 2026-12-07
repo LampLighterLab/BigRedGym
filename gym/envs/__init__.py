@@ -23,6 +23,7 @@ class_dict = {
     "Go2SE": ".go2.go2_se",
     "Go2SEJump": ".go2.go2_se_jump",
     "Go2SEJumpReal": ".go2.go2_se_jump",
+    "Go2SEJumpFull": ".go2.go2_se_jump",
 }
 
 config_dict = {
@@ -68,6 +69,8 @@ runner_config_dict = {
     "Go2SEJumpRealRunnerCfg": ".go2.go2_se_config",
     "Go2SEJumpRealEarlyRunnerCfg": ".go2.go2_se_config",
     "Go2SEJumpBoostRunnerCfg": ".go2.go2_se_config",
+    "Go2SEJumpFullCfg": ".go2.go2_se_config",
+    "Go2SEJumpFullRunnerCfg": ".go2.go2_se_config",
     "Go2DiagARunnerCfg": ".go2.go2_se_config",
     "Go2DiagBRunnerCfg": ".go2.go2_se_config",
     "Go2DiagCRunnerCfg": ".go2.go2_se_config",
@@ -113,6 +116,11 @@ task_dict = {
     "go2_se_jump": ["Go2SEJump", "Go2SEJumpCfg", "Go2SEJumpRunnerCfg"],
     "go2_se_jump_oracle": ["Go2SEJump", "Go2SEJumpCfg", "Go2SEJumpOracleRunnerCfg"],
     "go2_se_jump_real": ["Go2SEJumpReal", "Go2SEJumpRealCfg", "Go2SEJumpRealRunnerCfg"],
+    "go2_se_jump_full": [
+        "Go2SEJumpFull",
+        "Go2SEJumpFullCfg",
+        "Go2SEJumpFullRunnerCfg",
+    ],
     "go2_se_jump_boost": ["Go2SEJump", "Go2SEJumpCfg", "Go2SEJumpBoostRunnerCfg"],
     "go2_se_jump_real_early": [
         "Go2SEJumpReal",

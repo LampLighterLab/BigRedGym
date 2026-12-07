@@ -111,8 +111,9 @@ class EstimatorRunner(OnPolicyRunner):
         # * resumed runs whose rewards changed: train only the critic for the
         # * first critic_warmup_iterations, so a shocked critic (value loss
         # * 0.08 -> 17 entering go2_se_jump_real) can't steer the actor
-        warmup_end = self.it + self.cfg.get("critic_warmup_iterations", 0)
+        self._warmup_end = self.it + self.cfg.get("critic_warmup_iterations", 0)
         self._ramp_it0 = self.it
+        self._phase_name = None
         self.save()
 
         # * start up storage
@@ -143,6 +144,7 @@ class EstimatorRunner(OnPolicyRunner):
         for self.it in range(self.it + 1, tot_iter + 1):
             logger.tic("iteration")
             logger.tic("collection")
+            self._apply_phase()
             if hasattr(self.env, "update_command_curriculum"):
                 self.env.update_command_curriculum(self.it)
 
@@ -193,7 +195,7 @@ class EstimatorRunner(OnPolicyRunner):
             logger.toc("collection")
 
             logger.tic("learning")
-            self.alg.update(storage.data, update_actor=self.it > warmup_end)
+            self.alg.update(storage.data, update_actor=self.it > self._warmup_end)
             self.se.update_from_data(storage.data)
             self.log_estimation_error(storage.data)
             storage.clear()
@@ -236,6 +238,35 @@ class EstimatorRunner(OnPolicyRunner):
             ),
             inplace=True,
         )
+
+    def _apply_phase(self):
+        """Training curriculum inside one run (runner.phases): from each
+        phase's start iteration on, its reward weights, penalty ramp,
+        observation noise and env settings (env.set_phase) apply, and the
+        critic trains alone for its critic_warmup iterations."""
+        phases = self.cfg.get("phases")
+        if not phases:
+            return
+        phase = None
+        for p in phases:
+            if self.it > p["start"]:
+                phase = p
+        if phase is None or phase["name"] == self._phase_name:
+            return
+        self._phase_name = phase["name"]
+        reward = self.critic_cfg["reward"]
+        for key in reward["weights"]:
+            reward["weights"][key] = phase["weights"].get(key, 0.0)
+        for key in reward["negative_weights"]:
+            reward["negative_weights"][key] = phase["negative_weights"].get(key, 0.0)
+        reward["neg_ramp_start"] = phase.get("neg_ramp_start", 1.0)
+        reward["neg_ramp_iterations"] = phase.get("neg_ramp_iterations", 0)
+        self._ramp_it0 = phase["start"]
+        self.actor_cfg["noise"].update(phase.get("noise", {}))
+        self._warmup_end = max(self._warmup_end, phase["start"] + phase.get("critic_warmup", 0))
+        if hasattr(self.env, "set_phase"):
+            self.env.set_phase(phase.get("env", {}))
+        print(f"[phase] it={self.it} {phase['name']} (critic only until it={self._warmup_end})", flush=True)
 
     def neg_ramp(self):
         """Fraction of neg_scale applied this iteration: ramps linearly from
