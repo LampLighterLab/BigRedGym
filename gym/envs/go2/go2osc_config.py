@@ -627,7 +627,11 @@ HARDWARE_TASKS["go2osc_even_curriculum_100hz"] = {
 #     oscillators, wider link-mass randomization;
 #   action_rate / action_rate2 doubled (0.25 -> 0.5, 0.025 -> 0.05): a
 #     stronger penalty on step-to-step changes in the policy's output, for
-#     smoother joint targets (no filter is added on the robot).
+#     smoother joint targets;
+#   action_filter: the policy's output is smoothed by the exponential moving
+#     average go2_deploy applies on the robot (exp_moving_avg), with a 0.03 s
+#     time constant (alpha 0.28 at 100 Hz); the deploy class sets the same.
+#     (go2_deploy's default 0.095 s halves the leg motion at a 3 Hz gait.)
 # 2000 iterations.
 HARDWARE_TASKS["go2osc_even"] = {
     "even_load": 2.5,
@@ -643,6 +647,7 @@ HARDWARE_TASKS["go2osc_even"] = {
     "action_rate": 0.5,
     "action_rate2": 0.05,
     "action_delay": 3,
+    "action_filter": 0.03,
     **LIMITS95_100HZ,
     "sensors": True,
     "max_iterations": 2000,
@@ -709,6 +714,8 @@ def study_cfgs(setting, wide=False):
     sim_hz = changed.pop("sim_hz", None)  # physics rate [Hz] (policy rate unchanged)
     # Per-episode action delay of 0..action_delay control steps (0 = none).
     action_delay = changed.pop("action_delay", 0)
+    # Action filter time constant [s] (go2_deploy's exp_moving_avg; 0 = off).
+    action_filter = changed.pop("action_filter", 0.0)
     max_iterations = changed.pop("max_iterations", None)  # default for train.py
     weights = {**STUDY_BASE_WEIGHTS, **changed}
 
@@ -743,6 +750,7 @@ def study_cfgs(setting, wide=False):
         or motor_limits
         or sim_hz
         or action_delay
+        or action_filter
     ):
         base = env_cfg
 
@@ -799,6 +807,8 @@ def study_cfgs(setting, wide=False):
             )
         if action_delay:
             EnvCfg.control.action_delay_max_steps = int(action_delay)
+        if action_filter:
+            EnvCfg.control.action_filter_time_const = float(action_filter)
         if sim_hz:
             # Physics-step quantities keep their meaning in seconds: the foot
             # load delay (in steps) and the oscillator noise (added per step).

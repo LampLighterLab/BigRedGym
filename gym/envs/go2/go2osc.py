@@ -1,3 +1,4 @@
+import math
 import torch
 
 from gym.envs.go2.go2 import Go2
@@ -59,6 +60,16 @@ class Go2Osc(Go2):
             self.num_envs, dtype=torch.long, device=self.device
         )
         self._delayed_target = torch.zeros(
+            self.num_envs, self.num_actuators, device=self.device
+        )
+        # Action filter (control.action_filter_time_const [s], 0 = off): the
+        # exponential moving average of go2_deploy (exp_moving_avg), applied
+        # to the policy's output before anything else sees it, so the motors,
+        # the dof_pos_target observation and the action-rate penalties all
+        # use the filtered action, as on the robot.
+        tau = float(getattr(self.cfg.control, "action_filter_time_const", 0.0))
+        self._action_filter_alpha = -math.expm1(-self.dt / tau) if tau > 0 else 1.0
+        self._filtered_target = torch.zeros(
             self.num_envs, self.num_actuators, device=self.device
         )
         self.osc_coupling = torch.zeros_like(self.osc_omega)
@@ -133,6 +144,10 @@ class Go2Osc(Go2):
         # The policy has no authority over the locked leg; zero its targets so
         # observations and action-rate penalties ignore it.
         self.dof_pos_target[:, self._locked_dofs] = 0.0
+        if self._action_filter_alpha < 1.0:
+            a = self._action_filter_alpha
+            self._filtered_target = a * self.dof_pos_target + (1 - a) * self._filtered_target
+            self.dof_pos_target[:] = self._filtered_target
         if self._action_delay_max > 0:
             self._target_history = torch.cat(
                 (self.dof_pos_target.unsqueeze(1), self._target_history[:, :-1]), dim=1
@@ -355,6 +370,7 @@ class Go2Osc(Go2):
             self._action_delay[:] = torch.where(reset_mask, delay, self._action_delay)
             self._target_history[reset_mask] = 0.0
             self._delayed_target[reset_mask] = 0.0
+        self._filtered_target[reset_mask] = 0.0
         omega_range = self.cfg.osc.omega_range
         if omega_range is not None:
             low, high = omega_range

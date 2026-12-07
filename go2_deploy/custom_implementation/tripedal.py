@@ -24,7 +24,8 @@ What differs from go2trot (all handled in this file, no other deploy changes):
   clears it, so releasing the stick stops the robot. Each press is printed.
 - Walking frequency: 3 Hz; remote Y / B raise / lower it by 0.75 Hz
   (1.5-6 Hz), applied the next time the robot is standing.
-- Gains kp 20, kd 0.5 (as trained); action smoothing (exp_moving_avg) off
+- Gains kp 20, kd 0.5 (as trained); action smoothing (exp_moving_avg) on
+  with the trained 0.03 s time constant (go2_deploy's default is 0.095 s)
   (training had none; every simulated robot fell with it on). Both are set on
   the first control step, before any command is sent.
 - Body weight in foot-sensor units is calibrated while the robot stands on
@@ -71,8 +72,8 @@ class _LockedLegPolicy:
 class TripedalEven(CustomConfig):
     """go2osc_even: baseline rewards plus the even-load reward
     (2.5), start/stop with a positive standing reward, 100 Hz physics.
-    Trained with 0-30 ms action delay, motor limits and sensor noise,
-    so nothing extra is needed here for the robot's latency."""
+    Trained with 0-30 ms action delay, motor limits, sensor noise and
+    the action filter below, so nothing extra is needed for the robot."""
 
     task_name = "go2osc_even"
 
@@ -111,6 +112,9 @@ class TripedalEven(CustomConfig):
     # control step) ---
     kp = 20.0
     kd = 0.5
+    # Action filter (exp_moving_avg) time constant [s], as trained
+    # (go2osc_config "action_filter").
+    action_filter_time_const = 0.03
     # Remote full stick: forward 2 m/s, no sideways, turn 1 rad/s
     command_limits = {"lin_vel_x": 2.0, "lin_vel_y": 0.0, "yaw_vel": 1.0}
     lock_pos = [0.0, 1.36, -2.65]  # front-right hip, thigh, calf [rad]
@@ -229,18 +233,23 @@ class TripedalEven(CustomConfig):
     # --- Helpers ---
 
     def _setup(self, mc):
-        """Gains, command limits, no smoothing and the locked leg, once,
+        """Gains, command limits, the action filter and the locked leg, once,
         before the first command is computed."""
         mc.osc_setup_done = True
         mc.cfg.kp, mc.cfg.kd = self.kp, self.kd
         mc.cfg.command_limits = dict(self.command_limits)
-        mc.cfg.exp_moving_avg = False
+        mc.cfg.exp_moving_avg = True
+        mc.cfg.ema_time_const = self.action_filter_time_const
+        mc.cfg.ema_smoothing_factor = -math.expm1(
+            -(1 / mc.cfg.ctrl_freq) / self.action_filter_time_const
+        )
         rl = mc.rl_controller
         if not isinstance(rl.policy, _LockedLegPolicy):
             rl.policy = _LockedLegPolicy(rl.policy, self.lock_raw())
         print(
             f"[tripedal] {type(self).__name__} ({self.task_name}): kp {self.kp:g}, "
-            f"kd {self.kd:g}, no action smoothing, front-right held at "
+            f"kd {self.kd:g}, action filter {self.action_filter_time_const:g} s "
+            f"(alpha {mc.cfg.ema_smoothing_factor:.3f}), front-right held at "
             f"{self.lock_pos} rad; walking frequency {self.frequency:g} Hz "
             f"(Y/B: +/-{FREQUENCY_STEP:g} Hz, applied when standing); "
             f"R1/L1: held speed +/-{SPEED_STEP:g} m/s; "
