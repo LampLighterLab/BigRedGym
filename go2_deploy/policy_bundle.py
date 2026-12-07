@@ -47,16 +47,22 @@ def _scaling_snapshot(cfg):
     }
 
 
-def _save_torchscript(actor, path):
+def _save_torchscript(actor, path, *, preserve_estimator=False):
     # Trace a CPU eval copy: eval() freezes the obs_rms statistics in the graph.
     # (Actor.export also writes ONNX, which needs onnxscript; the robot doesn't.)
     model = copy.deepcopy(actor).to("cpu").eval()
     with torch.no_grad():
-        traced = torch.jit.trace(model, torch.zeros(actor.num_obs))
+        example = torch.zeros(actor.num_obs)
+        if preserve_estimator:
+            traced = torch.jit.trace_module(
+                model, {"forward": example, "estimate": example}
+            )
+        else:
+            traced = torch.jit.trace(model, example)
     torch.jit.save(traced, path)
 
 
-def export_bundle(actor, cfg, out_dir, provenance=None):
+def export_bundle(actor, cfg, out_dir, provenance=None, *, extra_metadata=None):
     """Write actor + cfg as a bundle. Returns the path to deploy_meta.json."""
     if actor.num_obs != cfg.obs_dim():
         raise ValueError(
@@ -64,7 +70,6 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
         )
     os.makedirs(out_dir, exist_ok=True)
     policy_path = os.path.join(out_dir, POLICY_FILE)
-    _save_torchscript(actor, policy_path)
     meta = {
         "task_name": cfg.task_name,
         "obs_vector": list(cfg.obs_vector),
@@ -76,12 +81,22 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
         "command_limits": dict(cfg.command_limits),
         "num_obs": actor.num_obs,
         "num_actions": actor.num_actions,
-        "policy_sha256": _sha256(policy_path),
         "provenance": {
             "exported_at": datetime.now().isoformat(),
             **(provenance or {}),
         },
     }
+    if extra_metadata:
+        reserved = (meta.keys() | {"policy_sha256"}) & extra_metadata.keys()
+        if reserved:
+            raise ValueError(
+                f"Task metadata cannot replace bundle fields: {sorted(reserved)}"
+            )
+        meta.update(extra_metadata)
+    _save_torchscript(
+        actor, policy_path, preserve_estimator=meta.get("has_state_estimator", False)
+    )
+    meta["policy_sha256"] = _sha256(policy_path)
     meta_path = os.path.join(out_dir, META_FILE)
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)

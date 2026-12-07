@@ -1,9 +1,8 @@
 # Oscillator deployment
 
-The stock deployment files match `origin/main`. The oscillator policies need
-a 50 Hz control loop, their training PD gains, and velocity and force estimates
-for the command controller. The task adapters, bundle export and loading, and controller runtime all live
-in `oscillator_runtime.py`.
+Use the standard exporter and remote deploy helper. The exporter records the
+task's training gains and 50 Hz control rate, and saves the estimator alongside
+the 12 joint actions in the same bundle.
 
 Train a fresh impulse policy from the repo root:
 
@@ -16,30 +15,23 @@ This task trains a coordinated trot with a shared cadence of 1.5–2.5 Hz and
 signed net fore–aft impulse commands over 240 ms windows. The swing task is
 also registered, but its deployment bundle belongs on `phase2_vert_hor_amp`.
 
-Export a trained checkpoint and validate the bundle offline:
+From the repo root on your computer:
 
 ```bash
-uv run --frozen python -m go2_deploy.custom_implementation.oscillator_runtime \
-  export /path/to/model_2000.pt logs/policies/go2osc_impulse
-uv run --frozen python -m go2_deploy.custom_implementation.oscillator_runtime \
-  check logs/policies/go2osc_impulse
+uv run --frozen python scripts/export_go2_policy.py \
+  --task go2osc_impulse --name go2osc_impulse \
+  --checkpoint /path/to/model_2000.pt
+
+uv run --frozen python scripts/deploy_go2_remote.py \
+  --bundle logs/policies/go2osc_impulse --host unitree@192.168.123.18
 ```
 
-For a signed waveform oscillator checkpoint, pass `--task go2osc` at export.
-The exporter takes the original training checkpoint directly; re-export old
-bundles that returned 18 values. New bundles return 12 actions and expose the
-estimator separately.
+Replace the checkpoint path and robot address for your run. For a saved
+training run, use `--run_name <run>` with an optional checkpoint iteration
+(e.g. `--checkpoint 1700`). Without either option, the exporter uses the latest
+checkpoint for the task.
 
-On the robot, use the normal deployment command in a supervised session:
-
-```bash
-uv run --frozen --no-dev --extra unitree_sdk python -m go2_deploy.deploy \
-  eth0 --task go2osc_impulse --bundle logs/policies/go2osc_impulse
-```
-
-A bundle selects its task automatically, including when the stock wireless
-launcher supplies the bundle without `--task`. With `--task go2osc_impulse`
-and no bundle, the runtime loads the latest checkpoint from a local training
-run for that task; use a bundle if the robot has no training checkpoints.
-The signed waveform task still requires hardware approval and configured joint
-limits. Offline validation does not connect to the robot or grant approval.
+The bundle carries the task, so the deploy helper does not need `--task`.
+Stop any old deploy session before relaunching. For the signed waveform policy,
+select `go2osc` at export; its hardware approval and joint limit checks still
+apply.

@@ -1,6 +1,5 @@
 """Export, check, and deploy the Go2 oscillator policies for this branch."""
 
-import argparse
 import json
 import math
 import signal
@@ -15,12 +14,10 @@ from go2_deploy.custom_implementation.custom_config import CustomConfig
 from go2_deploy.deploy_config import DeployConfig
 from go2_deploy.policy_bundle import (
     META_FILE,
-    POLICY_FILE,
     _scaling_snapshot,
-    _sha256,
     load_bundle,
 )
-from go2_deploy.rl_controller import RLController, resolve_run_dir
+from go2_deploy.rl_controller import RLController, resolve_checkpoint, resolve_run_dir
 from go2_deploy.state import State
 from gym.utils.helpers import select_model
 
@@ -155,7 +152,24 @@ def _foot_positions(joint_positions):
     return torch.stack((x, y, z), dim=-1)
 
 
-class SignedOscillatorConfig(CustomConfig):
+class _OscillatorExport:
+    def prepare_policy_export(self, run_name, checkpoint):
+        cfg = oscillator_config(self.task_name)
+        path = resolve_checkpoint(self.task_name, run_name, checkpoint)
+        actor, iteration = _actor_from_checkpoint(cfg, path)
+        return (
+            actor,
+            cfg,
+            _oscillator_metadata(cfg),
+            {
+                "run_dir": str(path.parent),
+                "checkpoint": path.name,
+                "iteration": iteration,
+            },
+        )
+
+
+class SignedOscillatorConfig(_OscillatorExport, CustomConfig):
     task_name = "go2osc"
     ctrl_freq = 50
     kp = 20.0
@@ -196,7 +210,9 @@ class SignedOscillatorConfig(CustomConfig):
 
     def get_custom_buffers_dict(self):
         if not getattr(self, "_oscillator_runtime", False):
-            raise RuntimeError("Use the oscillator_runtime entry point for this policy")
+            raise RuntimeError(
+                "Export this task with scripts/export_go2_policy.py first"
+            )
         phase = 2 * math.pi * torch.rand(4)
         mpc = SignedPhaseMPC(1 / self.ctrl_freq)
         return {
@@ -315,7 +331,7 @@ class SignedOscillatorConfig(CustomConfig):
             raise ValueError("Go2Osc joint target outside approved limits")
 
 
-class ImpulseOscillatorConfig(CustomConfig):
+class ImpulseOscillatorConfig(_OscillatorExport, CustomConfig):
     task_name = "go2osc_impulse"
     obs_vector = [*SignedOscillatorConfig.obs_vector, "impulse_obs"]
     custom_obs_sizes = {**SignedOscillatorConfig.custom_obs_sizes, "impulse_obs": 2}
@@ -336,7 +352,9 @@ class ImpulseOscillatorConfig(CustomConfig):
 
     def get_custom_buffers_dict(self):
         if not getattr(self, "_oscillator_runtime", False):
-            raise RuntimeError("Use the oscillator_runtime entry point for this policy")
+            raise RuntimeError(
+                "Export this task with scripts/export_go2_policy.py first"
+            )
         phase = torch.tensor([0.0, math.pi, math.pi, 0.0])
         return {
             "phase": phase,
@@ -466,6 +484,8 @@ class OscillatorActor(nn.Module):
 
     def __init__(self, n):
         super().__init__()
+        self.num_obs = n
+        self.num_actions = 12
         self.NN = mlp(n + 6, 256, 256, 128, 12)
         self.velocity_estimator = mlp(n, 128, 64, 2)
         self.grf_estimator = mlp(n, 128, 64, 4)
@@ -478,6 +498,15 @@ class OscillatorActor(nn.Module):
         return self.NN(torch.cat((obs, velocity, grf), dim=-1))
 
 
+def _oscillator_metadata(cfg):
+    return {
+        "ctrl_freq": cfg.ctrl_freq,
+        "phase_frequency": cfg.phase_frequency,
+        "exp_moving_avg": cfg.exp_moving_avg,
+        "has_state_estimator": True,
+    }
+
+
 def bundle_fields(cfg):
     return {
         "task_name": cfg.task_name,
@@ -488,12 +517,9 @@ def bundle_fields(cfg):
         "kp": cfg.kp,
         "kd": cfg.kd,
         "command_limits": cfg.command_limits,
-        "ctrl_freq": cfg.ctrl_freq,
-        "phase_frequency": cfg.phase_frequency,
-        "exp_moving_avg": cfg.exp_moving_avg,
         "num_obs": cfg.obs_dim(),
         "num_actions": 12,
-        "has_state_estimator": True,
+        **_oscillator_metadata(cfg),
     }
 
 
@@ -506,28 +532,6 @@ def _actor_from_checkpoint(cfg, checkpoint):
     return actor, state.get("iter")
 
 
-def export_checkpoint(task, checkpoint, destination):
-    cfg = oscillator_config(task)
-    actor, iteration = _actor_from_checkpoint(cfg, checkpoint)
-    example = torch.zeros(cfg.obs_dim())
-    with torch.no_grad():
-        policy = torch.jit.trace_module(
-            actor, {"forward": example, "estimate": example}
-        )
-    out = Path(destination)
-    out.mkdir(parents=True, exist_ok=True)
-    torch.jit.save(policy, out / POLICY_FILE)
-    meta = bundle_fields(cfg)
-    meta.update(
-        policy_sha256=_sha256(out / POLICY_FILE),
-        provenance={
-            "checkpoint": Path(checkpoint).name,
-            "iteration": iteration,
-        },
-    )
-    (out / META_FILE).write_text(json.dumps(meta, indent=2) + "\n")
-
-
 def load_oscillator_bundle(path):
     path = Path(path)
     meta = json.loads((path / META_FILE).read_text())
@@ -535,7 +539,9 @@ def load_oscillator_bundle(path):
     for key, expected in bundle_fields(cfg).items():
         if meta.get(key) != expected:
             raise ValueError(
-                f"Bundle {key} does not match {cfg.task_name}; re-export it"
+                f"Bundle {key} does not match {cfg.task_name}: "
+                f"expected {expected!r}, got {meta.get(key)!r}. "
+                "Re-export with scripts/export_go2_policy.py."
             )
     # The stock loader verifies the hash and accepts the twelve-action forward
     # method. The estimator is a separate TorchScript method.
@@ -548,7 +554,7 @@ def load_oscillator_bundle(path):
     return policy, cfg
 
 
-# Runtime and CLI
+# Runtime
 
 
 class OscillatorRLController(RLController):
@@ -700,32 +706,3 @@ def deploy(interface, bundle=None, *, task=None):
     while not controller.shut_down:
         time.sleep(0.2)
     terminal_log.record_exit("stopped")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    export = commands.add_parser("export")
-    export.add_argument("checkpoint")
-    export.add_argument("destination")
-    export.add_argument("--task", choices=TASKS, default="go2osc_impulse")
-    check = commands.add_parser("check")
-    check.add_argument("bundle")
-    run = commands.add_parser("deploy")
-    run.add_argument("interface")
-    run.add_argument("--bundle", required=True)
-    args = parser.parse_args()
-    if args.command == "export":
-        export_checkpoint(args.task, args.checkpoint, args.destination)
-    elif args.command == "check":
-        policy, cfg = load_oscillator_bundle(args.bundle)
-        action = OscillatorRLController(cfg, policy).act(torch.zeros(cfg.obs_dim()))
-        if not torch.isfinite(action).all():
-            raise ValueError("Nonfinite oscillator action")
-        print(f"Validated {cfg.task_name} bundle offline ({cfg.ctrl_freq} Hz)")
-    else:
-        deploy(args.interface, args.bundle)
-
-
-if __name__ == "__main__":
-    main()
