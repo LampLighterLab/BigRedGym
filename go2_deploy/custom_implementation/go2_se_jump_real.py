@@ -261,10 +261,13 @@ class Go2SEJumpReal(CustomConfig):
             "se_jump_timer": 100.0,  # s since the jump started; large = none
             "se_jump_last_t": None,
             "se_jump_button_prev": 0,
+            "se_clip_installed": False,
         }
 
     def update_custom_buffers(self, main_controller, t):
         mc = main_controller
+        if not mc.se_clip_installed:
+            self._install_action_clip(mc)
         msg = mc.last_lowstate_msg
         if msg is None:
             return
@@ -327,7 +330,21 @@ class Go2SEJumpReal(CustomConfig):
             print(f"[{TASK_NAME}] WARNING deploy settings differ from training: "
                   + ", ".join(problems))
 
-    def process_action(self, mc, action):
+    def _install_action_clip(self, mc):
+        """Clip the policy's joint targets as the training env does, without
+        touching the shared main_controller: wrap this controller's
+        rl_controller.act, which main_controller calls only in CUSTOM_CTRL
+        (the policy's own steps). Hardware 2026-12-04: unclipped calf
+        targets reached +4.9 rad and held the knees on the stop."""
+        policy_act = mc.rl_controller.act
+
+        def clipped_act(obs_vector):
+            return self.clip_action(policy_act(obs_vector))
+
+        mc.rl_controller.act = clipped_act
+        mc.se_clip_installed = True
+
+    def clip_action(self, action):
         """Clip joint targets (offsets, rad) as the training env does."""
         default = torch.tensor(self.default_dof_pos, dtype=action.dtype)
         limits = torch.tensor(JOINT_LIMITS, dtype=action.dtype)
