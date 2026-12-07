@@ -105,14 +105,22 @@ def get_play_args(argv=None):
         "--leg-impulses", nargs=4, type=float, metavar=("FL", "FR", "RL", "RR"),
         help="Fixed fore-aft impulses per scheduled stance in BW·s",
     )
+    parser.add_argument(
+        "--swing-heights", nargs=4, type=float, metavar=("FL", "FR", "RL", "RR"),
+        help="Fixed swing-apex clearances in meters for go2osc_swing",
+    )
+    parser.add_argument(
+        "--swing-lengths", nargs=4, type=float, metavar=("FL", "FR", "RL", "RR"),
+        help="Fixed fore-aft swing displacements in meters for go2osc_swing",
+    )
     plot_options = parser.add_mutually_exclusive_group()
     plot_options.add_argument(
         "--contact-plots", type=Path, metavar="DIR",
-        help="Override the Go2 contact-impulse plot directory under logs/contact_plots",
+        help="Override the Go2 swing or contact-impulse plot directory",
     )
     plot_options.add_argument(
         "--no-plots", action="store_true",
-        help="Skip the default Go2 contact-impulse plots",
+        help="Skip the default Go2 swing or contact-impulse plots",
     )
     parser.add_argument("--steps", type=int, help="Limit the number of playback control steps")
     parser.add_argument(
@@ -124,7 +132,7 @@ def get_play_args(argv=None):
 
 def _supports_contact_plots(args):
     return (
-        args.task == "go2osc_contact_impulse"
+        args.task in {"go2osc_swing", "go2osc_contact_impulse"}
         and args.backend == "mujoco"
         and torch.device(args.device).type == "cpu"
     )
@@ -138,11 +146,18 @@ def setup(args, *, staircase=None):
     leg_impulses = getattr(args, "leg_impulses", None)
     if leg_impulses is not None and args.task != "go2osc_contact_impulse":
         raise ValueError("--leg-impulses requires go2osc_contact_impulse")
+    heights = getattr(args, "swing_heights", None)
+    lengths = getattr(args, "swing_lengths", None)
+    fixed_swing = heights is not None or lengths is not None
+    if fixed_swing and args.task != "go2osc_swing":
+        raise ValueError("--swing-heights and --swing-lengths require go2osc_swing")
     if (
         getattr(args, "contact_plots", None) is not None
         and not _supports_contact_plots(args)
     ):
-        raise ValueError("--contact-plots requires go2osc_contact_impulse and MuJoCo CPU")
+        raise ValueError(
+            "--contact-plots requires a Go2 swing or contact-impulse task on MuJoCo CPU"
+        )
     if not load_task and any(
         getattr(args, key, None) is not None for key in ("velocity", "phase_offsets", "peak_loads", "cadence_hz", "load_trace")
     ):
@@ -228,28 +243,43 @@ def setup(args, *, staircase=None):
     if leg_impulses is not None:
         env.set_leg_impulses(leg_impulses)
 
+    if fixed_swing:
+        env.set_swing_amplitudes(heights=heights, lengths=lengths)
+        env.reset()
+
     runner = task_registry.make_alg_runner(env, train_cfg)
     runner.switch_to_eval()
     return env, runner
 
 
-def play(env, runner, *, steps=None, load_trace=None, contact_plots=None):
+def play(
+    env, runner, *, steps=None, load_trace=None, contact_plots=None, swing_keyboard=None
+):
     n_steps = 10 * int(env.max_episode_length) if steps is None else steps
     if n_steps < 1:
         raise ValueError("Playback steps must be positive")
     if load_trace is not None:
         load_trace.parent.mkdir(parents=True, exist_ok=True)
     load_task = hasattr(env, "set_motion_commands")
-    reset_episodes = load_task or hasattr(env, "set_leg_impulses")
+    reset_episodes = load_task or any(
+        hasattr(env, setter) for setter in ("set_leg_impulses", "set_swing_amplitudes")
+    )
     plots = nullcontext()
     if contact_plots is not None:
-        from gym.envs.go2.contact_plots import ContactPlots
+        if hasattr(env, "set_swing_amplitudes"):
+            from gym.envs.go2.swing_plots import SwingPlots
 
-        plots = ContactPlots(env, contact_plots)
+            plots = SwingPlots(env, contact_plots)
+        else:
+            from gym.envs.go2.contact_plots import ContactPlots
+
+            plots = ContactPlots(env, contact_plots)
 
     trace = load_trace.open("w") if load_trace is not None else nullcontext()
     with plots, trace as output:
         for step in range(n_steps):
+            if swing_keyboard is not None:
+                swing_keyboard.apply_pending()
             runner.set_actions(
                 runner.actor_cfg["actions"],
                 runner.get_inference_actions(),
@@ -321,7 +351,15 @@ if __name__ == "__main__":
                 "WARNING: the MuJoCo warp (GPU) backend has no interactive viewer "
                 "— nothing will render. Use --device cpu for playback."
             )
-        if args.keyboard and hasattr(env, "commands") and not args.headless:
+        swing_keyboard = None
+        if args.keyboard and args.task == "go2osc_swing" and not args.headless:
+            if _supports_contact_plots(args):
+                from gym.utils.interfaces.MujocoSwingKeyboardInterface import (
+                    MujocoSwingKeyboardInterface,
+                )
+
+                swing_keyboard = MujocoSwingKeyboardInterface(env)
+        elif args.keyboard and hasattr(env, "commands") and not args.headless:
             # Each viewer has its own input model: MuJoCo dispatches key
             # events via a callback, vlearn polls key state per frame.
             if args.backend == "vsim":
@@ -361,7 +399,7 @@ if __name__ == "__main__":
         try:
             play(
                 env, runner, steps=args.steps, load_trace=args.load_trace,
-                contact_plots=contact_plots,
+                contact_plots=contact_plots, swing_keyboard=swing_keyboard,
             )
         finally:
             env._backend.close()

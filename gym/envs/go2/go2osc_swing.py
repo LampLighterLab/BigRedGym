@@ -1,0 +1,210 @@
+"""Fixed-trot locomotion with per-foot swing height and forward stride targets."""
+
+import math
+
+import torch
+import torch.nn.functional as F
+
+from gym.envs.go2.gait_phase_controller import GAIT_OFFSETS
+from gym.envs.go2.go2osc import Go2Osc
+from gym.utils.sampling import masked_update
+from gym.utils.torch_quat import quat_apply
+
+
+class Go2OscSwing(Go2Osc):
+    tracks_forward_force = False
+    peak_force_override = True
+    swing_observer = None
+
+    def _init_buffers(self):
+        super()._init_buffers()
+        swing = self.cfg.swing
+        self.swing_height_command = torch.zeros_like(self.phase)
+        self.swing_length_command = torch.zeros_like(self.phase)
+        self.nominal_length = torch.zeros_like(self.phase[:, :1])
+        self.manual_swing_height = None
+        self.manual_swing_length = None
+        self.swing_start_forward = torch.zeros_like(self.phase)
+        self.full_swing = torch.zeros_like(self.phase, dtype=torch.bool)
+        self.previous_tip = self.phase.new_zeros((*self.phase.shape, 3))
+        self.heading = self.phase.new_zeros((self.num_envs, 2))
+        self.forward_axis = self.phase.new_tensor((1.0, 0.0, 0.0))
+        self.trot_offsets = self.phase.new_tensor(GAIT_OFFSETS["trot"])
+        self.foot_center_offset = self.phase.new_tensor(swing.foot_center_offset_m)
+        self.foot_bottom_offset = self.phase.new_tensor(
+            (0.0, 0.0, -swing.foot_radius_m)
+        )
+
+        self.height_cost = torch.zeros_like(self.phase[:, 0])
+        self.length_cost = torch.zeros_like(self.height_cost)
+        self.slip_cost = torch.zeros_like(self.height_cost)
+        self.contact_cost = torch.zeros_like(self.height_cost)
+
+    def _sample_swing_commands(self, mask):
+        cfg = self.cfg.swing
+        heights = self.manual_swing_height
+        if heights is None:
+            heights = torch.empty_like(self.phase).uniform_(*cfg.height_range_m)
+        lengths = self.manual_swing_length
+        if lengths is None:
+            jitter = cfg.length_jitter_m
+            variation = torch.empty_like(self.phase).uniform_(-jitter, jitter)
+            lengths = self.nominal_length + variation
+        masked_update(self.swing_height_command, heights, mask)
+        masked_update(self.swing_length_command, lengths, mask)
+
+    @property
+    def swing_length_limits(self):
+        cfg = self.cfg.swing
+        low, high = cfg.nominal_length_range_m
+        return low - cfg.length_jitter_m, high + cfg.length_jitter_m
+
+    def set_swing_amplitudes(self, *, heights=None, lengths=None):
+        """Set future playback targets in meters, ordered FL, FR, RL, RR."""
+        commands = {}
+        for values, axis, (lower, upper) in (
+            (heights, "height", self.cfg.swing.height_range_m),
+            (lengths, "length", self.swing_length_limits),
+        ):
+            if values is None:
+                continue
+            command = torch.as_tensor(
+                values, device=self.device, dtype=self.phase.dtype
+            )
+            within_range = (command >= lower) & (command <= upper)
+            if command.shape != (4,) or not within_range.all():
+                raise ValueError(
+                    f"Expected four {axis} targets between {lower:g} and {upper:g} m"
+                )
+            commands[axis] = command.clone()
+        for axis, command in commands.items():
+            setattr(self, f"manual_swing_{axis}", command)
+
+    def _foot_tip_offset(self):
+        rotation = self._rigid_body_quat[:, self.feet_indices]
+        local_offset = self.foot_center_offset.expand_as(rotation[..., :3])
+        center = quat_apply(rotation, local_offset)
+        return center + self.foot_bottom_offset
+
+    def _reset_idx(self, reset_mask):
+        super()._reset_idx(reset_mask)
+        trot = (self.phase[:, :1] + self.trot_offsets).remainder(math.tau)
+        masked_update(self.phase, trot, reset_mask)
+        forward = quat_apply(self.base_quat, self.forward_axis.expand(self.num_envs, 3))
+        heading = F.normalize(forward[:, :2], dim=1)
+        masked_update(self.heading, heading, reset_mask)
+        self.full_swing[reset_mask] = False
+        tip = self._rigid_body_pos[:, self.feet_indices] + self._foot_tip_offset()
+        masked_update(self.previous_tip, tip, reset_mask)
+
+        length_range = self.cfg.swing.nominal_length_range_m
+        lengths = torch.empty_like(self.nominal_length).uniform_(*length_range)
+        masked_update(self.nominal_length, lengths, reset_mask)
+        self._sample_swing_commands(reset_mask[:, None])
+        self._update_speed_command()
+        self._update_oscillator_observations()
+
+    def _update_speed_command(self):
+        self.commands[:, 0] = self.cfg.osc.omega * self.swing_length_command.mean(dim=1)
+
+    def _pre_decimation_step(self):
+        super()._pre_decimation_step()
+        self.height_cost.zero_()
+        self.length_cost.zero_()
+        self.slip_cost.zero_()
+        self.contact_cost.zero_()
+
+    def _post_physics_step(self):
+        previous_phase = self.phase
+        super()._post_physics_step()
+        offset = self._foot_tip_offset()
+        tip = self._rigid_body_pos[:, self.feet_indices] + offset
+        self._score_swing(previous_phase, tip)
+        self.previous_tip.copy_(tip)
+
+        foot_velocity = self._rigid_body_lin_vel[:, self.feet_indices]
+        angular_velocity = self._rigid_body_ang_vel[:, self.feet_indices]
+        tip_velocity = foot_velocity + torch.cross(angular_velocity, offset, dim=-1)
+        cfg = self.cfg.swing
+        load = self.measured_grf / cfg.contact_threshold_bw
+        loaded = load > 1
+        slip = tip_velocity[..., :2].norm(dim=-1) / cfg.slip_speed_m_s
+        self.slip_cost.add_((self._swing_loss(slip) * loaded).mean(dim=1))
+
+        sine = previous_phase.sin()
+        contact_strength = load.clamp(0.0, 1.0)
+        # Fade the contact objective near transitions where contact is ambiguous.
+        mismatch = torch.where(sine > 0, contact_strength, 1 - contact_strength)
+        self.contact_cost.add_((sine.abs() * mismatch).mean(dim=1))
+
+    def _score_swing(self, previous_phase, tip):
+        cfg = self.cfg.swing
+        takeoff = self.phase < previous_phase
+        peak = (previous_phase < math.pi / 2) & (self.phase >= math.pi / 2)
+        touchdown = (previous_phase < math.pi) & (self.phase >= math.pi)
+        advance = math.tau * self.cfg.osc.omega * self.dt / self.cfg.control.decimation
+
+        # Interpolate the foot position at the oscillator crossing between samples.
+        heading = self.heading[:, None, :]
+        previous_forward = (self.previous_tip[..., :2] * heading).sum(dim=-1)
+        forward = (tip[..., :2] * heading).sum(dim=-1)
+        start = previous_forward.lerp(
+            forward, ((math.tau - previous_phase) / advance).clamp(0.0, 1.0)
+        )
+        masked_update(self.swing_start_forward, start, takeoff)
+        self.full_swing |= takeoff
+
+        clearance = self.previous_tip[..., 2].lerp(
+            tip[..., 2], ((math.pi / 2 - previous_phase) / advance).clamp(0.0, 1.0)
+        )
+        landing = previous_forward.lerp(
+            forward, ((math.pi - previous_phase) / advance).clamp(0.0, 1.0)
+        )
+        displacement = landing - self.swing_start_forward
+        height_error = (clearance - self.swing_height_command) / cfg.height_tolerance_m
+        length_error = (
+            displacement - self.swing_length_command
+        ) / cfg.length_tolerance_m
+
+        # Match a dense reward's scale even though each foot scores once per cycle.
+        cycle_steps = 1.0 / (self.cfg.osc.omega * self.dt)
+        height_scored = peak & self.full_swing
+        length_scored = touchdown & self.full_swing
+        height_loss = self._swing_loss(height_error) * height_scored
+        length_loss = self._swing_loss(length_error) * length_scored
+        self.height_cost.add_(cycle_steps * height_loss.mean(dim=1))
+        self.length_cost.add_(cycle_steps * length_loss.mean(dim=1))
+        if self.swing_observer is not None:
+            self.swing_observer(
+                previous_phase >= math.pi,
+                height_scored,
+                clearance,
+                length_scored,
+                displacement,
+            )
+        self.full_swing &= ~touchdown
+
+        # Expose the next target half a stance before takeoff and hold through swing.
+        mid_stance = 1.5 * math.pi
+        preview = (previous_phase < mid_stance) & (self.phase >= mid_stance)
+        self._sample_swing_commands(preview)
+
+    @staticmethod
+    def _swing_loss(error):
+        return F.smooth_l1_loss(error, torch.zeros_like(error), reduction="none")
+
+    def _post_decimation_step(self):
+        super()._post_decimation_step()
+        self._update_speed_command()
+
+    def _reward_swing_height(self):
+        return -self.height_cost
+
+    def _reward_swing_length(self):
+        return -self.length_cost
+
+    def _reward_foot_slip(self):
+        return -self.slip_cost / self.cfg.control.decimation
+
+    def _reward_gait_contact(self):
+        return -self.contact_cost / self.cfg.control.decimation

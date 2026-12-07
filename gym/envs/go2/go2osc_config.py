@@ -180,3 +180,54 @@ class Go2OscContactImpulseRunnerCfg(Go2OscImpulseRunnerCfg):
 
     class runner(Go2OscImpulseRunnerCfg.runner):
         experiment_name = "go2osc_contact_impulse"
+
+
+class Go2OscSwingCfg(Go2OscCfg):
+    class gait_training(Go2OscCfg.gait_training):
+        enabled = False
+
+    class swing:
+        height_range_m = (0.04, 0.06)
+        nominal_length_range_m = (0.18, 0.22)
+        length_jitter_m = 0.01
+        height_tolerance_m = 0.035
+        length_tolerance_m = 0.10
+        # Bottom of the collision sphere in the flat-ground contact direction.
+        foot_center_offset_m = (-0.002, 0.0, 0.0)
+        foot_radius_m = 0.022
+        contact_threshold_bw = 0.05
+        slip_speed_m_s = 0.25
+
+    class scaling(Go2OscCfg.scaling):
+        swing_height_command = 0.05
+        swing_length_command = 0.20
+
+
+class Go2OscSwingRunnerCfg(Go2OscRunnerCfg):
+    class actor(Go2OscRunnerCfg.actor):
+        obs = [
+            name for name in Go2OscRunnerCfg.actor.obs if name != "peak_force_command"
+        ] + ["swing_height_command", "swing_length_command"]
+
+    class critic(Go2OscRunnerCfg.critic):
+        obs = [
+            name for name in Go2OscRunnerCfg.critic.obs
+            if name not in {"peak_force_command", "target_grf"}
+        ] + ["swing_height_command", "swing_length_command"]
+
+        class reward(Go2OscRunnerCfg.critic.reward):
+            class weights(Go2OscRunnerCfg.critic.reward.weights):
+                force_vertical_tracking = 0.0
+                force_forward_tracking = 0.0
+                forward_impulse_tracking = 0.0
+                rear_swing_clearance = 0.0
+                tracking_lin_vel = 5.0
+                lateral_drift = 4.0
+                yaw_drift = 1.5
+                swing_height = 1.5
+                swing_length = 2.0
+                foot_slip = 1.5
+                gait_contact = 1.0
+
+    class runner(Go2OscRunnerCfg.runner):
+        experiment_name = "go2osc_swing"

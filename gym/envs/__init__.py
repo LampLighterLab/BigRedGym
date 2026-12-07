@@ -24,6 +24,7 @@ class_dict = {
     "Go2Osc": ".go2.go2osc",
     "Go2OscImpulse": ".go2.go2osc_impulse",
     "Go2OscContactImpulse": ".go2.go2osc_contact_impulse",
+    "Go2OscSwing": ".go2.go2osc_swing",
 }
 
 config_dict = {
@@ -45,6 +46,7 @@ config_dict = {
     "Go2OscCfg": ".go2.go2osc_config",
     "Go2OscImpulseCfg": ".go2.go2osc_config",
     "Go2OscContactImpulseCfg": ".go2.go2osc_config",
+    "Go2OscSwingCfg": ".go2.go2osc_config",
 }
 
 runner_config_dict = {
@@ -66,6 +68,7 @@ runner_config_dict = {
     "Go2OscRunnerCfg": ".go2.go2osc_config",
     "Go2OscImpulseRunnerCfg": ".go2.go2osc_config",
     "Go2OscContactImpulseRunnerCfg": ".go2.go2osc_config",
+    "Go2OscSwingRunnerCfg": ".go2.go2osc_config",
 }
 
 task_dict = {
@@ -111,6 +114,7 @@ task_dict = {
         "Go2OscContactImpulseCfg",
         "Go2OscContactImpulseRunnerCfg",
     ],
+    "go2osc_swing": ["Go2OscSwing", "Go2OscSwingCfg", "Go2OscSwingRunnerCfg"],
 }
 
 

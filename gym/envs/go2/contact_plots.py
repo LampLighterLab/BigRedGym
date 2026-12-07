@@ -11,7 +11,7 @@ CONTACT_THRESHOLD_BW = 0.05
 
 def gait_contact_figure(
     edges, target_contact, actual_contact, foot_labels, *, title,
-    target_label="Desired contact",
+    target_label="Desired contact", threshold_bw=CONTACT_THRESHOLD_BW,
 ):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Patch
@@ -42,7 +42,7 @@ def gait_contact_figure(
     ax.grid(axis="x", alpha=0.25)
     ax.set(
         title=title,
-        xlabel=f"Time (s) · actual contact threshold = {CONTACT_THRESHOLD_BW:.2f} BW",
+        xlabel=f"Time (s) · actual contact threshold = {threshold_bw:.2f} BW",
     )
     ax.legend(
         handles=[
