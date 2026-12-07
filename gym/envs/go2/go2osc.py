@@ -42,6 +42,25 @@ class Go2Osc(Go2):
         self._load_delay = torch.zeros(
             self.num_envs, dtype=torch.long, device=self.device
         )
+        # Action delay (control.action_delay_max_steps): the joint targets the
+        # motors use lag the policy's output by a per-episode number of
+        # control steps (newest first), as sensing and actuation lag on the
+        # robot. The observation keeps the policy's latest output.
+        self._action_delay_max = int(
+            getattr(self.cfg.control, "action_delay_max_steps", 0)
+        )
+        self._target_history = torch.zeros(
+            self.num_envs,
+            self._action_delay_max + 1,
+            self.num_actuators,
+            device=self.device,
+        )
+        self._action_delay = torch.zeros(
+            self.num_envs, dtype=torch.long, device=self.device
+        )
+        self._delayed_target = torch.zeros(
+            self.num_envs, self.num_actuators, device=self.device
+        )
         self.osc_coupling = torch.zeros_like(self.osc_omega)
         self.osc_offset = torch.zeros_like(self.osc_omega)
 
@@ -114,6 +133,13 @@ class Go2Osc(Go2):
         # The policy has no authority over the locked leg; zero its targets so
         # observations and action-rate penalties ignore it.
         self.dof_pos_target[:, self._locked_dofs] = 0.0
+        if self._action_delay_max > 0:
+            self._target_history = torch.cat(
+                (self.dof_pos_target.unsqueeze(1), self._target_history[:, :-1]), dim=1
+            )
+            self._delayed_target = self._target_history[
+                torch.arange(self.num_envs, device=self.device), self._action_delay
+            ]
         self._ramp_commands()
         self._update_osc_params()
 
@@ -194,7 +220,15 @@ class Go2Osc(Go2):
             self.commands[ramp, 0] = previous[ramp]
 
     def _compute_torques(self):
-        torques = super()._compute_torques()
+        if self._action_delay_max > 0:
+            latest = self.dof_pos_target
+            self.dof_pos_target = self._delayed_target
+            try:
+                torques = super()._compute_torques()
+            finally:
+                self.dof_pos_target = latest
+        else:
+            torques = super()._compute_torques()
         if self._locked_dofs.numel() > 0:
             lock = self.cfg.leg_lock
             pos = self.dof_pos.index_select(1, self._locked_full_dofs)
@@ -316,6 +350,11 @@ class Go2Osc(Go2):
             )
             self._load_delay[:] = torch.where(reset_mask, delay, self._load_delay)
             self._load_history[reset_mask] = 0.0
+        if self._action_delay_max > 0:
+            delay = torch.randint_like(self._action_delay, self._action_delay_max + 1)
+            self._action_delay[:] = torch.where(reset_mask, delay, self._action_delay)
+            self._target_history[reset_mask] = 0.0
+            self._delayed_target[reset_mask] = 0.0
         omega_range = self.cfg.osc.omega_range
         if omega_range is not None:
             low, high = omega_range

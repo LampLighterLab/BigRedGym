@@ -610,14 +610,22 @@ HARDWARE_TASKS["go2osc_even_curriculum_100hz"] = {
     **HARDWARE_TASKS["go2osc_track_curriculum_100hz"],
     "even_load": 2.5,
 }
-# Even load 2.5 with start/stop: the wide study's baseline rewards (100 Hz
-# physics, no actuator limits, no pushes/friction range/sensor noise) plus the
-# even-load reward (2.5) and start/stop: stop commands (a quarter of
-# commands), starts at rest (30% of resets), the standing oscillator regime
-# (below 0.5 m/s: 1 Hz, ramped at 4 Hz/s), the 2 m/s^2 command ramp, turning
-# at up to 1 rad/s while moving, and a positive reward for standing still
-# when stopped (1.0). Start/stop is phased in over iterations 150-1100;
-# 1500 iterations.
+# Even load 2.5 with start/stop, for the robot: the wide study's baseline
+# rewards plus the even-load reward (2.5) and start/stop (stop commands for a
+# quarter of commands, starts at rest for 30% of resets, the standing
+# oscillator regime below 0.5 m/s at 1 Hz ramped at 4 Hz/s, the 2 m/s^2
+# command ramp, turning at up to 1 rad/s while moving, and a positive reward
+# for standing still when stopped), phased in over iterations 150-1100.
+# Sim-to-real (the policy trained without these chattered and fell on the
+# robot, and does so in simulation from 20 ms of delay):
+#   action_delay: the motors get the policy's output 0-3 control steps
+#     (0-30 ms) late, drawn per episode;
+#   LIMITS95_100HZ: torque clipped at 95% of each joint's limit, accelerating
+#     torque tapering to zero at 95% of its speed limit, and a penalty on joint
+#     speeds above 85% of the limit (100 Hz physics);
+#   sensors: observation noise, noisy and delayed foot loads for the
+#     oscillators, wider link-mass randomization.
+# 2000 iterations.
 HARDWARE_TASKS["go2osc_even"] = {
     "even_load": 2.5,
     "standing": 1.0,
@@ -629,7 +637,10 @@ HARDWARE_TASKS["go2osc_even"] = {
         "startstop_ramp": [150 * 8, 1100 * 8],
     },
     "init_state": {"rest_prob": 0.3},
-    "max_iterations": 1500,
+    "action_delay": 3,
+    **LIMITS95_100HZ,
+    "sensors": True,
+    "max_iterations": 2000,
 }
 WIDE_SETTINGS.update({k: v for b in FOLLOWUP_BATCHES.values() for k, v in b.items()})
 # Each follow-up setting's reference: the setting it adds one change to.
@@ -691,6 +702,8 @@ def study_cfgs(setting, wide=False):
     init_from = changed.pop("init_from", None)
     motor_limits = changed.pop("motor_limits", {})
     sim_hz = changed.pop("sim_hz", None)  # physics rate [Hz] (policy rate unchanged)
+    # Per-episode action delay of 0..action_delay control steps (0 = none).
+    action_delay = changed.pop("action_delay", 0)
     max_iterations = changed.pop("max_iterations", None)  # default for train.py
     weights = {**STUDY_BASE_WEIGHTS, **changed}
 
@@ -724,6 +737,7 @@ def study_cfgs(setting, wide=False):
         or init_state
         or motor_limits
         or sim_hz
+        or action_delay
     ):
         base = env_cfg
 
@@ -778,6 +792,8 @@ def study_cfgs(setting, wide=False):
             startup.link_mass_scale_range = list(
                 robust.domain_randomization.startup.link_mass_scale_range
             )
+        if action_delay:
+            EnvCfg.control.action_delay_max_steps = int(action_delay)
         if sim_hz:
             # Physics-step quantities keep their meaning in seconds: the foot
             # load delay (in steps) and the oscillator noise (added per step).

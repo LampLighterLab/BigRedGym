@@ -70,7 +70,9 @@ class _LockedLegPolicy:
 
 class TripedalEven(CustomConfig):
     """go2osc_even: baseline rewards plus the even-load reward
-    (2.5), start/stop with a positive standing reward, 100 Hz physics."""
+    (2.5), start/stop with a positive standing reward, 100 Hz physics.
+    Trained with 0-30 ms action delay, motor limits and sensor noise,
+    so nothing extra is needed here for the robot's latency."""
 
     task_name = "go2osc_even"
 
