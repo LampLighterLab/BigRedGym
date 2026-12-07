@@ -19,7 +19,6 @@ from scripts import train
 
 
 TASK = "go2jump"
-GATE = "ready_or_terminate"
 
 
 @dataclass(frozen=True)
@@ -111,8 +110,11 @@ def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco"):
     cfg, runner = train.setup(train.get_train_args(args), env_cfg, runner_cfg)
     run = Path(cfg.log_dir)
     try:
-        runner.env.set_scheduled_training_trigger(GATE)
-        if runner.it != 0 or runner.env.scheduled_training_trigger != GATE:
+        if (
+            runner.it != 0
+            or runner.env.scheduled_training_trigger
+            != env_cfg.jump.scheduled_training_trigger
+        ):
             raise RuntimeError(f"Incorrect initial iteration or readiness gate: {run}")
         metadata = {
             "study_kind": "scheduled_trigger_readiness_fresh",

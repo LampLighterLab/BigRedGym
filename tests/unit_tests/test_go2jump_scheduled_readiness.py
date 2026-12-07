@@ -1,6 +1,6 @@
 """Scheduled-trigger readiness gate and its runner-level masking contract.
 
-The gate is a runtime selector on the noninteractive deploy_v1 schedule only.
+The gate is a saved config selector on the noninteractive deploy_v1 schedule only.
 These tests drive the substep/control-boundary hooks directly so the software
 trace does not depend on the physical simulator settling.
 """
@@ -58,9 +58,10 @@ def _prepare_schedule(env, wait):
     env._auto_wait.fill_(wait)
 
 
-def test_selector_defaults_to_permissive_and_validates_changes(aligned):
+def test_selector_defaults_to_gated_and_validates_changes(aligned):
     env = aligned
-    assert env.scheduled_training_trigger == "permissive"
+    assert env.scheduled_training_trigger == "ready_or_terminate"
+    assert env.cfg.jump.scheduled_training_trigger == "ready_or_terminate"
     with pytest.raises(ValueError, match="scheduled training trigger"):
         env.set_scheduled_training_trigger("unknown")
     env.set_scheduled_training_trigger("ready_or_terminate")
@@ -84,6 +85,92 @@ def test_selector_rejects_gated_mode_on_legacy_contract():
     with pytest.raises(ValueError, match="requires deploy_v1"):
         env.set_scheduled_training_trigger("ready_or_terminate")
     assert env.scheduled_training_trigger == "permissive"
+
+
+@pytest.mark.parametrize("mode", ["permissive", "missing"])
+def test_constructor_preserves_explicit_and_old_config_modes(mode):
+    cfg, runner = Go2JumpAlignedCfg(), Go2JumpAlignedRunnerCfg()
+    cfg.env.num_envs = 1
+    cfg.seed = 123
+    if mode == "missing":
+        from types import SimpleNamespace
+
+        from gym.utils.helpers import class_to_dict
+
+        values = class_to_dict(cfg.jump)
+        values.pop("scheduled_training_trigger")
+        cfg.jump = SimpleNamespace(**values)
+    else:
+        cfg.jump.scheduled_training_trigger = mode
+    apply_domain_randomization_override(cfg, "off")
+    task_registry.convert_frequencies_to_params(cfg, runner)
+    env = Go2Jump(cfg, "cpu", True, select_backend(cfg, "cpu"))
+    try:
+        assert env.scheduled_training_trigger == "permissive"
+    finally:
+        env._backend.close()
+
+
+@pytest.mark.parametrize("mode", ["unknown", None, True])
+def test_constructor_rejects_invalid_config_gate(mode):
+    cfg = Go2JumpAlignedCfg()
+    cfg.jump.scheduled_training_trigger = mode
+    with pytest.raises(ValueError, match="scheduled training trigger"):
+        Go2Jump(cfg, "cpu", True, None)
+
+
+def test_generic_train_setup_activates_configured_gate(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from gym.utils.helpers import class_to_dict
+    from scripts import train
+
+    cfg, runner_cfg = Go2JumpAlignedCfg(), Go2JumpAlignedRunnerCfg()
+    apply_domain_randomization_override(cfg, "off")
+    cfg.jump.settle_time = 10.0  # Force unready at the scheduled boundary.
+    monkeypatch.setattr(
+        task_registry,
+        "set_log_dir_name",
+        lambda c: setattr(c, "log_dir", str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        task_registry, "make_alg_runner", lambda env, c: SimpleNamespace(env=env)
+    )
+    monkeypatch.setattr(train.wandb_singleton.WandbSingleton, "setup_wandb", Mock())
+    monkeypatch.setattr(
+        train.local_code_save_helper, "save_local_files_to_logs", Mock()
+    )
+    args = train.get_train_args(
+        [
+            "--task",
+            "go2jump",
+            "--device",
+            "cpu",
+            "--num_envs",
+            "2",
+            "--seed",
+            "123",
+            "--headless",
+            "--disable_wandb",
+        ]
+    )
+    _, runner = train.setup(args, cfg, runner_cfg)
+    env = runner.env
+    try:
+        assert env.scheduled_training_trigger == "ready_or_terminate"
+        assert class_to_dict(env.cfg)["jump"]["scheduled_training_trigger"] == (
+            "ready_or_terminate"
+        )
+        env._auto_wait.zero_()
+        for _ in range(30):
+            env.step()
+        env._check_terminations_and_timeouts()
+        assert (env.outcome == 4).all()
+        assert env.terminated.all()
+        assert env.metric_accepted_triggers == 0
+    finally:
+        env._backend.close()
 
 
 def test_boundary_uses_current_readiness_not_sticky_achieved(aligned):
@@ -241,9 +328,11 @@ def test_physical_failure_at_boundary_keeps_its_classification(aligned):
     assert env.metric_accepted_triggers == 0
 
 
-def test_permissive_default_still_accepts_unready_worlds(aligned):
+def test_explicit_permissive_still_accepts_unready_worlds(aligned):
     env = aligned
+    env.set_scheduled_training_trigger("permissive")
     assert env.scheduled_training_trigger == "permissive"
+    assert env.cfg.jump.scheduled_training_trigger == "permissive"
     _prepare_schedule(env, wait=0.0)
     env._jump_measurements = _measurements(torch.zeros(2, dtype=torch.bool))
     for _ in range(30):
@@ -374,12 +463,25 @@ def test_submission_plan_keeps_default_and_smoke_budgets_separate():
 
 
 @pytest.mark.parametrize("smoke", [None, "cpu"])
-def test_launcher_passes_full_budget_to_one_fresh_runner(monkeypatch, tmp_path, smoke):
+@pytest.mark.parametrize("mode", ["ready_or_terminate", "permissive"])
+def test_launcher_passes_full_budget_to_one_fresh_runner(
+    monkeypatch, tmp_path, smoke, mode
+):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
     import start_from_scratch_train as launcher
 
+    get_cfgs = launcher.task_registry.get_cfgs
+
+    def configured(*args, **kwargs):
+        from copy import deepcopy
+
+        env_cfg, runner_cfg = deepcopy(get_cfgs(*args, **kwargs))
+        env_cfg.jump.scheduled_training_trigger = mode
+        return env_cfg, runner_cfg
+
+    monkeypatch.setattr(launcher.task_registry, "get_cfgs", configured)
     plan = launcher.training_plan(smoke)
     env = SimpleNamespace(
         cfg={},
@@ -389,16 +491,19 @@ def test_launcher_passes_full_budget_to_one_fresh_runner(monkeypatch, tmp_path, 
         launch_reward_accounting="best_progress",
         _backend=Mock(),
     )
-    env.set_scheduled_training_trigger = lambda gate: setattr(
-        env, "scheduled_training_trigger", gate
-    )
     runner = SimpleNamespace(it=0, env=env)
     cfg = SimpleNamespace(log_dir=str(tmp_path))
-    setup = Mock(return_value=(cfg, runner))
+
+    def setup_env(args, env_cfg, runner_cfg):
+        env.cfg = env_cfg
+        env.scheduled_training_trigger = env_cfg.jump.scheduled_training_trigger
+        return cfg, runner
+
+    setup = Mock(side_effect=setup_env)
     monkeypatch.setattr(launcher.train, "setup", setup)
 
     def complete(active_cfg, active_runner):
-        assert active_runner.env.scheduled_training_trigger == "ready_or_terminate"
+        assert active_runner.env.scheduled_training_trigger == mode
         active_runner.it = plan.total_updates
         torch.save(
             {"iter": active_runner.it}, tmp_path / f"model_{active_runner.it}.pt"
@@ -415,4 +520,9 @@ def test_launcher_passes_full_budget_to_one_fresh_runner(monkeypatch, tmp_path, 
     assert args.num_envs == plan.worlds and args.seed == 17
     assert not args.resume and not runner_cfg.runner.resume and args.load_run is None
     train.assert_called_once_with(cfg, runner)
+    import json
+
+    metadata = json.loads((tmp_path / "branch_metadata.json").read_text())
+    assert metadata["scheduled_training_trigger"] == mode
+    assert metadata["env_cfg"]["jump"]["scheduled_training_trigger"] == mode
     env._backend.close.assert_called_once()

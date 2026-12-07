@@ -323,6 +323,7 @@ def test_actor_clock_continues_after_reward_lifecycle(aligned, state):
 
 def test_schedule_policy_boundary_zero_clock_one_event_no_queue(aligned):
     env = aligned
+    env.set_scheduled_training_trigger("permissive")
     env.set_interactive_mode(False)
     env._auto_wait.zero_()
     # Keep actual physics fixed; exercise the exact substep and boundary hooks.

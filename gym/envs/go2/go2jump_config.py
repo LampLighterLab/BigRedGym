@@ -30,6 +30,7 @@ class Go2JumpCfg(Go2TrotCfg):
 
     class jump:
         controller_contract = "legacy_v1"
+        scheduled_training_trigger = "permissive"
         goal_height_range = [0.45, 0.65]
         auto_wait_range = [0.0, 1.0]
         settle_time = 0.3
@@ -115,6 +116,7 @@ class Go2JumpAlignedCfg(Go2JumpCfg):
 
     class jump(Go2JumpCfg.jump):
         controller_contract = "deploy_v1"
+        scheduled_training_trigger = "ready_or_terminate"
         scheduled_goal_heights = (0.45, 0.50)
         auto_trigger_delay = 0.3
         # Measured zero-residual standing body-origin height, not COM or reset z.

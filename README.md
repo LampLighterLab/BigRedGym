@@ -145,7 +145,55 @@ sensor freshness after a masked reference reset.
 
 The default run uses seed 17, 2,048 worlds and 1,000 continuous PPO updates (about 18 minutes on an RTX 5090). Checkpoints are saved every 100 updates. The launcher regenerates the takeoff and elevated-landing reference bank at 30/2 for training only. Of ordinary starts, 25% receive no trigger; the remainder get a readiness-gated attempt after 0.3–3 s. Use the root launcher for this recipe.
 
-Select `logs/go2jump_standing_reference/<run>/model_1000.pt`. Substitute the run directory name printed by the launcher:
+**Scheduled readiness gate.** Deploy-aligned jump configs default to
+`jump.scheduled_training_trigger = "ready_or_terminate"`. Both `scripts/train.py`
+and `start_from_scratch_train.py` read this config: an unready robot terminates
+with outcome 4 at its scheduled trigger time, rather than receiving a jump
+command. Set the field to `"permissive"` to explicitly select historical behavior.
+The root launcher records the selected value in `branch_metadata.json`; runtime
+selector changes also update the environment config. Old saved configs lacking
+the field retain permissive behavior. Interactive playback and manual triggers
+are unaffected. The root launcher's reference-bank recipe is still separate
+from generic training.
+
+### Find and play your freshly trained policy
+
+Run these commands from `BigRedGym/`. Playback loads a saved checkpoint from
+`logs/<task>/<run>/`, not a bundled or exported policy. Find the run directory
+printed by training (the completed launcher prints `Final checkpoint: ...`), or
+list the available directories, newest modified first:
+
+```bash
+TASK=go2jump_standing_reference
+ls -td logs/"$TASK"/*/
+```
+
+Choose the directory belonging to your training invocation. A name containing
+`v05-V05-` is a full root-launcher run; `v05-V05-smoke-` is only a ten-update
+smoke test. Do not assume the newest directory is the intended run if you also
+ran smoke tests or other experiments. Set `RUN` to its folder name only (not
+the full path), then list its saved checkpoints in numeric order:
+
+```bash
+RUN='<run directory name>'
+ls -1 "logs/$TASK/$RUN"/model_*.pt | sort -V
+```
+
+For example, `model_200.pt` means checkpoint `200`. Use a checkpoint that exists:
+an ongoing run may not have `model_1000.pt` yet, and `model_0.pt` is the initial,
+untrained policy. Play your selected checkpoint with its saved configuration:
+
+```bash
+CHECKPOINT=200 # Replace with the saved iteration you want to play.
+python -m scripts.play --task "$TASK" --experiment_name "$TASK" --original_cfg --load_run "$RUN" --checkpoint "$CHECKPOINT" --seed 17
+```
+
+Check the startup line `Loading model from: ...` to confirm the exact run and
+checkpoint. Omitting `--checkpoint` (or using `--checkpoint -1`) selects the
+highest numbered saved model in the named run. Playback loads the policy once
+at startup; restart it to load newer checkpoints as training progresses.
+
+For a completed 1,000-update run, playback, export and verification are:
 
 ```bash
 TASK=go2jump_standing_reference

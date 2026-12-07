@@ -52,7 +52,10 @@ class Go2Jump(Go2Trot):
         self._interactive = False
         self._constructing = True
         self._interface_warmup = False
-        self._scheduled_training_trigger = "permissive"
+        # Saved configs predating this field keep their historical behavior.
+        mode = getattr(cfg.jump, "scheduled_training_trigger", "permissive")
+        self._validate_scheduled_training_trigger(mode)
+        self._scheduled_training_trigger = mode
         self._launch_score_form = "concave" if self._deploy_aligned else "quadratic"
         self._launch_reward_accounting = (
             "best_progress" if self._deploy_aligned else "integrated"
@@ -78,11 +81,23 @@ class Go2Jump(Go2Trot):
         evaluates readiness only at the schedule boundary: ready worlds rearm and
         accept as before, unready worlds end with outcome 4 without arming,
         launching, or retaining a queued attempt for later. Explicit ``trigger``
-        and ``rearm`` are never gated. This runtime-only selector persists across
-        resets and must be saved by study callers; it is neither config nor
-        observation. Changes are forbidden during an active event, and selecting
-        the current mode is a no-op.
+        and ``rearm`` are never gated. The selector is initialized from
+        cfg.jump.scheduled_training_trigger and persists across resets. Runtime
+        changes also update the config for serialization. It is not an observation.
+        Changes are forbidden during an active event; selecting the current mode
+        is a no-op.
         """
+        self._validate_scheduled_training_trigger(mode)
+        if mode == self._scheduled_training_trigger:
+            return
+        if self.active.any():
+            raise ValueError(
+                "cannot change scheduled training trigger during an active event"
+            )
+        self._scheduled_training_trigger = mode
+        self.cfg.jump.scheduled_training_trigger = mode
+
+    def _validate_scheduled_training_trigger(self, mode):
         if not isinstance(mode, str) or mode not in (
             "permissive",
             "ready_or_terminate",
@@ -91,15 +106,8 @@ class Go2Jump(Go2Trot):
                 "scheduled training trigger must be 'permissive' or "
                 "'ready_or_terminate'"
             )
-        if mode == self._scheduled_training_trigger:
-            return
-        if not self._deploy_aligned:
+        if mode != "permissive" and not self._deploy_aligned:
             raise ValueError("scheduled training trigger gate requires deploy_v1")
-        if self.active.any():
-            raise ValueError(
-                "cannot change scheduled training trigger during an active event"
-            )
-        self._scheduled_training_trigger = mode
 
     @property
     def launch_reward_accounting(self):
