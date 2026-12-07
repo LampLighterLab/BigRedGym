@@ -25,12 +25,12 @@ What differs from go2trot (all handled in this file, no other deploy changes):
 - Walking frequency: 3 Hz; remote Y / B raise / lower it by 0.75 Hz
   (1.5-6 Hz), applied the next time the robot is standing.
 - Gains kp 20, kd 0.5 (as trained); action smoothing (exp_moving_avg) on
-  with the trained 0.03 s time constant (go2_deploy's default is 0.095 s)
-  (training had none; every simulated robot fell with it on). Both are set on
-  the first control step, before any command is sent.
+  with the trained 0.03 s time constant (go2_deploy's default is 0.095 s).
+  Both are set on the first control step, before any command is sent.
 - Body weight in foot-sensor units is calibrated while the robot stands on
-  four legs before the policy starts (INTERMEDIATE, or the first 0.2 s of
-  CUSTOM_CTRL if switched straight from RECOVERY).
+  four legs before the policy starts (INTERMEDIATE). Switched straight from
+  RECOVERY, the stored standing_weight is used instead: calibrating while the
+  policy moves the legs read 94 instead of 138 on the robot.
 """
 
 import math
@@ -118,6 +118,10 @@ class TripedalEven(CustomConfig):
     # Remote full stick: forward 2 m/s, no sideways, turn 1 rad/s
     command_limits = {"lin_vel_x": 2.0, "lin_vel_y": 0.0, "yaw_vel": 1.0}
     lock_pos = [0.0, 1.36, -2.65]  # front-right hip, thigh, calf [rad]
+    # Sum of the four foot sensors standing on four legs (course Go2, measured
+    # in RECOVERY before a run); used when there was no INTERMEDIATE stand to
+    # calibrate on.
+    standing_weight = 138.5
 
     # Oscillators (go2osc_config: osc and the deploy settings' osc)
     frequency = 3.0  # [Hz] walking frequency
@@ -176,8 +180,13 @@ class TripedalEven(CustomConfig):
             mc.osc_fresh = True
             mc.held_speed = 0.0  # never start walking on an earlier run's speed
             return
-        if mc.osc_weight is None:  # switched straight from RECOVERY: standing
-            self._calibrate(mc, msg)
+        if mc.osc_weight is None:  # switched straight from RECOVERY
+            mc.osc_weight = self.standing_weight
+            print(
+                f"[tripedal] body weight = {mc.osc_weight:.1f} foot-sensor units "
+                "(stored; not calibrated before the policy started)",
+                flush=True,
+            )
 
         # Commands (Go2Osc._resample_commands / _ramp_commands): forward only,
         # below the threshold means stop, and no turning while stopped.
