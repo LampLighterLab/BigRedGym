@@ -106,12 +106,12 @@ def get_play_args(argv=None):
         help="Fixed fore-aft impulses per scheduled stance in BW·s",
     )
     parser.add_argument(
-        "--swing-heights", nargs=4, type=float, metavar=("FL", "FR", "RL", "RR"),
-        help="Fixed swing-apex clearances in meters for go2osc_swing",
+        "--swing-height", type=float, metavar="M",
+        help="Shared swing-apex clearance in meters for go2osc_swing",
     )
     parser.add_argument(
-        "--swing-lengths", nargs=4, type=float, metavar=("FL", "FR", "RL", "RR"),
-        help="Fixed fore-aft swing displacements in meters for go2osc_swing",
+        "--swing-length", type=float, metavar="M",
+        help="Shared fore-aft swing displacement in meters for go2osc_swing",
     )
     plot_options = parser.add_mutually_exclusive_group()
     plot_options.add_argument(
@@ -146,11 +146,11 @@ def setup(args, *, staircase=None):
     leg_impulses = getattr(args, "leg_impulses", None)
     if leg_impulses is not None and args.task != "go2osc_contact_impulse":
         raise ValueError("--leg-impulses requires go2osc_contact_impulse")
-    heights = getattr(args, "swing_heights", None)
-    lengths = getattr(args, "swing_lengths", None)
-    fixed_swing = heights is not None or lengths is not None
+    height = getattr(args, "swing_height", None)
+    length = getattr(args, "swing_length", None)
+    fixed_swing = height is not None or length is not None
     if fixed_swing and args.task != "go2osc_swing":
-        raise ValueError("--swing-heights and --swing-lengths require go2osc_swing")
+        raise ValueError("--swing-height and --swing-length require go2osc_swing")
     if (
         getattr(args, "contact_plots", None) is not None
         and not _supports_contact_plots(args)
@@ -244,7 +244,7 @@ def setup(args, *, staircase=None):
         env.set_leg_impulses(leg_impulses)
 
     if fixed_swing:
-        env.set_swing_amplitudes(heights=heights, lengths=lengths)
+        env.set_swing_amplitudes(height=height, length=length)
         env.reset()
 
     runner = task_registry.make_alg_runner(env, train_cfg)

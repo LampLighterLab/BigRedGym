@@ -3,37 +3,29 @@
 from queue import Empty, SimpleQueue
 
 
-SWING_KEYCODES = frozenset(b"12345[]KI")
+SWING_KEYCODES = frozenset(b"[]KI")
 
 
 class MujocoSwingKeyboardInterface:
     def __init__(self, env):
         self.env = env
         self.keys = SimpleQueue()
-        self.legs = ("FL", "FR", "RL", "RR")
-        self.selection = slice(None)
         self.height_limits = env.cfg.swing.height_range_m
         self.length_limits = env.swing_length_limits
-        self.heights = self._initial_targets(
-            env.manual_swing_height, self.height_limits
-        )
-        self.lengths = self._initial_targets(
-            env.manual_swing_length, self.length_limits
-        )
+        self.height = env.manual_swing_height
+        if self.height is None:
+            self.height = sum(self.height_limits) / 2
+        self.length = env.manual_swing_length
+        if self.length is None:
+            self.length = sum(self.length_limits) / 2
         self._set_targets()
 
         self.previous_callback = env._backend._viewer_key_callback
         env._backend._viewer_key_callback = self._on_key
         print(
-            "Swing keys: [ / ] height −/+0.5 cm; K / I length −/+1 cm; "
-            "1 all feet, 2 FL, 3 FR, 4 RL, 5 RR",
+            "Swing keys (all feet): [ / ] height −/+0.5 cm; K / I length −/+1 cm",
             flush=True,
         )
-
-    def _initial_targets(self, manual, limits):
-        if manual is not None:
-            return manual.clone()
-        return self.env.phase.new_full((4,), sum(limits) / 2)
 
     def _on_key(self, keycode):
         if keycode in SWING_KEYCODES:
@@ -52,33 +44,20 @@ class MujocoSwingKeyboardInterface:
             self._apply_key(key)
 
     def _apply_key(self, key):
-        if ord("1") <= key <= ord("5"):
-            if key == ord("1"):
-                self.selection = slice(None)
-                name = "all feet"
-            else:
-                self.selection = key - ord("2")
-                name = self.legs[self.selection]
-            print(f"Swing selection: {name}", flush=True)
-            return
-
         if key in b"[]":
-            targets = self.heights
-            limits = self.height_limits
+            lower, upper = self.height_limits
             change = 0.005 if key == ord("]") else -0.005
+            self.height = min(upper, max(lower, self.height + change))
         else:
-            targets = self.lengths
-            limits = self.length_limits
+            lower, upper = self.length_limits
             change = 0.01 if key == ord("I") else -0.01
-        targets[self.selection] = (targets[self.selection] + change).clamp(*limits)
+            self.length = min(upper, max(lower, self.length + change))
         self._set_targets()
-        heights = ", ".join(f"{value * 100:.1f}" for value in self.heights.tolist())
-        lengths = ", ".join(f"{value * 100:.1f}" for value in self.lengths.tolist())
         print(
-            f"Next swing targets (FL, FR, RL, RR): height [{heights}] cm, "
-            f"length [{lengths}] cm",
+            f"Next shared swing targets: height {100 * self.height:.1f} cm, "
+            f"length {100 * self.length:.1f} cm",
             flush=True,
         )
 
     def _set_targets(self):
-        self.env.set_swing_amplitudes(heights=self.heights, lengths=self.lengths)
+        self.env.set_swing_amplitudes(height=self.height, length=self.length)

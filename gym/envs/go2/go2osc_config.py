@@ -187,11 +187,12 @@ class Go2OscSwingCfg(Go2OscCfg):
         enabled = False
 
     class swing:
-        height_range_m = (0.04, 0.06)
-        nominal_length_range_m = (0.18, 0.22)
-        length_jitter_m = 0.01
+        height_range_m = (0.03, 0.09)
+        length_range_m = (0.12, 0.28)
         height_tolerance_m = 0.035
         length_tolerance_m = 0.10
+        height_huber_delta_m = 0.05
+        length_huber_delta_m = 0.10
         # Bottom of the collision sphere in the flat-ground contact direction.
         foot_center_offset_m = (-0.002, 0.0, 0.0)
         foot_radius_m = 0.022
@@ -221,7 +222,7 @@ class Go2OscSwingRunnerCfg(Go2OscRunnerCfg):
                 force_forward_tracking = 0.0
                 forward_impulse_tracking = 0.0
                 rear_swing_clearance = 0.0
-                tracking_lin_vel = 5.0
+                tracking_lin_vel = 0.0
                 lateral_drift = 4.0
                 yaw_drift = 1.5
                 swing_height = 1.5

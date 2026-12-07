@@ -1,4 +1,4 @@
-"""Fixed-trot locomotion with per-foot swing height and forward stride targets."""
+"""Fixed-trot locomotion with shared swing height and stride targets."""
 
 import math
 
@@ -19,9 +19,13 @@ class Go2OscSwing(Go2Osc):
     def _init_buffers(self):
         super()._init_buffers()
         swing = self.cfg.swing
+        height_cutoff = getattr(swing, "height_huber_delta_m", 0.05)
+        length_cutoff = getattr(swing, "length_huber_delta_m", 0.10)
+        self.height_huber_delta = height_cutoff / swing.height_tolerance_m
+        self.length_huber_delta = length_cutoff / swing.length_tolerance_m
+        # Retain one observation slot per foot for existing checkpoints.
         self.swing_height_command = torch.zeros_like(self.phase)
         self.swing_length_command = torch.zeros_like(self.phase)
-        self.nominal_length = torch.zeros_like(self.phase[:, :1])
         self.manual_swing_height = None
         self.manual_swing_length = None
         self.swing_start_forward = torch.zeros_like(self.phase)
@@ -40,45 +44,48 @@ class Go2OscSwing(Go2Osc):
         self.slip_cost = torch.zeros_like(self.height_cost)
         self.contact_cost = torch.zeros_like(self.height_cost)
 
-    def _sample_swing_commands(self, mask):
-        cfg = self.cfg.swing
-        heights = self.manual_swing_height
-        if heights is None:
-            heights = torch.empty_like(self.phase).uniform_(*cfg.height_range_m)
-        lengths = self.manual_swing_length
-        if lengths is None:
-            jitter = cfg.length_jitter_m
-            variation = torch.empty_like(self.phase).uniform_(-jitter, jitter)
-            lengths = self.nominal_length + variation
-        masked_update(self.swing_height_command, heights, mask)
-        masked_update(self.swing_length_command, lengths, mask)
+    def _reset_swing_commands(self, reset_mask):
+        for target, manual, limits in (
+            (
+                self.swing_height_command,
+                self.manual_swing_height,
+                self.cfg.swing.height_range_m,
+            ),
+            (
+                self.swing_length_command,
+                self.manual_swing_length,
+                self.swing_length_limits,
+            ),
+        ):
+            if manual is None:
+                sample = torch.empty_like(target[:, :1]).uniform_(*limits)
+                masked_update(target, sample, reset_mask)
+            else:
+                target.masked_fill_(reset_mask[:, None], manual)
 
     @property
     def swing_length_limits(self):
         cfg = self.cfg.swing
+        if hasattr(cfg, "length_range_m"):
+            return cfg.length_range_m
+        # Older checkpoints retain their saved command bounds with --original_cfg.
         low, high = cfg.nominal_length_range_m
         return low - cfg.length_jitter_m, high + cfg.length_jitter_m
 
-    def set_swing_amplitudes(self, *, heights=None, lengths=None):
-        """Set future playback targets in meters, ordered FL, FR, RL, RR."""
-        commands = {}
-        for values, axis, (lower, upper) in (
-            (heights, "height", self.cfg.swing.height_range_m),
-            (lengths, "length", self.swing_length_limits),
+    def set_swing_amplitudes(self, *, height=None, length=None):
+        """Queue one height and one stride in meters for all feet."""
+        for value, axis, (lower, upper) in (
+            (height, "height", self.cfg.swing.height_range_m),
+            (length, "length", self.swing_length_limits),
         ):
-            if values is None:
-                continue
-            command = torch.as_tensor(
-                values, device=self.device, dtype=self.phase.dtype
-            )
-            within_range = (command >= lower) & (command <= upper)
-            if command.shape != (4,) or not within_range.all():
+            if value is not None and not lower <= value <= upper:
                 raise ValueError(
-                    f"Expected four {axis} targets between {lower:g} and {upper:g} m"
+                    f"Expected swing {axis} between {lower:g} and {upper:g} m"
                 )
-            commands[axis] = command.clone()
-        for axis, command in commands.items():
-            setattr(self, f"manual_swing_{axis}", command)
+        if height is not None:
+            self.manual_swing_height = float(height)
+        if length is not None:
+            self.manual_swing_length = float(length)
 
     def _foot_tip_offset(self):
         rotation = self._rigid_body_quat[:, self.feet_indices]
@@ -97,15 +104,8 @@ class Go2OscSwing(Go2Osc):
         tip = self._rigid_body_pos[:, self.feet_indices] + self._foot_tip_offset()
         masked_update(self.previous_tip, tip, reset_mask)
 
-        length_range = self.cfg.swing.nominal_length_range_m
-        lengths = torch.empty_like(self.nominal_length).uniform_(*length_range)
-        masked_update(self.nominal_length, lengths, reset_mask)
-        self._sample_swing_commands(reset_mask[:, None])
-        self._update_speed_command()
+        self._reset_swing_commands(reset_mask)
         self._update_oscillator_observations()
-
-    def _update_speed_command(self):
-        self.commands[:, 0] = self.cfg.osc.omega * self.swing_length_command.mean(dim=1)
 
     def _pre_decimation_step(self):
         super()._pre_decimation_step()
@@ -129,7 +129,8 @@ class Go2OscSwing(Go2Osc):
         load = self.measured_grf / cfg.contact_threshold_bw
         loaded = load > 1
         slip = tip_velocity[..., :2].norm(dim=-1) / cfg.slip_speed_m_s
-        self.slip_cost.add_((self._swing_loss(slip) * loaded).mean(dim=1))
+        slip_loss = F.smooth_l1_loss(slip, torch.zeros_like(slip), reduction="none")
+        self.slip_cost.add_((slip_loss * loaded).mean(dim=1))
 
         sine = previous_phase.sin()
         contact_strength = load.clamp(0.0, 1.0)
@@ -139,41 +140,51 @@ class Go2OscSwing(Go2Osc):
 
     def _score_swing(self, previous_phase, tip):
         cfg = self.cfg.swing
-        takeoff = self.phase < previous_phase
+        # Detect both diagonal exchanges on the same reference oscillator.
+        reference = previous_phase[:, :1]
+        new_reference = self.phase[:, :1]
+        wrapped = new_reference < reference
+        halfway = (reference < math.pi) & (new_reference >= math.pi)
+        first_diagonal = self.trot_offsets == 0
+        takeoff = torch.where(first_diagonal, wrapped, halfway)
+        touchdown = torch.where(first_diagonal, halfway, wrapped)
         peak = (previous_phase < math.pi / 2) & (self.phase >= math.pi / 2)
-        touchdown = (previous_phase < math.pi) & (self.phase >= math.pi)
         advance = math.tau * self.cfg.osc.omega * self.dt / self.cfg.control.decimation
 
         # Interpolate the foot position at the oscillator crossing between samples.
         heading = self.heading[:, None, :]
         previous_forward = (self.previous_tip[..., :2] * heading).sum(dim=-1)
         forward = (tip[..., :2] * heading).sum(dim=-1)
-        start = previous_forward.lerp(
-            forward, ((math.tau - previous_phase) / advance).clamp(0.0, 1.0)
+        boundary = torch.where(wrapped, math.tau, math.pi)
+        exchange_position = previous_forward.lerp(
+            forward, ((boundary - reference) / advance).clamp(0.0, 1.0)
         )
-        masked_update(self.swing_start_forward, start, takeoff)
+        masked_update(self.swing_start_forward, exchange_position, takeoff)
         self.full_swing |= takeoff
 
         clearance = self.previous_tip[..., 2].lerp(
             tip[..., 2], ((math.pi / 2 - previous_phase) / advance).clamp(0.0, 1.0)
         )
-        landing = previous_forward.lerp(
-            forward, ((math.pi - previous_phase) / advance).clamp(0.0, 1.0)
-        )
-        displacement = landing - self.swing_start_forward
+        displacement = exchange_position - self.swing_start_forward
         height_error = (clearance - self.swing_height_command) / cfg.height_tolerance_m
         length_error = (
             displacement - self.swing_length_command
         ) / cfg.length_tolerance_m
 
-        # Match a dense reward's scale even though each foot scores once per cycle.
-        cycle_steps = 1.0 / (self.cfg.osc.omega * self.dt)
+        # Scale by the cycle length and preserve 0.75 * error² below the cutoffs.
+        cost_scale = 1.5 / (self.cfg.osc.omega * self.dt)
         height_scored = peak & self.full_swing
         length_scored = touchdown & self.full_swing
-        height_loss = self._swing_loss(height_error) * height_scored
-        length_loss = self._swing_loss(length_error) * length_scored
-        self.height_cost.add_(cycle_steps * height_loss.mean(dim=1))
-        self.length_cost.add_(cycle_steps * length_loss.mean(dim=1))
+        height_loss = F.huber_loss(
+            height_error, torch.zeros_like(height_error), delta=self.height_huber_delta,
+            reduction="none",
+        )
+        length_loss = F.huber_loss(
+            length_error, torch.zeros_like(length_error), delta=self.length_huber_delta,
+            reduction="none",
+        )
+        self.height_cost.add_(cost_scale * (height_loss * height_scored).mean(dim=1))
+        self.length_cost.add_(cost_scale * (length_loss * length_scored).mean(dim=1))
         if self.swing_observer is not None:
             self.swing_observer(
                 previous_phase >= math.pi,
@@ -184,18 +195,16 @@ class Go2OscSwing(Go2Osc):
             )
         self.full_swing &= ~touchdown
 
-        # Expose the next target half a stance before takeoff and hold through swing.
-        mid_stance = 1.5 * math.pi
-        preview = (previous_phase < mid_stance) & (self.phase >= mid_stance)
-        self._sample_swing_commands(preview)
+        # Score the finishing diagonal before changing either shared command.
+        exchange = wrapped | halfway
+        if self.manual_swing_height is not None:
+            self.swing_height_command.masked_fill_(exchange, self.manual_swing_height)
+        if self.manual_swing_length is not None:
+            self.swing_length_command.masked_fill_(exchange, self.manual_swing_length)
 
-    @staticmethod
-    def _swing_loss(error):
-        return F.smooth_l1_loss(error, torch.zeros_like(error), reduction="none")
-
-    def _post_decimation_step(self):
-        super()._post_decimation_step()
-        self._update_speed_command()
+    def _reward_tracking_lin_vel(self):
+        # Older saved configs can still contain a nonzero velocity reward weight.
+        return torch.zeros_like(self.height_cost)
 
     def _reward_swing_height(self):
         return -self.height_cost
