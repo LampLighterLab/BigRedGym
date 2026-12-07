@@ -1,4 +1,4 @@
-"""Train the v0.5 Go2 jump policy in one continuous PPO run."""
+"""Train the v0.5 Go2 jump policy from scratch or resume a saved PPO checkpoint."""
 
 import argparse
 from copy import deepcopy
@@ -31,8 +31,8 @@ class TrainingPlan:
 
 
 def training_plan(smoke=None, experiment="B", iterations=None):
-    if iterations is not None and (experiment != "R3" or smoke or iterations < 1):
-        raise ValueError("--iterations requires a positive non-smoke R3 budget")
+    if iterations is not None and (smoke or iterations < 1):
+        raise ValueError("--iterations requires a positive non-smoke budget")
     settings = Go2JumpAlignedRunnerCfg.submission
     if smoke:
         return TrainingPlan(
@@ -46,7 +46,7 @@ def training_plan(smoke=None, experiment="B", iterations=None):
     return TrainingPlan(
         "cuda:0",
         env.env.num_envs,
-        (iterations or 2000) if experiment == "R3" else settings.total_updates,
+        iterations or (2000 if experiment == "R3" else settings.total_updates),
         settings.save_interval,
         settings.seed,
     )
@@ -62,7 +62,36 @@ def finite_state(value):
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco"):
+def resume_checkpoint(path, plan, *, experiment, backend, task, smoke):
+    """Validate a launcher checkpoint before allocating a simulator."""
+    path = Path(path).expanduser().resolve(strict=True)
+    metadata = json.loads((path.parent / "branch_metadata.json").read_text())
+    expected = {"experiment": experiment, "requested_backend": backend, "task": task}
+    for key, value in expected.items():
+        if metadata.get(key) != value:
+            raise ValueError(f"Resume {key} mismatch: expected {value!r}")
+    if bool(metadata["smoke"]) != bool(smoke):
+        raise ValueError("Resume smoke setting does not match the source run")
+    env_cfg = metadata["env_cfg"]
+    if env_cfg["seed"] != plan.seed or env_cfg["env"]["num_envs"] != plan.worlds:
+        raise ValueError("Resume seed or environment count does not match")
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    required = {
+        "actor_state_dict",
+        "critic_state_dict",
+        "optimizer_state_dict",
+        "critic_optimizer_state_dict",
+        "iter",
+    }
+    if not required.issubset(saved) or not finite_state(saved):
+        raise ValueError("Resume requires a finite model and both optimizer states")
+    iteration = saved["iter"]
+    if type(iteration) is not int or not 0 <= iteration < plan.total_updates:
+        raise ValueError("Resume iteration must be below the target total --iterations")
+    return path, iteration, metadata
+
+
+def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco", resume=None):
     if backend == "vsim" and torch.device(plan.device).type != "cuda":
         raise ValueError("VSim requires a CUDA device. Use --smoke cuda:0.")
     task = {
@@ -74,6 +103,12 @@ def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco"):
         "R3": "go2jump_persistent_reference",
         "R2": "go2jump_complete_reference",
     }[experiment]
+    source = None
+    starting_iteration = 0
+    if resume is not None:
+        resume, starting_iteration, source = resume_checkpoint(
+            resume, plan, experiment=experiment, backend=backend, task=task, smoke=smoke
+        )
     env_cfg, runner_cfg = deepcopy(task_registry.get_cfgs(task))
     if experiment in ("R3", "V05"):
         runner_cfg.submission.total_updates = plan.total_updates
@@ -116,8 +151,23 @@ def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco"):
             != env_cfg.jump.scheduled_training_trigger
         ):
             raise RuntimeError(f"Incorrect initial iteration or readiness gate: {run}")
+        if resume is not None:
+            if source.get("scheduled_training_trigger") != (
+                runner.env.scheduled_training_trigger
+            ):
+                raise ValueError("Resume readiness gate does not match the source run")
+            runner.load(str(resume), load_optimizer=True)
+            if runner.it != starting_iteration:
+                raise RuntimeError("Resume checkpoint iteration changed during loading")
+            runner.num_learning_iterations = plan.total_updates - starting_iteration
+            # PPO adapts this Python scalar separately from the optimizer state.
+            runner.alg.learning_rate = runner.alg.optimizer.param_groups[0]["lr"]
         metadata = {
-            "study_kind": "scheduled_trigger_readiness_fresh",
+            "study_kind": (
+                "scheduled_trigger_readiness_resume"
+                if resume is not None
+                else "scheduled_trigger_readiness_fresh"
+            ),
             "recipe": "v36-controller-v03",
             "smoke": smoke,
             "experiment": experiment,
@@ -133,11 +183,18 @@ def train_from_scratch(plan, *, smoke, experiment="B", backend="mujoco"):
             "landing_qualification": runner.env.landing_qualification,
             "launch_reward_accounting": runner.env.launch_reward_accounting,
             "scheduled_training_trigger": runner.env.scheduled_training_trigger,
-            "starting_iteration": 0,
+            "starting_iteration": starting_iteration,
             "final_iteration": plan.total_updates,
             "env_cfg": class_to_dict(runner.env.cfg),
             "train_cfg": class_to_dict(cfg),
         }
+        if resume is not None:
+            metadata["resume"] = {
+                "checkpoint": str(resume),
+                "restored": ["actor", "critic", "optimizers", "iteration"],
+                "reset": ["simulation", "rng", "task_counters", "rollout_storage"],
+                "vitals_iteration_offset": starting_iteration,
+            }
         if experiment in ("R", "R1", "R2", "R3", "V05"):
             boundaries = (4, 8) if smoke else (400, 800)
             if experiment == "R2":
@@ -211,7 +268,12 @@ def main():
         help="V05: soft PD with waiting episodes (default). R1/R2/R3: prior curricula.",
     )
     parser.add_argument(
-        "--iterations", type=int, help="Continuous R3 updates (default 2000)."
+        "--iterations", type=int, help="Target total updates (R3: 2000; others: 1000)."
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        help="Launcher checkpoint to continue in a new run directory.",
     )
     args = parser.parse_args()
     try:
@@ -227,6 +289,7 @@ def main():
         smoke=args.smoke is not None,
         experiment=args.experiment,
         backend=args.backend,
+        **({"resume": args.resume} if args.resume is not None else {}),
     )
 
 

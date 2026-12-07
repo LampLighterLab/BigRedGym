@@ -140,10 +140,29 @@ uv run --frozen --extra vsim --env-file .env.vsim python start_from_scratch_trai
 
 Both backends use the same training recipe. Use the root launcher to reproduce
 the complete curriculum. `scripts/play.py` runs inference from a checkpoint.
-Course staff still need to validate native VSim execution, including contact
-sensor freshness after a masked reference reset.
+Reference resets use only the shared backend interface: `reset_state` commits
+poses and velocities without advancing physics. Contact forces are consumed
+only after the next normal `step`, not immediately after a masked reset.
+Course staff still need to validate native VSim execution.
 
 The default run uses seed 17, 2,048 worlds and 1,000 continuous PPO updates (about 18 minutes on an RTX 5090). Checkpoints are saved every 100 updates. The launcher regenerates the takeoff and elevated-landing reference bank at 30/2 for training only. Of ordinary starts, 25% receive no trigger; the remainder get a readiness-gated attempt after 0.3–3 s. Use the root launcher for this recipe.
+
+To continue a launcher checkpoint to a target **total** of 1,000 updates:
+
+```bash
+python start_from_scratch_train.py --resume logs/<task>/<run>/model_500.pt --iterations 1000
+```
+
+Resume creates a new run directory and restores actor, critic, both optimizers
+and iteration (including the reference-curriculum position). Use the same
+experiment, backend, seed and world count as the original run; its adjacent
+`branch_metadata.json` is required. This is not an exact uninterrupted replay:
+simulation state, random streams, task counters and rollout storage restart.
+Resumed `vitals.jsonl` iterations are segment-local; add
+`resume.vitals_iteration_offset` from the new metadata to compare full curves.
+The original run and checkpoint are left unchanged. Without `--resume`, training
+still starts from scratch. `--iterations` accepts a positive non-smoke target
+for every experiment.
 
 **Scheduled readiness gate.** Deploy-aligned jump configs default to
 `jump.scheduled_training_trigger = "ready_or_terminate"`. Both `scripts/train.py`

@@ -115,10 +115,6 @@ def _scripted_states(env):
                 values = {name: getattr(env, name)[ix].clone() for name in FIELDS}
                 values["root_states"][:, :3] -= env.env_origins[ix]
                 values["_trigger_xy"] -= env.env_origins[ix, :2]
-                for i in range(ix.start, ix.stop):
-                    data = env._backend._datas[i]
-                    if min((c.dist for c in data.contact), default=0.0) < -0.004:
-                        raise ValueError("Excessive penetration in reference pose")
                 records[category, level] = values
     for category in CATEGORIES[1:]:
         for level in range(3):

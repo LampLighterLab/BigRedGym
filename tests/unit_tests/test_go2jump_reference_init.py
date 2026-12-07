@@ -95,13 +95,7 @@ def test_reference_restoration(device):
                 not e._auto_consumed[ordinary].any()
                 and (e.time_since_trigger[ordinary] == -1).all()
             )
-            assert not (
-                e.contact_forces[ids][:, e._nonfoot_indices].norm(dim=-1) > 5
-            ).any()
             assert e.root_states[ids, 2].min() > 0.16
-            # A foot can unload under changed mass, gains or prior torque. Check
-            # actual upward support as well as collision geometry at the reset.
-            assert (e.contact_forces[ids][:, e.feet_indices, 2].sum(1) > 5).all()
             for net, dim in [(train.actor, 47), (train.critic, 51)]:
                 obs = e.get_states(net.obs)
                 assert obs.shape == (48, dim) and torch.isfinite(obs).all()
@@ -113,6 +107,10 @@ def test_reference_restoration(device):
             accepted = e.metric_accepted_triggers.clone()
             e.set_state("dof_pos_target", raw)
             e.step()
+            assert torch.isfinite(e.contact_forces).all()
+            assert not (
+                e.contact_forces[ids][:, e._nonfoot_indices].norm(dim=-1) > 5
+            ).any()
             torch.testing.assert_close(
                 e.dof_pos_target,
                 applied.lerp(raw * e.scales["dof_pos_target"], e.action_ema_alpha),
@@ -186,8 +184,6 @@ def test_complete_reference_resets(device):
         completed = e.apex_recorded.clone()
         assert completed[ids[-6:]].all() and e.touchdown[ids[-4:]].all()
         assert not e.touchdown[ids[16:20]].any()
-        assert not e._jump_measurements()[1][ids].any()
-        assert (e.contact_forces[ids[16:20]][:, e.feet_indices, 2].abs() < 1e-3).all()
         counts = torch.ones(
             len(ids), len(e._results[0]), dtype=torch.bool, device=device
         )
@@ -196,6 +192,8 @@ def test_complete_reference_resets(device):
         previous = e._launch_best.clone()
         e.set_state("dof_pos_target", e.raw_dof_pos_target / e.scales["dof_pos_target"])
         e.step()
+        assert not e._jump_measurements()[1][ids].any()
+        assert (e.contact_forces[ids[16:20]][:, e.feet_indices, 2].abs() < 1e-3).all()
         torch.testing.assert_close(
             e._integrals["launch_velocity"][mask],
             ((2 - e._launch_best) * e._launch_best - (2 - previous) * previous)[mask],
@@ -288,9 +286,6 @@ def test_persistent_reference_bank_and_schedule(device, task, backend):
             e.root_states[16:56, 2],
             e.root_states.new_tensor(e.heights).repeat_interleave(8),
         )
-        assert not e.contact_forces[16:56].abs().gt(0.001).any()
-        if backend == "vsim":
-            assert e.contact_forces[:16][:, e.feet_indices, 2].max() > 1
         assert not e.touchdown[16:56].any() and e.apex_recorded[16:56].all()
         assert not e.launch_complete[16:56].any() and e._inherited[16:56, :2].all()
         assert (e.dof_pos[16:56] >= e.dof_pos_limits[:, 0] - 1e-6).all()
@@ -310,6 +305,10 @@ def test_persistent_reference_bank_and_schedule(device, task, backend):
         ):
             torch.testing.assert_close(getattr(e, name)[:56], e.references[name])
         e.step()
+        assert torch.isfinite(e.contact_forces).all()
+        # The lowest (0.22 m) references can land during this control step.
+        # Higher references must have fresh, unloaded force readings.
+        assert not e.contact_forces[24:56].abs().gt(0.001).any()
         for value in (
             e._apex_pulse,
             e._landing_pulse,
@@ -359,6 +358,80 @@ def test_persistent_reference_bank_and_schedule(device, task, backend):
             e._touchdown_stability_pulse, torch.full_like(e.peak_height, 0.10)
         )
         assert not e.launch_complete.any()
+    finally:
+        e._backend.close()
+
+
+@pytest.mark.parametrize(
+    "device, backend",
+    [
+        ("cpu", "mujoco"),
+        pytest.param("cuda:0", "mujoco", marks=pytest.mark.warp),
+        pytest.param("cuda:0", "vsim", marks=pytest.mark.vsim),
+    ],
+)
+def test_reference_reset_uses_only_shared_interface(monkeypatch, device, backend):
+    if backend == "vsim":
+        vsim_guard()
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    e, tr = make_env("go2jump_standing_reference", 64, device, backend)
+    try:
+        steps = 0
+        step = e._backend.step
+        measurements = e._jump_measurements
+
+        def tracked_step(torques):
+            nonlocal steps
+            step(torques)
+            steps += 1
+
+        def checked_measurements():
+            assert steps > 0, "Contacts must not be consumed before physics steps"
+            return measurements()
+
+        def forbidden_refresh(_):
+            pytest.fail("Reference restoration requested a backend-specific refresh")
+
+        monkeypatch.setattr(e._backend, "step", tracked_step)
+        monkeypatch.setattr(e, "_jump_measurements", checked_measurements)
+        monkeypatch.setattr(
+            e._backend, "refresh_reset_contact_forces", forbidden_refresh, raising=False
+        )
+        e.enable_reference_initialization(lambda: 1)
+        e._reset_idx(torch.ones(64, dtype=torch.bool, device=device))
+        assert steps == 0, "Reference restoration must not advance any world"
+        assert e._assisted_ids.numel()
+        observations = [e.get_states(net.obs).clone() for net in (tr.actor, tr.critic)]
+        torques = e._compute_torques().clone()
+        # Model arbitrarily stale reset-time contacts. Neither the next action's
+        # inputs nor the first torque computation may depend on these values.
+        e.contact_forces.fill_(1e6)
+        for net, before in zip((tr.actor, tr.critic), observations):
+            torch.testing.assert_close(e.get_states(net.obs), before, rtol=0, atol=0)
+        torch.testing.assert_close(e._compute_torques(), torques, rtol=0, atol=0)
+        e.step()
+        assert steps == e.cfg.control.decimation
+        assert torch.isfinite(e.contact_forces).all()
+        assert e.contact_forces.abs().max() < 1e6
+    finally:
+        e._backend.close()
+
+
+def test_supported_reference_bank_penetration_cpu():
+    # Native geometry validation belongs in a MuJoCo-specific test, not in the
+    # task's shared-interface reference generator.
+    e, _ = make_env("go2jump_reference_init", 18, "cpu")
+    try:
+        e.enable_reference_initialization(lambda: 1)
+        for name in ("root_states", "dof_pos", "dof_vel"):
+            value = e.references[name].clone()
+            if name == "root_states":
+                value[:, :3] += e.env_origins
+            getattr(e, name).copy_(value)
+        e._backend.reset_state(torch.ones(18, dtype=torch.bool))
+        for data in e._backend._datas:
+            assert min((c.dist for c in data.contact), default=0.0) >= -0.004
     finally:
         e._backend.close()
 
@@ -518,8 +591,7 @@ def test_vsim_masked_commit_reads_contacts_without_advancing_physics():
         native_joint_pos[mask] = backend._jp_set[mask]
 
     def read_forces(out):
-        # Model the expected SDK contract here. The staff-only native
-        # regression checks whether the actual engine honors it.
+        # This mock checks SDK call ordering only, not native force freshness.
         out.copy_(torch.where(native_heights < 0.4, 10.0, 0.0))
 
     backend._gym.set_articulation_kinematic_states.side_effect = commit

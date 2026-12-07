@@ -85,15 +85,16 @@ class Go2Jump(CustomConfig):
     dt is capped at one control period; gaps never catch up. Height edits precede
     trigger latch; held reset suppresses height/trigger. Retriggers are not queued.
 
-    validate_runtime(controller) is callable offline/pre-start but MainController
-    does not call it before SDK/thread startup. Callback exceptions are caught
-    by its thread infrastructure: a raised guard is NOT a hardware interlock.
-    Updates and every dispatched observation piece validate. An empty obs_vector
-    dispatches no pieces in the existing utility and cannot be guarded by this
-    hook; callers must explicitly validate before startup. No cfg is modified.
+    validate_runtime(controller) reports setup differences once per message;
+    gains, multipliers and other setup differences never block execution.
+    Invalid live timers, inputs and event state still raise errors. These hooks
+    are not hardware interlocks. No cfg is modified by validation.
     """
 
     CONTROL_HZ = 100
+    # Match jump.timer_observation_cap in the simulation configuration.
+    # Raw timestamps remain uncapped for clock validation and phase tracking.
+    TIMER_OBSERVATION_CAP = 5.0
     KP = 30.0
     KD = 2.0
     EMA_ENABLED = False
@@ -180,8 +181,16 @@ class Go2Jump(CustomConfig):
             "jump_binding_snapshot": None,
         }
 
+    def _warn_setup(self, message):
+        """Avoid flooding the 100 Hz loop with the same setup warning."""
+        if not hasattr(self, "_setup_warnings"):
+            self._setup_warnings = set()
+        if message not in self._setup_warnings:
+            print(f"WARNING: {self.task_name}: {message}")
+            self._setup_warnings.add(message)
+
     def validate_runtime(self, controller):
-        """Fail explicitly on contract mismatch; this does not certify hardware."""
+        """Warn on setup mismatch; reject invalid live state, not gain tuning."""
         self.validate_bindings()
         cfg = controller.cfg
         for name, expected in {
@@ -193,17 +202,20 @@ class Go2Jump(CustomConfig):
             if not math.isfinite(value) or not math.isclose(
                 value, expected, rel_tol=1e-12, abs_tol=1e-12
             ):
-                raise ValueError(f"go2jump requires {name}={expected}")
+                self._warn_setup(f"expected {name}={expected}, got {value}")
         if cfg.exp_moving_avg is not self.EMA_ENABLED:
-            raise ValueError(
-                f"{self.task_name} requires exp_moving_avg={self.EMA_ENABLED}"
+            self._warn_setup(
+                f"expected exp_moving_avg={self.EMA_ENABLED}, got {cfg.exp_moving_avg}"
             )
         if controller.kp_mult != 1.0 or controller.kd_mult != 1.0:
-            raise ValueError("go2jump requires kp_mult=kd_mult=1")
+            self._warn_setup(
+                "expected kp_mult=kd_mult=1, got "
+                f"kp_mult={controller.kp_mult}, kd_mult={controller.kd_mult}"
+            )
         if cfg.task_name != self.task_name or cfg.custom_impl is not self:
-            raise ValueError("go2jump requires its own shared DeployConfig")
+            self._warn_setup("expected its own shared DeployConfig")
         if cfg.obs_vector != list(_OBS_SIZES):
-            raise ValueError("go2jump requires the exact actor observation order")
+            self._warn_setup("actor observation order differs from the jump interface")
         if self.custom_obs_sizes != {
             name: _OBS_SIZES[name]
             for name in (
@@ -213,25 +225,25 @@ class Go2Jump(CustomConfig):
                 "phase_frequency",
             )
         }:
-            raise ValueError("go2jump custom observation sizes mismatch")
+            self._warn_setup("custom observation sizes mismatch")
         if any(cfg.obs_sizes[name] != size for name, size in _OBS_SIZES.items()):
-            raise ValueError("go2jump observation piece sizes mismatch")
+            self._warn_setup("observation piece sizes mismatch")
         if cfg.obs_dim() != 47 or controller.obs_vec_size != 47:
-            raise ValueError("go2jump requires 47 actor observations")
+            self._warn_setup("expected 47 actor observations")
         nominal = torch.tensor([0.0, 0.75, -1.5] * 4)
         if cfg.default_dof_pos.shape != (12,) or not torch.equal(
             cfg.default_dof_pos, nominal
         ):
-            raise ValueError("go2jump nominal posture mismatch")
+            self._warn_setup("nominal posture mismatch")
         for name, expected in _SCALES.items():
             actual = torch.as_tensor(getattr(cfg.DeployScaling, name))
             reference = torch.as_tensor(expected)
             if actual.shape != reference.shape or not torch.equal(actual, reference):
-                raise ValueError(f"go2jump scaling mismatch: {name}")
+                self._warn_setup(f"scaling mismatch: {name}")
         self._validate_goal(controller.jump_pending_goal_height)
         self._validate_goal(controller.goal_height)
         if controller.phase_frequency != 2.0:
-            raise ValueError("go2jump requires fixed 2 Hz (training range 1–3 Hz)")
+            self._warn_setup("expected fixed 2 Hz (training range 1–3 Hz)")
         if not math.isfinite(controller.phase):
             raise ValueError("go2jump phase must be finite")
         elapsed = controller.time_since_trigger
@@ -374,7 +386,9 @@ class Go2Jump(CustomConfig):
             "dof_vel": deploy_utility._get_obs_dof_vel,
             "dof_accel": deploy_utility._get_obs_dof_accel,
             "dof_pos_target": deploy_utility._get_obs_dof_pos_target,
-            "time_since_trigger": lambda c, msg: torch.tensor([c.time_since_trigger]),
+            "time_since_trigger": lambda c, msg: torch.tensor(
+                [min(c.time_since_trigger, self.TIMER_OBSERVATION_CAP)]
+            ),
             "goal_height": lambda c, msg: torch.tensor([c.goal_height]),
             "phase_obs": lambda c, msg: torch.tensor(
                 [math.sin(c.phase), math.cos(c.phase)]
@@ -406,7 +420,7 @@ class Go2JumpStandingReference(Go2Jump):
             or not math.isclose(cfg.ema_time_const, self.EMA_TAU, rel_tol=1e-12)
             or not math.isclose(cfg.ema_smoothing_factor, alpha, rel_tol=1e-12)
         ):
-            raise ValueError("v0.5 requires a 95 ms action EMA at 100 Hz")
+            self._warn_setup("expected a 95 ms action EMA at 100 Hz")
 
     def validate_runtime(self, controller):
         super().validate_runtime(controller)

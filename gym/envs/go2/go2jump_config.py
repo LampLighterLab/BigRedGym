@@ -36,6 +36,8 @@ class Go2JumpCfg(Go2TrotCfg):
         settle_time = 0.3
         readiness_deadline = 2.0
         event_deadline = 3.0
+        # Policy observation only; event deadlines use the uncapped elapsed time.
+        timer_observation_cap = 5.0
         flight_confirmation_time = 0.01
         ascent_speed = 0.1
         support_force = 5.0

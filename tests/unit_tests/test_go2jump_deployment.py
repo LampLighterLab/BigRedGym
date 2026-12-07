@@ -170,13 +170,15 @@ def test_action_residual_scaling_nominal_and_canonical_mapping_without_sdk():
         ("kp", float("nan")),
     ],
 )
-def test_runtime_settings_fail_update_and_direct_observation(name, value):
+def test_runtime_settings_warn_without_blocking(name, value, capsys):
     c = controller()
     setattr(c.cfg, name, value)
-    with pytest.raises(ValueError):
-        tick(c, 0)
-    with pytest.raises(ValueError):
-        deploy_utility.lowstate_to_obs(c, message())
+    tick(c, 0)
+    deploy_utility.lowstate_to_obs(c, message())
+    assert "WARNING:" in capsys.readouterr().out
+    tick(c, 0.01)
+    deploy_utility.lowstate_to_obs(c, message())
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize(
@@ -195,13 +197,12 @@ def test_runtime_settings_fail_update_and_direct_observation(name, value):
         lambda c: setattr(c, "phase_frequency", 3),
     ],
 )
-def test_runtime_structure_mismatches(mutation):
+def test_runtime_structure_mismatches_warn(mutation, capsys):
     c = controller()
     mutation(c)
-    with pytest.raises(ValueError):
-        c.cfg.custom_impl.validate_runtime(c)
-    with pytest.raises(ValueError):
-        deploy_utility.lowstate_to_obs(c, message())
+    c.cfg.custom_impl.validate_runtime(c)
+    deploy_utility.lowstate_to_obs(c, message())
+    assert "WARNING:" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -218,11 +219,11 @@ def test_runtime_structure_mismatches(mutation):
         "phase_frequency",
     ],
 )
-def test_every_scale_guarded(piece):
+def test_every_scale_mismatch_warns(piece, capsys):
     c = controller()
     setattr(c.cfg.DeployScaling, piece, 99.0)
-    with pytest.raises(ValueError, match="scaling"):
-        deploy_utility.lowstate_to_obs(c, message())
+    deploy_utility.lowstate_to_obs(c, message())
+    assert f"scaling mismatch: {piece}" in capsys.readouterr().out
 
 
 def test_timer_latching_no_touchdown_or_readiness_dependency_and_no_queue():
@@ -634,8 +635,8 @@ def test_disabled_filter_ignores_unused_ema_coefficients():
         ("ema_smoothing_factor", 1.0),
     ],
 )
-def test_standing_reference_rejects_wrong_onboard_filter(field, value):
+def test_standing_reference_warns_on_wrong_onboard_filter(field, value, capsys):
     c = controller(load_custom_impl("go2jump_standing_reference"))
     setattr(c.cfg, field, value)
-    with pytest.raises(ValueError):
-        tick(c, 0)
+    tick(c, 0)
+    assert "95 ms action EMA" in capsys.readouterr().out

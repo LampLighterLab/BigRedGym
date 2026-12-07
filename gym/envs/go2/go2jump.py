@@ -210,6 +210,13 @@ class Go2Jump(Go2Trot):
             )
         self._landing_qualification = mode
 
+    def get_state(self, name):
+        if name == "time_since_trigger":
+            # Keep raw elapsed time for deadlines and reference restoration.
+            cap = getattr(self.cfg.jump, "timer_observation_cap", 5.0)
+            return self.time_since_trigger.clamp(max=cap) / self.scales.get(name, 1.0)
+        return super().get_state(name)
+
     def _init_buffers(self):
         super()._init_buffers()
         self.ready = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
