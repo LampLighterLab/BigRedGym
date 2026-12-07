@@ -221,6 +221,7 @@ class Go2OscSwingRunnerCfg(Go2OscRunnerCfg):
                 forward_impulse_tracking = 0.0
                 rear_swing_clearance = 0.0
                 tracking_lin_vel = 0.0
+                alive = 3.0
                 lateral_drift = 4.0
                 yaw_drift = 1.5
                 swing_height = 1.5

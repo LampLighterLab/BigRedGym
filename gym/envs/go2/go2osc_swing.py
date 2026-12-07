@@ -200,6 +200,10 @@ class Go2OscSwing(Go2Osc):
         # Older saved configs can still contain a nonzero velocity reward weight.
         return torch.zeros_like(self.height_cost)
 
+    def _reward_alive(self):
+        # The runner masks this reward on termination and scales it by dt.
+        return torch.ones_like(self.height_cost)
+
     def _reward_swing_height(self):
         return -self.height_cost
 
