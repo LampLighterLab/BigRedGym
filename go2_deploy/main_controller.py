@@ -1,14 +1,11 @@
 import time
 import threading
-import math
 
 from go2_deploy.state import State
 from go2_deploy.unitree_remote_controller import UnitreeRemoteController, RCHandler
 from go2_deploy.utility import deploy_utility
 from go2_deploy.utility.csv_logger import CSVLogger
 from go2_deploy.utility.thread import RecurrentThread
-from go2_deploy.deploy_config import DeployConfig
-from go2_deploy.utility.import_custom_impl import custom_impl
 
 import torch
 from unitree_sdk2py.core.channel import (
@@ -103,7 +100,7 @@ class MainController:
 
     # initialize student-provided custom buffers
     def _init_custom_buffers(self):
-        custom_buffers_dict = custom_impl.get_custom_buffers_dict()
+        custom_buffers_dict = self.cfg.custom_impl.get_custom_buffers_dict()
         for key, value in custom_buffers_dict.items():
             setattr(self, key, value)
 
@@ -161,16 +158,16 @@ class MainController:
 
     # Process student-provided custom buffers in control loop
     def _process_custom_buffers(self, t):
-        custom_impl.update_custom_buffers(self, t)
+        self.cfg.custom_impl.update_custom_buffers(self, t)
 
 
     def _control_loop(self):
         if self._estop_flag:
-         return
+            return
 
         if self._state not in (State.INTERMEDIATE, State.CUSTOM_CTRL):
             return
-        
+
         try:
             self._control_step()
 
@@ -218,7 +215,7 @@ class MainController:
             raise RuntimeError("Invalid policy action")
 
         if self._state == State.CUSTOM_CTRL:
-            validate = getattr(custom_impl, "validate_action", None)
+            validate = getattr(self.cfg.custom_impl, "validate_action", None)
             if validate is not None:
                 validate(self, action)
 
@@ -245,7 +242,7 @@ class MainController:
         if self._state == State.CUSTOM_CTRL:
             return self.rl_controller.act(last_obs)
         elif self._state == State.INTERMEDIATE:
-            return self.intermediate_pos
+            return deploy_utility.target_pos_to_action(self, self.intermediate_pos)
         else:
             return self.last_action[0]
 
@@ -376,12 +373,9 @@ class MainController:
         print("Switching to intermediate")
 
         self.intermediate_pos = (
-            torch.tensor(
-                deploy_utility._get_obs_dof_pos_obs(self, self.last_lowstate_msg)
-            )
-            .detach()
-            .clone()
-        )
+            deploy_utility._get_obs_dof_pos_obs(self, self.last_lowstate_msg)
+            + self.cfg.default_dof_pos
+        ).detach().clone()
 
         self.motion_switcher_client.ReleaseMode()
         mode = self.motion_switcher_client.CheckMode()[1]["name"]
@@ -422,7 +416,7 @@ class MainController:
     def _create_lowcmd_thread(self):
         if hasattr(self, "last_osc_update_t"):
             self.last_osc_update_t = None
-            
+
         self.lowcmd_thread = RecurrentThread(
             interval=1 / self.cfg.ctrl_freq, target=self._control_loop
         )

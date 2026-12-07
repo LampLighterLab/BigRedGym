@@ -1,6 +1,8 @@
 """Interface every custom deployment implementation must extend.
 
-The branch's go2osc_custom.py defines the one CustomConfig implementation.
+Put a file in go2_deploy/custom_implementation/ that defines one subclass of
+CustomConfig with a unique `task_name` (see go2trot_base.py for an example).
+load_custom_impl(task_name) finds it by that name.
 
 Like a Java interface, leaving something out is an error: a missing class
 attribute raises TypeError when the subclass is defined, and a missing method
