@@ -1,7 +1,7 @@
 import importlib.util
 from pathlib import Path
 
-def get_custom_impl_module(name="go2osc_custom.py"):
+def get_custom_impl_module(name="go2osc_impulse_custom.py"):
     repo_path = Path(__file__).resolve().parent.parent  
     path = Path(repo_path / "custom_implementation" / name)
     spec = importlib.util.spec_from_file_location(path.stem, path)
@@ -11,5 +11,5 @@ def get_custom_impl_module(name="go2osc_custom.py"):
     spec.loader.exec_module(module)
     return module
 
-implementation = "go2osc"
 custom_impl = get_custom_impl_module()
+implementation = custom_impl.CustomDeployConfig.task_name

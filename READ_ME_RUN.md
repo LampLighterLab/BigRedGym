@@ -5,8 +5,8 @@ The training task on this branch is `go2osc`. The Phase 1 branches
 use the task name `go2osc`; the branch and saved training snapshot determine
 which policy was trained.
 
-This branch has one deployment adapter:
-`go2_deploy/custom_implementation/go2osc_custom.py`. The policy takes a
+The original force-waveform adapter is
+`go2_deploy/custom_implementation/go2osc_custom.py`. Its policy takes a
 391-value observation with a shared vertical peak and per-foot phase inputs.
 The actor exports 12 joint actions, two estimated planar velocities, and
 four estimated vertical foot forces. The action head consumes the six
@@ -45,8 +45,18 @@ ongoing measured impulse. The policy sees the command and window progress.
 In simulation, the speed controller requests
 `0.5 × (target_vx − estimated_vx) / 9.81` BW·s at each window boundary and
 clips it to the trained range. This is a proportional outer loop for
-straight-line motion. The checkpoint needs its new observation layout, and
-the existing hardware adapter supports the legacy waveform task.
+straight-line motion. The deployment adapter uses the last available velocity
+estimate and holds each impulse command for 12 policy steps at 50 Hz. The
+left stick sets forward and reverse speed. The trot runs at 2 Hz.
+
+Export a trained `go2osc_impulse` run and pass its bundle explicitly:
+
+```bash
+uv run --frozen python scripts/export_go2_policy.py \
+  --name go2osc_impulse --run_name <run_name> --checkpoint <iteration>
+uv run --frozen --extra unitree_sdk python -m go2_deploy.deploy eth0 \
+  --bundle logs/policies/go2osc_impulse
+```
 
 ```bash
 uv run --frozen python scripts/evaluate_go2osc_mpc.py \
