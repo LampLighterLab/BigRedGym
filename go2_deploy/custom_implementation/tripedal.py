@@ -68,12 +68,11 @@ class _LockedLegPolicy:
         return action
 
 
-class TripedalTrack(CustomConfig):
-    """go2osc_track (recommended): baseline rewards with
-    stronger speed and heading tracking, 95% torque limit, joint-speed
-    penalty, push and start/stop curricula, 100 Hz physics."""
+class TripedalEven(CustomConfig):
+    """go2osc_even: baseline rewards plus the even-load reward
+    (2.5), start/stop with a positive standing reward, 100 Hz physics."""
 
-    task_name = "go2osc_track"
+    task_name = "go2osc_even"
 
     # Observation that goes into the network, in order (54 values)
     obs_vector = [
@@ -327,9 +326,3 @@ class TripedalTrack(CustomConfig):
         """Oscillator frequency [Hz]."""
         return torch.tensor([float(main_controller.osc_omega)])
 
-
-
-class TripedalEven(TripedalTrack):
-    """go2osc_even: the same plus the even-load reward."""
-
-    task_name = "go2osc_even"

@@ -37,7 +37,6 @@ config_dict = {
     "PendulumPSDCfg": ".pendulum.pendulum_PSD_config",
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
-    "Go2OscTrackCfg": ".go2.go2osc_config",
     "Go2OscEvenCfg": ".go2.go2osc_config",
 }
 
@@ -55,7 +54,6 @@ runner_config_dict = {
     "PendulumPSDRunnerCfg": ".pendulum.pendulum_PSD_config",
     "Go2RunnerCfg": ".go2.go2_config",
     "Go2TrotRunnerCfg": ".go2.go2trot_config",
-    "Go2OscTrackRunnerCfg": ".go2.go2osc_config",
     "Go2OscEvenRunnerCfg": ".go2.go2osc_config",
 }
 
@@ -94,11 +92,6 @@ task_dict = {
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
     # Three-legged Go2 (front-right leg locked), phase oscillators
-    "go2osc_track": [
-        "Go2Osc",
-        "Go2OscTrackCfg",
-        "Go2OscTrackRunnerCfg",
-    ],
     "go2osc_even": [
         "Go2Osc",
         "Go2OscEvenCfg",

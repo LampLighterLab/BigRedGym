@@ -141,6 +141,10 @@ class Go2OscCfg(Go2Cfg):
         # Stand-still reward: off for stand_grace [s] after a stop command,
         # then phased in over the next stand_grace seconds.
         stand_grace = 0.5
+        # Standing reward (positive): exp(-mean squared joint speed /
+        # stand_sigma^2) while stopped; stepping in place (~25 (rad/s)^2)
+        # earns ~0, a slight sway (0.25) ~0.8.
+        stand_sigma = 1.0  # [rad/s]
         # Joint-speed penalty (weight joint_speed_limit): starts at this share
         # of each joint's velocity limit.
         speed_soft_limit = 0.85
@@ -199,6 +203,7 @@ class Go2OscRunnerCfg(Go2RunnerCfg):
                 cost_of_transport = 0.0
                 flight = 0.0
                 stand_still = 0.0
+                standing = 0.0
                 joint_speed_limit = 0.0
 
             class termination_weight:
@@ -605,10 +610,27 @@ HARDWARE_TASKS["go2osc_even_curriculum_100hz"] = {
     **HARDWARE_TASKS["go2osc_track_curriculum_100hz"],
     "even_load": 2.5,
 }
-# The two deployable tasks under short names (logs/go2osc_track/, ...); the
-# long names stay for the batch 9 runs.
-HARDWARE_TASKS["go2osc_track"] = HARDWARE_TASKS["go2osc_track_curriculum_100hz"]
-HARDWARE_TASKS["go2osc_even"] = HARDWARE_TASKS["go2osc_even_curriculum_100hz"]
+# Even load 2.5 with start/stop: the wide study's baseline rewards (100 Hz
+# physics, no actuator limits, no pushes/friction range/sensor noise) plus the
+# even-load reward (2.5) and start/stop: stop commands (a quarter of
+# commands), starts at rest (30% of resets), the standing oscillator regime
+# (below 0.5 m/s: 1 Hz, ramped at 4 Hz/s), the 2 m/s^2 command ramp, turning
+# at up to 1 rad/s while moving, and a positive reward for standing still
+# when stopped (1.0). Start/stop is phased in over iterations 150-1100;
+# 1500 iterations.
+HARDWARE_TASKS["go2osc_even"] = {
+    "even_load": 2.5,
+    "standing": 1.0,
+    "osc": {"stop_threshold": 0.5, "stand_omega": 1.0, "omega_rate": 4.0},
+    "commands": {
+        "zero_prob": 0.25,
+        "max_accel": 2.0,
+        "yaw_vel": 1.0,
+        "startstop_ramp": [150 * 8, 1100 * 8],
+    },
+    "init_state": {"rest_prob": 0.3},
+    "max_iterations": 1500,
+}
 WIDE_SETTINGS.update({k: v for b in FOLLOWUP_BATCHES.values() for k, v in b.items()})
 # Each follow-up setting's reference: the setting it adds one change to.
 FOLLOWUP_PARENTS = {
@@ -775,7 +797,6 @@ STUDY_TASKS = {
     **{name: study_cfgs(name) for name in HARDWARE_TASKS},
 }
 
-# The two tasks registered in gym/envs/__init__.py, under fixed class names
-# (go2_deploy loads a run's env through those literal declarations).
-Go2OscTrackCfg, Go2OscTrackRunnerCfg = STUDY_TASKS["go2osc_track"]
+# The task registered in gym/envs/__init__.py, under fixed class names
+# (go2_deploy loads a run's env through that literal declaration).
 Go2OscEvenCfg, Go2OscEvenRunnerCfg = STUDY_TASKS["go2osc_even"]
