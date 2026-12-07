@@ -4,7 +4,7 @@ import pytest
 import torch
 
 import gym.envs.go2.go2osc_impulse as impulse_module
-from go2_deploy.custom_implementation.oscillator_bundle import oscillator_config
+from go2_deploy.custom_implementation.oscillator_runtime import oscillator_config
 from gym.utils.task_registry import task_registry
 
 
