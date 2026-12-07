@@ -35,30 +35,22 @@ def git_commit():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--name", required=True, help="Bundle name")
-    parser.add_argument("--task", default="go2osc_impulse", help="Deployment task")
-    parser.add_argument("--run_name", help="Training run in logs/")
+    parser.add_argument(
+        "--task",
+        required=True,
+        help="Task name, e.g. go2trot (selects the custom_impl)",
+    )
+    parser.add_argument(
+        "--run_name", help="Training run in logs/<task>/ (default: latest)"
+    )
     parser.add_argument("--out_root", default=DEFAULT_OUT_ROOT)
-    parser.add_argument("--experiment_name")
-    parser.add_argument("--checkpoint", type=int)
     args = parser.parse_args()
 
-    cfg = DeployConfig(load_custom_impl(args.task))
-    experiment, run, checkpoint = args.experiment_name, args.run_name, args.checkpoint
-    selected = getattr(cfg.custom_impl, "policy_run", None)
-    if selected is not None and (experiment, run, checkpoint) == (None, None, None):
-        experiment, run, checkpoint = selected
-    checkpoint = -1 if checkpoint is None else checkpoint
-    actor = setup_actor(
-        run_name=run, deploy_cfg=cfg, experiment_name=experiment, checkpoint=checkpoint
-    )
+    custom_impl = load_custom_impl(args.task)
+    cfg = DeployConfig(custom_impl)
+    actor = setup_actor(args.run_name, cfg)
     out_dir = os.path.join(args.out_root, args.name)
-    provenance = {
-        "experiment_name": experiment or cfg.task_name,
-        "run_name": run or "latest",
-        "checkpoint": checkpoint,
-        "git_commit": git_commit(),
-        "run_dir": cfg.run_dir,
-    }
+    provenance = {"run_dir": cfg.run_dir, "git_commit": git_commit()}
     meta_path = export_bundle(actor, cfg, out_dir, provenance)
     print(f"Wrote {meta_path}")
 

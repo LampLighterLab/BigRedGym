@@ -12,7 +12,56 @@ from gym.envs.go2.phase2.kinematics import foot_positions
 from gym.envs.go2.phase2.mpc_controller import OscillatorMPC
 from gym.envs.go2.phase2.proprio_velocity import ProprioVelocity, velocity_features
 from gym.utils.torch_quat import quat_apply
+from gym.utils.helpers import set_seed
+from gym.utils.original_cfg import original_task_from_run
+from gym.utils.task_registry import select_backend, task_registry
 from scripts.play import get_play_args, setup
+
+
+def setup_mpc(args):
+    if not args.original_cfg:
+        return setup(args)
+
+    from gym import GYM_ROOT_DIR
+    import gym.envs  # noqa: F401
+
+    env_cfg, train_cfg = task_registry.get_cfgs(
+        args.task,
+        original_cfg=True,
+        experiment_name=args.experiment_name,
+        load_run=args.load_run,
+    )
+    experiment = train_cfg.runner.experiment_name
+    run = train_cfg.runner.load_run
+    backend = select_backend(env_cfg, args.device, args.backend)
+    with original_task_from_run(
+        args.task, Path(GYM_ROOT_DIR) / "logs" / experiment / run
+    ) as (task_class, env_cfg, train_cfg):
+        env_cfg.env.num_envs = args.num_envs
+        env_cfg.env.episode_length_s = 50
+        env_cfg.commands.resampling_time = 9999
+        env_cfg.push_robots.toggle = False
+        env_cfg.init_state.reset_mode = "reset_to_basic"
+        if hasattr(env_cfg, "viewer"):
+            env_cfg.viewer.show_ui = args.viewer_ui
+        env_cfg.seed = train_cfg.seed = set_seed(
+            args.seed if args.seed is not None else -1
+        )
+        train_cfg.runner.device = args.device
+        train_cfg.runner.resume = True
+        train_cfg.runner.experiment_name = experiment
+        train_cfg.runner.load_run = run
+        train_cfg.runner.checkpoint = args.checkpoint
+        train_cfg.logging.enable_local_saving = False
+        task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
+        task_registry.set_log_dir_name(train_cfg)
+        env_cfg.seed = set_seed(env_cfg.seed)
+        env = task_class(
+            cfg=env_cfg, device=args.device, headless=args.headless, backend=backend
+        )
+        runner = task_registry.make_alg_runner(env, train_cfg)
+        runner.switch_to_eval()
+    return env, runner
 
 
 def track_floor_contacts(env, *, reached_treads=None, tread_support=None):
@@ -121,13 +170,13 @@ def main():
     if options.estimated_position and options.velocity_estimator is None:
         parser.error("--estimated-position requires --velocity-estimator")
     args = get_play_args(playback_args)
-    if (args.task, args.backend, args.device, args.num_envs) != (
-        "go2osc",
-        "mujoco",
-        "cpu",
-        1,
-    ):
-        parser.error("use --task go2osc --backend mujoco --device cpu --num_envs 1")
+    if args.task not in ("go2osc", "go2osc_phase2") or (
+        args.backend, args.device, args.num_envs
+    ) != ("mujoco", "cpu", 1):
+        parser.error(
+            "use --task go2osc or go2osc_phase2 with "
+            "--backend mujoco --device cpu --num_envs 1"
+        )
     staircase = None
     if options.stair_rise is not None:
         if not math.isfinite(options.stair_rise) or options.stair_rise <= 0:
@@ -141,7 +190,9 @@ def main():
         parser.error(
             "--stair-swing-weight requires stairs and a finite nonnegative weight"
         )
-    env, runner = setup(args, staircase=staircase)
+    if staircase is not None:
+        parser.error("Stair playback requires the dev branch's staircase backend")
+    env, runner = setup_mpc(args)
     reached_treads = {} if staircase is not None else None
     tread_support = Counter() if staircase is not None else None
     contacts = track_floor_contacts(

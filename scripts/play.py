@@ -10,9 +10,6 @@ Supports MuJoCo CPU/Warp and optional VSim checkpoints.
 """
 
 import argparse
-from contextlib import nullcontext
-import json
-from pathlib import Path
 import random
 
 import torch
@@ -52,15 +49,6 @@ def get_play_args(argv=None):
     )
     parser.add_argument("--headless", action="store_true", default=False)
     parser.add_argument(
-        "--gait", choices=("trot", "walk", "pace", "bound", "pronk"),
-        default=None,
-        help="Enable the Go2Osc phase-rate gait wrapper (playback only)",
-    )
-    parser.add_argument(
-        "--gait_frequency", type=float, default=2.0,
-        help="Target gait frequency in Hz, 1.5–2.5 (requires --gait)",
-    )
-    parser.add_argument(
         "--backend",
         type=str,
         default="mujoco",
@@ -84,42 +72,12 @@ def get_play_args(argv=None):
         "gym/utils/interfaces/MujocoKeyboardInterface.py for key bindings). "
         "Use --no-keyboard to disable.",
     )
-    parser.add_argument(
-        "--velocity", nargs=3, type=float, metavar=("VX", "VY", "YAW"),
-        help="Initial forward/lateral speed and yaw rate for Go2 load tasks",
-    )
-    parser.add_argument(
-        "--phase-offsets", nargs=4, type=float, metavar="DEG",
-        help="Go2 load task phase offsets in degrees, FL FR RL RR",
-    )
-    parser.add_argument(
-        "--peak-loads", nargs=4, type=float, metavar="BW",
-        help="Go2 load task peak forces in body weights, FL FR RL RR",
-    )
-    parser.add_argument(
-        "--cadence-hz", type=float,
-        help="Go2 load task common gait frequency in Hz (default: 1.2)",
-    )
-    parser.add_argument("--steps", type=int, help="Limit the number of playback control steps")
-    parser.add_argument(
-        "--load-trace", type=Path,
-        help="Write per-step Go2 hip and foot loads for environment 0 as JSON lines",
-    )
     return parser.parse_args(argv)
 
 
-def setup(args, *, staircase=None):
+def setup(args):
     # Register tasks (imports the task classes).
     import gym.envs  # noqa: F401
-
-    load_task = args.task in {"go2hipload", "go2footload"}
-    if not load_task and any(
-        getattr(args, key, None) is not None for key in ("velocity", "phase_offsets", "peak_loads", "cadence_hz", "load_trace")
-    ):
-        raise ValueError("Load commands and load traces require a Go2 load task")
-
-    if args.gait is None and args.gait_frequency != 2.0:
-        raise ValueError("--gait_frequency requires --gait")
 
     env_cfg, train_cfg = task_registry.get_cfgs(
         args.task,
@@ -129,18 +87,12 @@ def setup(args, *, staircase=None):
     )
 
     # Play-time overrides — small batch, long episodes, no pushes.
-    if staircase is not None:
-        if args.backend != "mujoco" or env_cfg.terrain.mesh_type != "plane":
-            raise ValueError("Stair playback requires MuJoCo with a ground plane")
-        env_cfg.terrain.playback_staircase = staircase
     env_cfg.env.num_envs = args.num_envs
     env_cfg.env.episode_length_s = 50
     if hasattr(env_cfg, "commands"):
         env_cfg.commands.resampling_time = 9999
     if hasattr(env_cfg, "push_robots"):
         env_cfg.push_robots.toggle = False
-    if hasattr(env_cfg, "estimator_sensors"):
-        env_cfg.estimator_sensors.add_noise = False
     env_cfg.init_state.reset_mode = "reset_to_basic"
     if hasattr(env_cfg, "viewer"):
         env_cfg.viewer.show_ui = args.viewer_ui
@@ -173,96 +125,21 @@ def setup(args, *, staircase=None):
         backend=args.backend,
     )
 
-    if args.gait is not None:
-        if args.task != "go2osc":
-            raise ValueError("The gait wrapper is only available for go2osc")
-        from gym.envs.go2.gait_phase_controller import GaitPhaseController
-
-        env.gait_phase_controller = GaitPhaseController(
-            env, gait=args.gait, frequency_hz=args.gait_frequency
-        )
-        env._update_oscillator_observations()
-
-    if load_task:
-        from math import radians
-
-        velocity = getattr(args, "velocity", None) or (0.0, 0.0, 0.0)
-        offsets = getattr(args, "phase_offsets", None) or (0.0, 180.0, 270.0, 90.0)
-        peaks = getattr(args, "peak_loads", None) or (env_cfg.osc.amplitude,) * 4
-        env.set_motion_commands(
-            velocity, [radians(deg) for deg in offsets], peaks,
-            cadence_hz=getattr(args, "cadence_hz", None),
-        )
-        env.reset()
-
     runner = task_registry.make_alg_runner(env, train_cfg)
     runner.switch_to_eval()
     return env, runner
 
 
-def play(env, runner, *, steps=None, load_trace=None):
-    n_steps = 10 * int(env.max_episode_length) if steps is None else steps
-    if n_steps < 1:
-        raise ValueError("Playback steps must be positive")
-    if load_trace is not None:
-        load_trace.parent.mkdir(parents=True, exist_ok=True)
-    load_task = hasattr(env, "set_motion_commands")
-    with (load_trace.open("w") if load_trace is not None else nullcontext()) as output:
-        for step in range(n_steps):
-            runner.set_actions(
-                runner.actor_cfg["actions"],
-                runner.get_inference_actions(),
-                runner.actor_cfg["disable_actions"],
-            )
-            env.step()
-            if output is not None:
-                record = {
-                    "time_s": (step + 1) * env.dt,
-                    "hip_load_bw": env.hip_reaction_load[0].tolist(),
-                    "foot_load_bw": env.foot_contact_load[0].tolist(),
-                    "target_load_bw": env.reward_target_grf[0].tolist(),
-                    "cadence_hz": env.gait_phase_controller.frequency[0, 0].item(),
-                    "desired_cadence_hz": env.gait_phase_controller.desired_frequency[0, 0].item(),
-                    "phase_rate_hz": env.phase_frequency[0].tolist(),
-                    "velocity_command": env.commands[0].tolist(),
-                    "actual_velocity": [
-                        *env.base_lin_vel[0, :2].tolist(), env.base_ang_vel[0, 2].item(),
-                    ],
-                    "terminated": bool(env.terminated[0]),
-                    "timed_out": bool(env.timed_out[0]),
-                }
-                output.write(json.dumps(record) + "\n")
-            if load_task and (env.terminated | env.timed_out).any():
-                runner.reset_envs()
-            env.check_exit()
-
-
-def install_gait_keyboard(env):
-    """Extend the viewer callback with gait and frequency controls."""
-    controller = env.gait_phase_controller
-    previous_callback = getattr(env._backend, "_viewer_key_callback", None)
-    gait_keys = {
-        ord("1"): "trot", ord("2"): "walk", ord("3"): "pace",
-        ord("4"): "bound", ord("5"): "pronk",
-    }
-
-    def on_key(keycode):
-        if keycode in gait_keys:
-            controller.set_gait(gait_keys[keycode])
-        elif keycode == ord("["):
-            controller.set_frequency(max(1.5, round(controller.frequency_hz - 0.1, 2)))
-        elif keycode == ord("]"):
-            controller.set_frequency(min(2.5, round(controller.frequency_hz + 0.1, 2)))
-        elif previous_callback is not None:
-            previous_callback(keycode)
-            return
-        else:
-            return
-        env._update_oscillator_observations()
-        print(f"Gait: {controller.gait}; target frequency: {controller.frequency_hz:.1f} Hz")
-
-    env._backend._viewer_key_callback = on_key
-    print("Gait wrapper: 1=trot, 2=walk, 3=pace, 4=bound, 5=pronk; [ / ] changes frequency by 0.1 Hz")
+def play(env, runner):
+    n_steps = 10 * int(env.max_episode_length)
+    for _ in range(n_steps):
+        runner.set_actions(
+            runner.actor_cfg["actions"],
+            runner.get_inference_actions(),
+            runner.actor_cfg["disable_actions"],
+        )
+        env.step()
+        env.check_exit()
 
 
 if __name__ == "__main__":
@@ -295,10 +172,6 @@ if __name__ == "__main__":
                 )
 
                 MujocoKeyboardInterface(env)
-        if args.keyboard and args.gait is not None and not args.headless:
-            if args.backend != "mujoco":
-                raise ValueError("Gait keyboard controls currently require the MuJoCo viewer")
-            install_gait_keyboard(env)
         if hasattr(env, "commands") and not args.headless:
             # Same indicators, different drawing primitives per viewer.
             if args.backend == "vsim":
@@ -311,7 +184,4 @@ if __name__ == "__main__":
                 from gym.utils.interfaces.CommandVisualizer import CommandVisualizer
 
                 CommandVisualizer(env)
-        try:
-            play(env, runner, steps=args.steps, load_trace=args.load_trace)
-        finally:
-            env._backend.close()
+        play(env, runner)

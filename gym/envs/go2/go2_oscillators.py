@@ -12,7 +12,7 @@ def step(phi, grnd_force, omega, sigma, xi, dt):
     return (phi + dt * dphi) % (2 * math.pi)
 
 def desired_force(phi, amplitude):
-#Desired force as defined in the proposal. 
+#Desired force as defined in the proposal.
 # torch.relu removes all negative values.
 # -torch.sin(phi) makes sinusoid positive during stance
 # amplitude * determines the maximum force

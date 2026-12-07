@@ -32,14 +32,14 @@ def resolve_run_dir(task_name, run_name=None):
 # configs all come from that run's saved source, not from the repo's gym.envs;
 # the only code taken from outside the log is the CustomConfig extension.
 # Builds the training env, so only use this on the PC; the robot loads bundles.
-def setup_actor(run_name=None, deploy_cfg=None, experiment_name=None, checkpoint=-1):
+def setup_actor(run_name=None, deploy_cfg=None):
     if deploy_cfg is None:
         raise ValueError("Must pass the DeployConfig built from the task's custom_impl")
     task_name = deploy_cfg.task_name
-    run_dir = resolve_run_dir(experiment_name or task_name, run_name)
+    run_dir = resolve_run_dir(task_name, run_name)
     if not any(run_dir.glob("model_*.pt")):
         raise FileNotFoundError(f"No model_*.pt checkpoint in {run_dir}")
-    checkpoint = run_dir / select_model(str(run_dir), checkpoint)
+    checkpoint = run_dir / select_model(str(run_dir), -1)
 
     # Raises OriginalCfgError if the run's snapshot does not declare task_name
     with original_task_from_run(task_name, run_dir) as (task_class, env_cfg, train_cfg):
@@ -76,7 +76,7 @@ def setup_actor(run_name=None, deploy_cfg=None, experiment_name=None, checkpoint
         )
         runner = task_registry.make_alg_runner(env, train_cfg)
         print(f"Loading model from: {checkpoint}")
-        runner.load(str(checkpoint), load_optimizer=False)
+        runner.load(str(checkpoint))
         runner.switch_to_eval()
         deploy_cfg.run_dir = str(run_dir)
 
@@ -100,8 +100,6 @@ class RLController:
     def __init__(self, cfg, policy=None):
         self.cfg = cfg
         self.policy = policy if policy is not None else setup_actor(None, cfg)
-        self.last_velocity = torch.zeros(2)
-        self.last_grf = torch.zeros(4)
         self.action_scale = torch.tensor(
             getattr(cfg.DeployScaling, "dof_pos_target", 1.0)
         )
@@ -109,13 +107,4 @@ class RLController:
     # Returns torch.tensor(12): offsets from the static default posture in radians.
     def act(self, obs_vector):
         with torch.no_grad():
-            output = self.policy(obs_vector)
-            if output.shape == (18,):
-                self.last_velocity = output[12:14].clone()
-                self.last_grf = output[14:].clone()
-                output = output[:12]
-            elif hasattr(self.policy, "estimate"):
-                velocity, grf = self.policy.estimate(obs_vector)
-                self.last_velocity = velocity.clone()
-                self.last_grf = grf.clone()
-            return output * self.action_scale
+            return self.policy(obs_vector) * self.action_scale

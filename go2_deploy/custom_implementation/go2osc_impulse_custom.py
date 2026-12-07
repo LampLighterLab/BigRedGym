@@ -9,8 +9,6 @@ from go2_deploy.custom_implementation.go2osc_custom import (
     CustomDeployConfig as WaveformConfig,
 )
 from go2_deploy.state import State
-from gym.envs.go2.gait_phase_controller import GAIT_OFFSETS
-from gym.envs.go2.go2osc_config import Go2OscImpulseCfg
 
 
 class CustomDeployConfig(CustomConfig):
@@ -25,15 +23,17 @@ class CustomDeployConfig(CustomConfig):
     exp_moving_avg = WaveformConfig.exp_moving_avg
     command_limits = {"lin_vel_x": 1.0, "lin_vel_y": 0.0, "yaw_vel": 0.0}
 
-    phase_rate_hz = Go2OscImpulseCfg.osc.omega
+    phase_rate_hz = 2.0
     phase_frequency = phase_rate_hz  # Recorded in the deployment bundle.
-    peak_force_bw = Go2OscImpulseCfg.osc.amplitude
-    impulse_limit = Go2OscImpulseCfg.impulse.limit_bw_s
-    velocity_error_gain = Go2OscImpulseCfg.impulse.velocity_error_gain
-    window_steps = round(Go2OscImpulseCfg.impulse.window_s * ctrl_freq)
+    peak_force_bw = math.pi / 4
+    impulse_limit = 0.025
+    velocity_error_gain = 0.5
+    window_steps = round(0.24 * ctrl_freq)
 
     def get_custom_buffers_dict(self):
-        phase = torch.tensor(GAIT_OFFSETS["trot"])
+        if not getattr(self, "_oscillator_runtime", False):
+            raise RuntimeError("Use the oscillator_runtime entry point for this policy")
+        phase = torch.tensor([0.0, math.pi, math.pi, 0.0])
         return {
             "phase": phase,
             "phase_obs": torch.cat((phase.sin(), phase.cos())),

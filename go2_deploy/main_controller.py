@@ -23,6 +23,7 @@ from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import (
 )
 from unitree_sdk2py.utils.crc import CRC
 
+
 class MainController:
     # cfg and rl_controller must come from the same source (one bundle, or the
     # default DeployConfig); every component below shares this one cfg.
@@ -76,7 +77,6 @@ class MainController:
 
         # LowState_: last recieved lowstate msg
         self.last_lowstate_msg = None
-        self.last_lowstate_time = None
         self.last_lowstate_msg_lock = threading.Lock()
 
         # torch tensor: obs vector computed from last_lowstate_msg
@@ -139,7 +139,6 @@ class MainController:
         t = time.monotonic()
         with self.last_lowstate_msg_lock:
             self.last_lowstate_msg = msg
-            self.last_lowstate_time = t
             self.remote_controller.parse(msg.wireless_remote)
         self.rc_handler._process_input()
 
@@ -160,27 +159,14 @@ class MainController:
     def _process_custom_buffers(self, t):
         self.cfg.custom_impl.update_custom_buffers(self, t)
 
-
-    def _control_loop(self):
-        if self._estop_flag:
-            return
-
-        if self._state not in (State.INTERMEDIATE, State.CUSTOM_CTRL):
-            return
-
-        try:
-            self._control_step()
-
-        except Exception as exc:
-            print(f"Control error: {exc}")
-            self.request_emergency_stop()
-
     # Read last lowstate msg, publish LowCmd_
     # KNOWN RISK: if this process dies outright (OOM, kill) while in
     # CUSTOM_CTRL, LowCmd_ stops and the RC's X can no longer reach us.
     # See "Known risks" in README_DEPLOY.md.
-    def _control_step(self):
+    def _control_loop(self):
         t = time.monotonic()
+
+        self._process_custom_buffers(t)
 
         with self.last_command_lock:
             self.last_command = torch.tensor(
@@ -196,28 +182,9 @@ class MainController:
             self.last_sportmodestate_msg_lock,
             self.last_obs_lock,
         ):
-            t = time.monotonic()
-
-            if self.last_lowstate_msg is None:
-                raise RuntimeError("Missing sensor data")
-
-            if t - self.last_lowstate_time > 0.1:
-                raise RuntimeError("Stale sensor data")
-
-            self._process_custom_buffers(t)
-
             self.last_obs = self.msg_to_obs(self.last_lowstate_msg)
             last_obs = self.last_obs.clone().detach()
-
         action = self._act(last_obs)
-
-        if action.shape != (12,) or not torch.isfinite(action).all():
-            raise RuntimeError("Invalid policy action")
-
-        if self._state == State.CUSTOM_CTRL:
-            validate = getattr(self.cfg.custom_impl, "validate_action", None)
-            if validate is not None:
-                validate(self, action)
 
         with self.last_action_lock:
             self.last_action[1] = self.last_action[0]
@@ -373,9 +340,12 @@ class MainController:
         print("Switching to intermediate")
 
         self.intermediate_pos = (
-            deploy_utility._get_obs_dof_pos_obs(self, self.last_lowstate_msg)
-            + self.cfg.default_dof_pos
-        ).detach().clone()
+            torch.tensor(
+                deploy_utility._get_obs_dof_pos_obs(self, self.last_lowstate_msg)
+            )
+            .detach()
+            .clone()
+        )
 
         self.motion_switcher_client.ReleaseMode()
         mode = self.motion_switcher_client.CheckMode()[1]["name"]
@@ -414,9 +384,6 @@ class MainController:
     # Utility -----------------------------------------------------
 
     def _create_lowcmd_thread(self):
-        if hasattr(self, "last_osc_update_t"):
-            self.last_osc_update_t = None
-
         self.lowcmd_thread = RecurrentThread(
             interval=1 / self.cfg.ctrl_freq, target=self._control_loop
         )

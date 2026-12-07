@@ -59,6 +59,8 @@ class CustomDeployConfig(CustomConfig):
         dof_pos_target = [0.2, 0.3, 0.3] * 4
 
     def get_custom_buffers_dict(self):
+        if not getattr(self, "_oscillator_runtime", False):
+            raise RuntimeError("Use the oscillator_runtime entry point for this policy")
         phase = 2 * math.pi * torch.rand(4)
         mpc = _FreePhaseRateMPC(1 / self.ctrl_freq)
         return {

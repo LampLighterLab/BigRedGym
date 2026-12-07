@@ -1,12 +1,5 @@
 # Deploying a custom policy
 
-This branch also supports `go2osc_impulse` (the default for policy export)
-and `go2osc` (signed oscillator with estimated-velocity MPC). Use
-`--task go2osc_impulse` or `--task go2osc` when exporting, and deploy from a
-policy bundle so the launcher can select the matching implementation.
-The signed oscillator policy still requires approved hardware settings and
-robot-specific joint limits. See `READ_ME_RUN.md` and `POLICY.md`.
-
 For the step-by-step path from a trained policy to the robot (wired and
 wireless), see [DEPLOY.md](DEPLOY.md). This file has the one-time setup and
 reference details.

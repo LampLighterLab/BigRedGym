@@ -202,21 +202,6 @@ class MuJocoBackendBase(SimBackend):
                 getattr(terrain_cfg, "static_friction", 1.0),
             )
             ground.friction = [terrain_sliding_friction, 0.005, 0.0001]
-            staircase = getattr(terrain_cfg, "playback_staircase", None)
-            if staircase is not None:
-                start, tread, rise, count = staircase
-                for index in range(count):
-                    height = (index + 1) * rise
-                    # Leave room for the entire robot to stop on the top tread.
-                    length = 3 * tread if index == count - 1 else tread
-                    spec.worldbody.add_geom(
-                        name=f"playback_stair_{index + 1}",
-                        type=mujoco.mjtGeom.mjGEOM_BOX,
-                        pos=[start + index * tread + length / 2, 0, height / 2],
-                        size=[length / 2, 0.5, height / 2],
-                        friction=ground.friction,
-                        rgba=[0.45, 0.49, 0.53, 1],
-                    )
 
         if terrain_sliding_friction is not None:
             self._nominal_contact_friction = float(terrain_sliding_friction)

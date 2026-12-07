@@ -16,14 +16,13 @@ class DeployConfig:
 
         self.task_name = custom_impl.task_name
 
-        self.ctrl_freq = getattr(custom_impl, "ctrl_freq", 100)
-        self.phase_frequency = getattr(custom_impl, "phase_frequency", 2.0)
+        self.ctrl_freq = 100  # Hz
 
-        self.kp = getattr(custom_impl, "kp", 30.0)
-        self.kd = getattr(custom_impl, "kd", 2.0)
+        self.kp = 30.0  # Default stiffness constant
+        self.kd = 2.0  # Default damping constant
 
         # Apply exponential moving average to actions
-        self.exp_moving_avg = getattr(custom_impl, "exp_moving_avg", True)
+        self.exp_moving_avg = True
         self.ema_time_const = 0.095  # seconds
         self.ema_smoothing_factor = -np.expm1(
             -(1 / self.ctrl_freq) / self.ema_time_const
@@ -43,8 +42,6 @@ class DeployConfig:
             "lin_vel_y": 1.0,  # m/s
             "yaw_vel": 3.0,  # rad/s
         }
-
-        self.command_limits = dict(getattr(custom_impl, "command_limits", self.command_limits))
 
         # Specify size of observation vector pieces
         self.obs_sizes = {
