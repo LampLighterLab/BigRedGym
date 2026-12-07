@@ -1,0 +1,3 @@
+# Only the optimizer needs this; the deploy reads the saved plan with numpy.
+#   uv pip install --python .venv/bin/python -r experiments/go2_kickup/requirements.txt
+casadi==3.8.2
