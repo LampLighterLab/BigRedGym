@@ -45,6 +45,7 @@ config_dict = {
     "Go2SEGo2EnvCfg": ".go2.go2_se_config",
     "Go2SEJumpCfg": ".go2.go2_se_config",
     "Go2SEJumpRealCfg": ".go2.go2_se_config",
+    "Go2SEJumpFullCfg": ".go2.go2_se_config",
 }
 
 runner_config_dict = {
@@ -69,7 +70,6 @@ runner_config_dict = {
     "Go2SEJumpRealRunnerCfg": ".go2.go2_se_config",
     "Go2SEJumpRealEarlyRunnerCfg": ".go2.go2_se_config",
     "Go2SEJumpBoostRunnerCfg": ".go2.go2_se_config",
-    "Go2SEJumpFullCfg": ".go2.go2_se_config",
     "Go2SEJumpFullRunnerCfg": ".go2.go2_se_config",
     "Go2DiagARunnerCfg": ".go2.go2_se_config",
     "Go2DiagBRunnerCfg": ".go2.go2_se_config",
