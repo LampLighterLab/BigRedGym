@@ -100,6 +100,10 @@ def get_play_args(argv=None):
         "--cadence-hz", type=float,
         help="Go2 load task common gait frequency in Hz (default: 1.2)",
     )
+    parser.add_argument(
+        "--leg-impulses", nargs=4, type=float, metavar=("FL", "FR", "RL", "RR"),
+        help="Fixed fore-aft impulses per scheduled stance in BW·s",
+    )
     parser.add_argument("--steps", type=int, help="Limit the number of playback control steps")
     parser.add_argument(
         "--load-trace", type=Path,
@@ -113,6 +117,9 @@ def setup(args, *, staircase=None):
     import gym.envs  # noqa: F401
 
     load_task = args.task in {"go2hipload", "go2footload"}
+    leg_impulses = getattr(args, "leg_impulses", None)
+    if leg_impulses is not None and args.task != "go2osc_contact_impulse":
+        raise ValueError("--leg-impulses requires go2osc_contact_impulse")
     if not load_task and any(
         getattr(args, key, None) is not None for key in ("velocity", "phase_offsets", "peak_loads", "cadence_hz", "load_trace")
     ):
@@ -195,6 +202,9 @@ def setup(args, *, staircase=None):
         )
         env.reset()
 
+    if leg_impulses is not None:
+        env.set_leg_impulses(leg_impulses)
+
     runner = task_registry.make_alg_runner(env, train_cfg)
     runner.switch_to_eval()
     return env, runner
@@ -207,6 +217,7 @@ def play(env, runner, *, steps=None, load_trace=None):
     if load_trace is not None:
         load_trace.parent.mkdir(parents=True, exist_ok=True)
     load_task = hasattr(env, "set_motion_commands")
+    reset_episodes = load_task or hasattr(env, "set_leg_impulses")
     with (load_trace.open("w") if load_trace is not None else nullcontext()) as output:
         for step in range(n_steps):
             runner.set_actions(
@@ -232,7 +243,7 @@ def play(env, runner, *, steps=None, load_trace=None):
                     "timed_out": bool(env.timed_out[0]),
                 }
                 output.write(json.dumps(record) + "\n")
-            if load_task and (env.terminated | env.timed_out).any():
+            if reset_episodes and (env.terminated | env.timed_out).any():
                 runner.reset_envs()
             env.check_exit()
 

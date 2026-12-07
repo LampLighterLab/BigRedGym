@@ -161,3 +161,21 @@ class Go2OscImpulseRunnerCfg(Go2OscRunnerCfg):
 
     class runner(Go2OscRunnerCfg.runner):
         experiment_name = "go2osc_impulse"
+
+
+class Go2OscContactImpulseCfg(Go2OscImpulseCfg):
+    class impulse:
+        # A trot support pair can request at most the original net limit.
+        limit_bw_s = 0.0125
+        zero_probability = 0.25
+
+
+class Go2OscContactImpulseRunnerCfg(Go2OscImpulseRunnerCfg):
+    class critic(Go2OscImpulseRunnerCfg.critic):
+        class reward(Go2OscImpulseRunnerCfg.critic.reward):
+            class weights(Go2OscImpulseRunnerCfg.critic.reward.weights):
+                lateral_drift = 0.0
+                yaw_drift = 0.0
+
+    class runner(Go2OscImpulseRunnerCfg.runner):
+        experiment_name = "go2osc_contact_impulse"
