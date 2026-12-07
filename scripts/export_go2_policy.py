@@ -2,8 +2,8 @@
 
 Run on the PC (it builds the training env to load the checkpoint):
 
-    uv run --frozen python scripts/export_go2_policy.py --name trot_v1
-    uv run --frozen python scripts/export_go2_policy.py --name trot_v1 \
+    uv run --frozen python scripts/export_go2_policy.py --task go2trot --name trot_v1
+    uv run --frozen python scripts/export_go2_policy.py --task go2trot --name trot_v1 \
         --run_name <run>
 
 Writes logs/policies/<name>/ (policy.pt, deploy_meta.json).
@@ -18,6 +18,7 @@ import subprocess
 from go2_deploy.deploy_config import DeployConfig
 from go2_deploy.policy_bundle import export_bundle
 from go2_deploy.rl_controller import setup_actor
+from go2_deploy.utility.import_custom_impl import load_custom_impl
 
 DEFAULT_OUT_ROOT = os.path.join("logs", "policies")
 
@@ -34,15 +35,16 @@ def git_commit():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--name", required=True, help="Bundle name")
+    parser.add_argument("--task", default="go2osc_impulse", help="Deployment task")
     parser.add_argument("--run_name", help="Training run in logs/")
     parser.add_argument("--out_root", default=DEFAULT_OUT_ROOT)
     parser.add_argument("--experiment_name")
     parser.add_argument("--checkpoint", type=int)
     args = parser.parse_args()
 
-    cfg = DeployConfig()
+    cfg = DeployConfig(load_custom_impl(args.task))
     experiment, run, checkpoint = args.experiment_name, args.run_name, args.checkpoint
-    selected = getattr(cfg.custom, "policy_run", None)
+    selected = getattr(cfg.custom_impl, "policy_run", None)
     if selected is not None and (experiment, run, checkpoint) == (None, None, None):
         experiment, run, checkpoint = selected
     checkpoint = -1 if checkpoint is None else checkpoint
@@ -55,6 +57,7 @@ def main():
         "run_name": run or "latest",
         "checkpoint": checkpoint,
         "git_commit": git_commit(),
+        "run_dir": cfg.run_dir,
     }
     meta_path = export_bundle(actor, cfg, out_dir, provenance)
     print(f"Wrote {meta_path}")

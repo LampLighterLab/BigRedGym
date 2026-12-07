@@ -18,7 +18,7 @@ from datetime import datetime
 import torch
 
 from go2_deploy.deploy_config import DeployConfig
-from go2_deploy.utility.import_custom_impl import implementation
+from go2_deploy.utility.import_custom_impl import load_custom_impl
 
 META_FILE = "deploy_meta.json"
 POLICY_FILE = "policy.pt"
@@ -95,9 +95,9 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
             "exported_at": datetime.now().isoformat(),
             **(provenance or {}),
         },
-        "implementation": implementation,
+        "implementation": cfg.task_name,
         "ctrl_freq": cfg.ctrl_freq,
-        "exp_moving_avg": cfg.exp_moving_avg,   
+        "exp_moving_avg": cfg.exp_moving_avg,
     }
     meta_path = os.path.join(out_dir, META_FILE)
     with open(meta_path, "w") as f:
@@ -105,17 +105,19 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
     return meta_path
 
 
-def config_from_meta(meta):
+def config_from_meta(meta, custom_impl=None):
     """DeployConfig with every policy-coupled field taken from the bundle.
 
     Deploy-only settings (ctrl_freq, EMA, logging) keep their DeployConfig
     defaults. Missing keys raise KeyError on purpose.
     """
-    cfg = DeployConfig()
-    if meta.get("implementation") != implementation:
+    task_name = meta["task_name"]
+    if custom_impl is None:
+        custom_impl = load_custom_impl(task_name)
+    cfg = DeployConfig(custom_impl)
+    if meta.get("implementation", task_name) != cfg.task_name:
         raise ValueError("Incorrect controller implementation")
-
-    if meta["task_name"] != cfg.task_name:
+    if task_name != cfg.task_name:
         raise ValueError("Incorrect policy task")
 
     if meta["obs_vector"] != cfg.obs_vector:
@@ -126,12 +128,12 @@ def config_from_meta(meta):
 
     if meta.get("exp_moving_avg", cfg.exp_moving_avg) != cfg.exp_moving_avg:
         raise ValueError("Action smoothing mismatch")
-    
+
     cfg.task_name = meta["task_name"]
     cfg.obs_vector = list(meta["obs_vector"])
     cfg.obs_sizes = dict(meta["obs_sizes"])
     cfg.default_dof_pos = torch.tensor(meta["default_dof_pos"])
-    cfg.phase_frequency = meta["phase_frequency"]
+    cfg.phase_frequency = meta.get("phase_frequency", cfg.phase_frequency)
     cfg.kp = meta["kp"]
     cfg.kd = meta["kd"]
     cfg.command_limits = dict(meta["command_limits"])
@@ -147,7 +149,7 @@ def config_from_meta(meta):
     return cfg
 
 
-def load_bundle(bundle_dir):
+def load_bundle(bundle_dir, custom_impl=None):
     """Returns (policy, cfg). Raises if the bundle is inconsistent."""
     with open(os.path.join(bundle_dir, META_FILE)) as f:
         meta = json.load(f)
@@ -156,7 +158,7 @@ def load_bundle(bundle_dir):
     if _sha256(policy_path) != meta["policy_sha256"]:
         raise ValueError(f"{policy_path} does not match the hash in {META_FILE}")
 
-    cfg = config_from_meta(meta)
+    cfg = config_from_meta(meta, custom_impl)
     if cfg.obs_dim() != meta["num_obs"]:
         raise ValueError(
             f"obs_vector adds up to {cfg.obs_dim()} values, "

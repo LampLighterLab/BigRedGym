@@ -26,6 +26,7 @@ class CustomDeployConfig(CustomConfig):
     command_limits = {"lin_vel_x": 1.0, "lin_vel_y": 0.0, "yaw_vel": 0.0}
 
     phase_rate_hz = Go2OscImpulseCfg.osc.omega
+    phase_frequency = phase_rate_hz  # Recorded in the deployment bundle.
     peak_force_bw = Go2OscImpulseCfg.osc.amplitude
     impulse_limit = Go2OscImpulseCfg.impulse.limit_bw_s
     velocity_error_gain = Go2OscImpulseCfg.impulse.velocity_error_gain
