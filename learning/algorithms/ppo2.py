@@ -61,7 +61,7 @@ class PPO2:
     def act(self, obs):
         return self.actor.act(obs).detach()
 
-    def update(self, data):
+    def update(self, data, update_actor=True):
         data["values"] = self.critic.evaluate(data["critic_obs"])
         data["advantages"] = compute_generalized_advantages(
             data, self.gamma, self.lam, self.critic
@@ -69,7 +69,11 @@ class PPO2:
         data["returns"] = data["advantages"] + data["values"]
         self.update_critic(data)
         data["advantages"] = normalize(data["advantages"])
-        self.update_actor(data)
+        # * critic warm-up: skip the actor while the critic learns new rewards
+        if update_actor:
+            self.update_actor(data)
+        else:
+            self.mean_surrogate_loss = 0.0
 
     def update_critic(self, data):
         self.mean_value_loss = 0

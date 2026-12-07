@@ -28,6 +28,8 @@ class Go2SEJump(Go2SE):
         "action_smoothness1",
         "action_smoothness2",
         "base_motion",
+        "foot_drag",
+        "swing_height",
     )
 
     def _init_buffers(self):
@@ -39,6 +41,23 @@ class Go2SEJump(Go2SE):
         self.jump_command = torch.zeros(self.num_envs, 2, device=self.device)
         # * play.py's teleop turns this off and triggers jumps with Up
         self.random_jumps = True
+        # * optional joint-target clip (offsets from the default pose), as on
+        # * the robot and in go2_se_jump_real. Without it the jump was learned
+        # * with targets far past the limits and lost half its height (0.20
+        # * -> 0.11 m) once hardening clipped them (2026-12-07)
+        extra = getattr(self.cfg.jump, "target_clip_beyond_limit", None)
+        self._jump_clip = extra is not None
+        if self._jump_clip:
+            limits = self.dof_pos_limits.index_select(0, self.actuated_dof_indices)
+            default = self.default_dof_pos.index_select(1, self.actuated_dof_indices)[0]
+            self._jclip_lower = limits[:, 0] - default - extra
+            self._jclip_upper = limits[:, 1] - default + extra
+
+    def _pre_decimation_step(self):
+        super()._pre_decimation_step()
+        if self._jump_clip:
+            t = self.dof_pos_target
+            t.copy_(torch.maximum(torch.minimum(t, self._jclip_upper), self._jclip_lower))
 
     def trigger_jump(self, mask=None):
         """Start a jump in the envs in mask (all envs if None) not already jumping."""
@@ -189,8 +208,15 @@ class Go2SEJumpReal(Go2SEJump):
         # * landing: first touchdown after a flight in the jump window
         self._flight_seen = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._air_timer = torch.zeros(self.num_envs, device=self.device)
+        # * all-feet-off time summed over the jump window (not reset by a
+        # * brief toe tap)
+        self._air_total = torch.zeros(self.num_envs, device=self.device)
         self._landed = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.land_timer = torch.full((self.num_envs,), 100.0, device=self.device)
+        # * highest base rise of the current jump, and this episode's friction
+        # * (1.0 when friction is not resampled, e.g. evals)
+        self._jump_peak = torch.zeros(self.num_envs, device=self.device)
+        self._friction = torch.ones(self.num_envs, device=self.device)
 
     def _sample_latency(self, mask):
         lo, hi = self.cfg.sim2real.latency_blend
@@ -206,8 +232,10 @@ class Go2SEJumpReal(Go2SEJump):
         started = mask & (self.jump_timer >= self.cfg.jump.duration)
         super().trigger_jump(mask)
         self._flight_seen &= ~started
+        self._air_total.masked_fill_(started, 0.0)
         self._landed &= ~started
         self.land_timer.masked_fill_(started, 100.0)
+        self._jump_peak.masked_fill_(started, 0.0)
 
     def _pre_decimation_step(self):
         self.commands[:, 0].clamp_(max=self.cfg.sim2real.max_vel_x)
@@ -272,6 +300,10 @@ class Go2SEJumpReal(Go2SEJump):
         super()._post_decimation_step()
         self._track_landing()
         self._track_fast_commands()
+        gain = self.root_states[:, 2] - self.jump_start_height
+        self._jump_peak[:] = torch.where(
+            self.jump_active > 0, torch.maximum(self._jump_peak, gain), self._jump_peak
+        )
 
     # * ------------------------------------------------------------------
     # * soft landing. Hardware 2026-12-04: touchdown at 3-4 g and 4x the
@@ -294,7 +326,11 @@ class Go2SEJumpReal(Go2SEJump):
         self.land_timer[:] = torch.where(
             touchdown, torch.zeros_like(self.land_timer), self.land_timer + self.dt
         )
-        self._flight_seen |= (self._air_timer >= self.cfg.sim2real.min_flight_s) & (
+        # * scratch3: a toe tapped mid-hop kept resetting _air_timer, so the
+        # * flight (and every landing penalty) went undetected; count the
+        # * total airborne time in the window instead
+        self._air_total += in_air.float() * self.dt * (self.jump_active > 0).float()
+        self._flight_seen |= (self._air_total >= self.cfg.sim2real.min_flight_s) & (
             self.jump_active > 0
         )
 
@@ -302,8 +338,20 @@ class Go2SEJumpReal(Go2SEJump):
         return (self._landed & (self.land_timer < self.cfg.sim2real.landing_s)).float()
 
     def _gate_factor(self):
-        # * penalties come back at touchdown instead of at the window's end
-        return 1.0 - self.jump_active * (1.0 - self._landed.float())
+        # * penalties come back at touchdown instead of at the window's end;
+        # * scratch3: they also stay off while still airborne after the
+        # * window (high jumps outlast it; foot_clearance -60 then hit the
+        # * tucked feet and hardening shrank jumps from 7-8 in to 2-4 in)
+        late_flight = (self._flight_seen & ~self._landed).float()
+        open_ = torch.maximum(self.jump_active * (1.0 - self._landed.float()), late_flight)
+        return 1.0 - open_
+
+    def _smooth_gate(self):
+        # * leg-smoothness penalties stay partly on through the jump so the
+        # * legs don't flail in the air (sim2real.jump_smooth_frac; 0 = off)
+        g = self._gate_factor()
+        frac = getattr(self.cfg.sim2real, "jump_smooth_frac", 0.0)
+        return g + (1.0 - g) * frac
 
     def _reward_target_limit(self):
         # * mean target overshoot past the joint limits [rad]; free only
@@ -318,7 +366,67 @@ class Go2SEJumpReal(Go2SEJump):
         band = self.cfg.sim2real.landing_knee_band
         calf = self.dof_pos.index_select(1, self._calf_ids)
         straight = ((calf - (self._calf_upper - band)) / band).clip(0.0, 1.0)
-        return self._landing_window() * straight.mean(dim=1)
+        # * also while falling toward touchdown: hipland 7700 still touched
+        # * down on straight knees (0 of 9 bent) with the penalty only after
+        # * touchdown, too late to bend them
+        falling = (
+            self._flight_seen & ~self._landed & (self.root_states[:, 9] < 0.0)
+        ).float()
+        return (self._landing_window() + falling) * straight.mean(dim=1)
+
+    def _reward_jump_no_flight(self):
+        # * second half of the jump window with no flight yet; penalty.
+        # * softland3 learned to skip jumps to avoid the landing penalties
+        late = (self.jump_timer > 0.5 * self.cfg.jump.duration).float()
+        return self.jump_active * late * (1.0 - self._flight_seen.float())
+
+    def _reward_landing_prep(self):
+        # * reward: knees bent (landing_knee_band from straight or more)
+        # * while falling after a flight, before touchdown. The landing
+        # * penalties start at touchdown, too late to teach pre-bending
+        band = self.cfg.sim2real.landing_knee_band
+        calf = self.dof_pos.index_select(1, self._calf_ids)
+        bent = ((self._calf_upper - calf) / band).clip(0.0, 1.0).mean(dim=1)
+        in_air = (self.foot_contact.sum(dim=1) == 0).float()
+        falling = (self.root_states[:, 9] < 0.0).float()
+        return self._flight_seen.float() * ~self._landed * in_air * falling * bent
+
+    def _reward_jump_low(self):
+        # * once per jump, at the end of the window: how far the base rise
+        # * fell short of jump_min_height, as a fraction; grippy floors only
+        # * (8 in is required on normal ground only). scratch_real traded
+        # * height for soft landings: 8-11 in at 2900 -> 2.4-3.6 in at 3200
+        s = self.cfg.sim2real
+        T = self.cfg.jump.duration
+        ended = (self.jump_timer >= T) & (self.jump_timer - self.dt < T)
+        grippy = self._friction >= s.jump_low_min_friction
+        short = ((s.jump_min_height - self._jump_peak) / s.jump_min_height).clip(0.0, 1.0)
+        return (ended & grippy).float() * short
+
+    def _walk_only(self):
+        return (1.0 - self.jump_active) * self._gate_factor() * (1.0 - self._landing_window())
+
+
+    def _reward_foot_drag(self):
+        # * walking only: back on at touchdown, the landing slide and the
+        # * settling steps cost a jump ~2x what skipping it did (scratch_real
+        # * from 3100: jump_no_flight -0.2 -> -0.8 in 200 its). landing_slip
+        # * covers the landing.
+        return Go2SE._reward_foot_drag(self) * self._walk_only()
+
+    def _reward_swing_height(self):
+        return Go2SE._reward_swing_height(self) * self._walk_only()
+
+    def _reward_foot_clearance(self):
+        return Go2SE._reward_foot_clearance(self) * self._walk_only()
+
+    def _reward_diagonal_balance(self):
+        return Go2SE._reward_diagonal_balance(self) * self._walk_only()
+
+    def _reward_landing_slip(self):
+        # * horizontal speed of the feet in contact after touchdown [m/s]
+        slip = (self.foot_contact * self.foot_vel_xy).sum(dim=1)
+        return self._landing_window() * slip
 
     def _reward_landing_impact(self):
         # * total foot force above landing_force_free x body weight, in body
@@ -399,6 +507,7 @@ class Go2SEJumpReal(Go2SEJump):
             lo + (hi - lo) * u,
         )
         self._backend.set_contact_friction(ids, values)
+        self._friction[ids] = values
 
     def _resample_commands(self, command_mask):
         super()._resample_commands(command_mask)
@@ -430,6 +539,20 @@ class Go2SEJumpReal(Go2SEJump):
         self._applied_target.masked_fill_(m, 0.0)
         self._flight_seen.masked_fill_(reset_mask, False)
         self._air_timer.masked_fill_(reset_mask, 0.0)
+        self._air_total.masked_fill_(reset_mask, 0.0)
         self._landed.masked_fill_(reset_mask, False)
         self.land_timer.masked_fill_(reset_mask, 100.0)
+        self._jump_peak.masked_fill_(reset_mask, 0.0)
         self._target_overshoot.masked_fill_(reset_mask, 0.0)
+
+
+def _smooth(name):
+    def reward(self):
+        return getattr(Go2SE, f"_reward_{name}")(self) * self._smooth_gate()
+
+    reward.__name__ = f"_reward_{name}"
+    return reward
+
+
+for _name in ("joint_speed", "joint_acc", "action_smoothness1", "action_smoothness2"):
+    setattr(Go2SEJumpReal, f"_reward_{_name}", _smooth(_name))

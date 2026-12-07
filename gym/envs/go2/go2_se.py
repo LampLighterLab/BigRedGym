@@ -52,6 +52,13 @@ class Go2SE(Go2):
         self.foot_vel_xy = torch.zeros(self.num_envs, self.num_feet, device=self.device)
         self.feet_air_time = torch.zeros_like(self.foot_height)  # T_a
         self.feet_stance_time = torch.zeros_like(self.foot_height)  # T_s
+        # * highest point of the current swing, and of the swing that just
+        # * ended (set on the touchdown step only)
+        self._swing_peak = torch.zeros_like(self.foot_height)
+        self.touchdown_peak = torch.zeros_like(self.foot_height)
+        self.touchdown = torch.zeros_like(self.foot_height)
+        # * per-foot stance fraction, averaged over ~0.5 s (diagonal balance)
+        self.stance_avg = torch.full_like(self.foot_height, 0.5)
         self._last_dof_vel = torch.zeros(self.num_envs, n, device=self.device)
         self.dof_vel_delta = torch.zeros_like(self._last_dof_vel)
         self._update_foot_states()
@@ -90,6 +97,12 @@ class Go2SE(Go2):
     def _update_gait_timers(self):
         contact = self.foot_contact.bool()
         zero = torch.zeros_like(self.feet_air_time)
+        self.touchdown[:] = (contact & (self.feet_air_time > 0)).float()
+        self.touchdown_peak[:] = self.touchdown * self._swing_peak
+        self._swing_peak[:] = torch.where(
+            contact, zero, torch.maximum(self._swing_peak, self.foot_height)
+        )
+        self.stance_avg += (self.foot_contact - self.stance_avg) * (self.dt / 0.5)
         self.feet_air_time[:] = torch.where(contact, zero, self.feet_air_time + self.dt)
         self.feet_stance_time[:] = torch.where(
             contact, self.feet_stance_time + self.dt, zero
@@ -176,6 +189,10 @@ class Go2SE(Go2):
         self.dof_vel_delta.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.feet_air_time.masked_fill_(reset_mask.unsqueeze(1), 0.0)
         self.feet_stance_time.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        self._swing_peak.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        self.touchdown_peak.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        self.touchdown.masked_fill_(reset_mask.unsqueeze(1), 0.0)
+        self.stance_avg.masked_fill_(reset_mask.unsqueeze(1), 0.5)
 
     # * ------------------------------------------------------------------
     # * Ji et al. Table II reward terms. These return raw (unweighted)
@@ -204,6 +221,39 @@ class Go2SE(Go2):
 
     def _reward_foot_slip(self):
         return (self.foot_contact * self.foot_vel_xy.square()).sum(dim=1)
+
+    def _reward_foot_drag(self):
+        # * feet sliding along the ground (linear in speed, so slow drags
+        # * cost too; foot_slip squares and barely sees 0.1-0.2 m/s)
+        return (self.foot_contact * self.foot_vel_xy).sum(dim=1)
+
+    def _reward_swing_height(self):
+        # * per foot, at touchdown: how far that swing's peak fell short of
+        # * swing_height_min, as a fraction. Counted per foot so two feet
+        # * stepping high cannot cover for two that drag. Walking only.
+        target = self.cfg.reward_settings.swing_height_min
+        short = ((target - self.touchdown_peak) / target).clip(0.0, 1.0)
+        moving = (torch.norm(self.commands[:, :2], dim=1) > 0.1).float()
+        return moving * (self.touchdown * short).sum(dim=1)
+
+    def _reward_hip_pos(self):
+        # * hip (abduction) joints away from their default angle [rad^2].
+        # * Nothing else held them: softland4 6200 splayed the rear feet to
+        # * 53-64 cm apart, feetfix2 7200 pinched them to 12-15 cm (~28 cm
+        # * at the default pose)
+        hips = self.actuated_dof_indices[0::3]
+        q = self.dof_pos.index_select(1, hips)
+        q0 = self.default_dof_pos.index_select(1, hips)
+        return (q - q0).square().sum(dim=1)
+
+    def _reward_diagonal_balance(self):
+        # * difference in time on the ground between the two trot diagonals
+        # * (FL+RR vs FR+RL; feet ordered FL, FR, RL, RR), 0..1. feetfix
+        # * 6600 stood on FR+RL (50% stance) while FL+RR hovered (~13%).
+        a = self.stance_avg[:, 0] + self.stance_avg[:, 3]
+        b = self.stance_avg[:, 1] + self.stance_avg[:, 2]
+        moving = (torch.norm(self.commands[:, :2], dim=1) > 0.1).float()
+        return moving * (a - b).abs() / 2.0
 
     def _reward_foot_clearance(self):
         target = self.cfg.reward_settings.foot_clearance_target

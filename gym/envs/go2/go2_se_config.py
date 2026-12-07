@@ -81,6 +81,8 @@ class Go2SECfg(Go2Cfg):
     class reward_settings(Go2Cfg.reward_settings):
         contact_force_threshold = 1.0  # [N] foot counts as in contact above this
         foot_clearance_target = 0.09  # [m] paper's desired swing foot height
+        # * swing_height penalty: each swing should peak at least this high
+        swing_height_min = 0.06  # [m]
         # * paper uses 1.0; with our ~100x smaller sample budget the policy
         # * settled on standing still, so we use the Go2 default sharpness
         lin_vel_tracking_sigma = 0.25
@@ -277,6 +279,20 @@ class Go2SEPaperRunnerCfg(Go2SERunnerCfg):
                 action_smoothness1 = -0.25  # paper: -2.5
                 action_smoothness2 = -0.12  # paper: -1.2
                 base_motion = -1.5
+                # * softland4 (6200) dragged one diagonal pair (FR, RL at
+                # * 1.4-2.6 cm lift, sliding 10-18 cm/s in contact) while
+                # * the other pair stepped 6-9 cm; foot_clearance is summed
+                # * over feet so the high pair covered for it.
+                # * Small here: at -10/-30 they were ~10x all other penalties
+                # * for the untrained policy (-6.5, -10.8 logged at it 10)
+                # * and standing still avoids both; go2_se_jump_real raises them
+                foot_drag = -1.5
+                swing_height = -2.5
+                # * scratch2: start the hips and the trot right; hardening
+                # * fine-tunes ended with the rear feet 12-20 cm apart (~28 cm
+                # * natural) and one diagonal hovering
+                hip_pos = -2.0
+                diagonal_balance = -3.0
 
             class termination_weight:
                 # * one-off -10 (relative to per-step rewards ~6)
@@ -332,6 +348,9 @@ class Go2SEJumpCfg(Go2SEPaperCfg):
         cooldown = 1.5  # [s] after a window, before the next random jump
         max_takeoff_vel = 2.0  # [m/s] take-off reward is clipped here
         max_height = 0.3  # [m] height-gain reward is clipped here
+        # * clip joint targets this far past the joint limits [rad], as the
+        # * robot and go2_se_jump_real do (None: no clip)
+        target_clip_beyond_limit = 1.0
 
 
 class Go2SEJumpRunnerCfg(Go2SEPaperRunnerCfg):
@@ -351,6 +370,11 @@ class Go2SEJumpRunnerCfg(Go2SEPaperRunnerCfg):
                 jump_takeoff = 2.0
                 jump_flight = 2.0
                 jump_height = 20.0
+
+            class negative_weights(Go2SEPaperRunnerCfg.critic.reward.negative_weights):
+                # * scratch2: legs splayed sideways when jumping; hip_pos is
+                # * not gated, so it also holds the hips during jumps
+                hip_pos = -6.0  # walk stage: -2
 
     class runner(Go2SEPaperRunnerCfg.runner):
         experiment_name = "go2_se_jump"
@@ -383,9 +407,14 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
         # * realistic Go2 jumps: reward height up to 0.3 m, penalize more
         # * (jump_overshoot); 5800 went past 0.4 m and fell more
         max_takeoff_vel = 1.5
-        max_height = 0.3
+        # * softland (2026-12-06): jumps had grown to 0.33-0.40 m; height is
+        # * enough (target >= 8 in off the ground), so cap the reward and
+        # * start the overshoot penalty at 0.27 m (~10.6 in body rise)
+        max_height = 0.27  # was 0.3
         # * walking first: slightly fewer jumps than go2_se_jump (3 s)
         mean_interval = 4.0
+        # * clipped (and its overshoot measured) by sim2real instead
+        target_clip_beyond_limit = None
 
     class commands(Go2SEJumpCfg.commands):
         # * under the torque-speed curve even real1 cannot run past ~2 m/s;
@@ -397,12 +426,17 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
             # * adaptive (Go2SEJumpReal.update_command_curriculum): starts
             # * here and grows toward sim2real.v_max_final as speeds near the
             # * top are tracked; never drops below this
-            v_start = 3.0  # real23 fine-tune: range held at 3.0 (real22 plateaued at ~3.0); real18-22 started at 2.3
+            # * a fresh go2_se_jump policy has never felt the torque-speed
+            # * curve; start where it can track and let the curriculum widen
+            v_start = 2.0  # real23 (fine-tune of a policy already at 3 m/s) used 3.0; real18-22 started at 2.3
             v_gain = 0.0
 
     class sim2real:
         # * applied target = a * previous + (1 - a) * current, a per episode
         latency_blend = [0.0, 0.8]
+        # * share of joint speed/acc and action smoothness penalties kept on
+        # * through the jump (0 = off); scratch3: legs flailed in the air
+        jump_smooth_frac = 0.25
         # * fraction of max joint speed where motor torque starts to drop
         torque_speed_knee = 0.7  # real17: 0.5 capped running near 2 m/s
         # * friction is resampled every episode; this share of episodes is
@@ -426,7 +460,7 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
         curriculum_band = 0.3
         curriculum_up = 0.7  # real19: training tracking sat at 0.55-0.7 (turning, pushes, lag) while the clean eval tracked 2.5 m/s
         curriculum_down = 0.45
-        curriculum_step = 0.0  # real23 fine-tune: frozen; real18-22 used 0.02
+        curriculum_step = 0.02  # real23 fine-tune froze it (0.0); real18-22 used 0.02
         curriculum_min_samples = 200
         # * jumps (random and Up arrow) only start below this forward command
         max_jump_vel_x = 1.2
@@ -439,7 +473,11 @@ class Go2SEJumpRealCfg(Go2SEJumpCfg):
         landing_s = 0.3  # [s] window after touchdown
         landing_knee_band = 0.35  # [rad] knee bend that counts as soft
         body_weight = 147.0  # [N] Go2 ~15 kg
-        landing_force_free = 2.0  # [body weights] foot force allowed
+        landing_force_free = 1.5  # [body weights] foot force allowed (softland: was 2.0)
+        # * jump_low: base rise each jump should reach on grippy floors
+        # * (0.22-0.25 m rise cleared 8.2-9.1 in at the feet at 2900)
+        jump_min_height = 0.22  # [m]
+        jump_low_min_friction = 0.5
 
     class push_robots(Go2SEJumpCfg.push_robots):
         toggle = True
@@ -473,12 +511,51 @@ class Go2SEJumpRealRunnerCfg(Go2SEJumpRunnerCfg):
 
     class critic(Go2SEJumpRunnerCfg.critic):
         class reward(Go2SEJumpRunnerCfg.critic.reward):
+            # * scratch3: ease penalties in (30% -> 100% over 200 its from the
+            # * resume point) so the robot learns bent-knee landings while
+            # * still jumping instead of learning to skip the jump
+            neg_ramp_start = 0.3
+            neg_ramp_iterations = 200
+            class weights(Go2SEJumpRunnerCfg.critic.reward.weights):
+                # * softland2 (2026-12-06): per jump the height (~+200) and
+                # * flight (~+80) rewards outweighed the landing penalties
+                # * (-20 to -60), so it kept jumping higher and landing hard;
+                # * height was already enough, so scale them down
+                # * softland3 (8 / 0.5) stopped jumping by iteration ~325
+                # * 2026-12-07: hardening from a fresh jump policy (3100) lost
+                # * height at 12/1, 20/2 and with jump_low (8-11 in -> 2-4 in
+                # * within 300 its); fine-tuning softland4 (6200) instead
+                jump_height = 12.0  # was 20, softland3 8
+                jump_flight = 1.0  # was 2, softland3 0.5
+                # * knees bent while falling toward touchdown, up to 3 per step
+                # * 7700 already bent the knees in the air (prep ~130 per jump) and
+                # * straightened them just before touchdown; landing_knee_extension
+                # * now covers the fall, so this stays
+                landing_prep = 3.0
+                # * walking shuffled (1-3 cm foot lift, ~7 steps/s per foot):
+                # * reward steady stepping more
+                air_time = 1.0  # was 0.3
+
             class negative_weights(Go2SEJumpRunnerCfg.critic.reward.negative_weights):
+                # * shuffling gait: swing feet ~2 cm vs the 9 cm target cost
+                # * -0.35 per step against -1.4 joint_acc, -0.8 joint_pos, ...
+                foot_clearance = -60.0  # was -15 (paper)
+                # * feet sliding after touchdown (30-56 cm on mu 0.2), in m/s
+                # * summed over feet in contact: 1 m/s -> 2 per step
+                landing_slip = -10.0
+                # * no flight by halfway through the jump window: 5 per step,
+                # * ~-150 for a skipped jump (about a hard landing's penalties)
+                # * scratch3 rebalance: -25 let the robot skip jumps once landings were penalized
+                jump_no_flight = -80.0
+                # * once per jump: half the height -> 0.5 x 1500 x 0.2 = 150.
+                # * Guard for feetfix (6200 rises 0.29-0.36 m, so rarely fires)
+                jump_low = -1500.0
                 # * x0.2 in r_tot: 0.1 m over the cap costs 4 per step
-                jump_overshoot = -200.0
+                jump_overshoot = -400.0  # softland: was -200, too weak at 0.33-0.40 m
                 # * level jumps; at -80 it logged -15/step (vs lin_vel_exp
                 # * ~1.2), enough to stop jumping, so about orientation_angle's size
-                jump_tilt = -25.0  # real5: -20 still lifted the back slightly
+                # * scratch3: -25 made hardening shrink jumps (2-4 in from 7-8 in)
+                jump_tilt = -8.0  # real5: -20 still lifted the back slightly
                 # * rear lifting while the front stays down costs 1 per step
                 jump_leg_balance = -7.0  # real5: was -5
                 # * real6 still drifted 0.15 m/s standing: 0.15 m/s costs 1 per step
@@ -487,14 +564,73 @@ class Go2SEJumpRealRunnerCfg(Go2SEJumpRunnerCfg):
                 # * knees 4 rad past the limit (mean 1.3 rad) -> 2.6 per step
                 target_limit = -10.0
                 # * straight knees for 0.3 s after touchdown -> 3 per step
-                landing_knee_extension = -15.0
+                # * hipland: feetfix2 7200 landed with straight knees (0 of 6 bent)
+                # * scratch3 rebalance: -80 made landing cost more than skipping
+                landing_knee_extension = -40.0  # softland4/feetfix: -40, softland -15
                 # * 4x body weight at touchdown (hardware) -> 4 per step
-                landing_impact = -10.0
+                # * hipland: feetfix2 7200 landed at 3.6-6.7 bw (6200: 2.4-3.8)
+                # * scratch3 rebalance: -50 made landing cost more than skipping
+                landing_impact = -25.0  # softland4/feetfix: -25, softland -10
+                # * 6200's gait at 1 m/s: raw drag 0.24, swing_height 0.075
+                # * per step -> ~0.5 each per step (x0.2) vs lin_vel_exp ~2
+                # * -10 logged -5.5 at it 200 (40% icy floors slide anyway),
+                # * ~3x lin_vel_exp; -6 keeps it the largest gait penalty
+                foot_drag = -6.0  # walk/jump stages: -1.5
+                swing_height = -30.0  # walk/jump stages: -2.5
+                # * feetfix 6600 at 1 m/s: FL/RR on the ground ~13%, FR/RL
+                # * ~50% -> 0.37 raw -> ~1.1 per step (x0.2) vs lin_vel_exp 2
+                diagonal_balance = -15.0
+                # * 7200 standing: hips -0.39/+0.05/-0.07/+0.42 rad -> 0.33 raw
+                # * -> 0.4 per step (x0.2); 6200's splay (1.6 raw) -> 1.9
+                hip_pos = -12.0  # hipland: -6 left the walking stance 18-21 cm wide
 
     class algorithm(Go2SEJumpRunnerCfg.algorithm):
         # * fine-tuning: checkpoints 400 its apart swung 54/54 <-> 39/54
         # * jumps at desired_kl 0.01, so take smaller policy steps
-        desired_kl = 0.005  # real23 fine-tune for jumps; real17-22 used 0.01 to learn speed
+        # * softland4: 0.01 so knee/foot habits can change (0.005 barely moved them)
+        desired_kl = 0.01  # real23 fine-tune used 0.005; real17-22 used 0.01 to learn speed
 
     class runner(Go2SEJumpRunnerCfg.runner):
         experiment_name = "go2_se_jump_real"
+        # * train only the critic first: its value loss spiked 0.08 -> 17
+        # * on entering hardening and the shocked critic shrank the jumps
+        critic_warmup_iterations = 50
+
+
+class Go2SEJumpRealEarlyRunnerCfg(Go2SEJumpRealRunnerCfg):
+    """First hardening phase for a fresh jump policy (go2_se_jump_real_early).
+
+    From a fresh jump policy, the full hardening weights traded the jump
+    for soft landings (8-11 in -> 2-4 in, 2026-12-07). softland (also from a
+    fresh 3100) kept jumping with these weights; go2_se_jump_real follows."""
+
+    class critic(Go2SEJumpRealRunnerCfg.critic):
+        class reward(Go2SEJumpRealRunnerCfg.critic.reward):
+            # * as trained for the 4900 policy: no penalty ramp in this stage
+            neg_ramp_iterations = 0
+            class weights(Go2SEJumpRealRunnerCfg.critic.reward.weights):
+                jump_height = 20.0
+                jump_flight = 2.0
+
+            class negative_weights(
+                Go2SEJumpRealRunnerCfg.critic.reward.negative_weights
+            ):
+                landing_impact = -10.0
+                landing_knee_extension = -15.0
+                jump_no_flight = -25.0  # as trained (go2_se_jump_real: -80)
+                # * scratch3: hardening-size gait penalties (~40x the jump
+                # * rewards) shrank jumps from 7-8 in to 2-4 in within 100 its;
+                # * keep the jump-stage sizes here, go2_se_jump_real raises them
+                foot_drag = -1.5
+                swing_height = -2.5
+                diagonal_balance = -3.0
+                hip_pos = -6.0
+
+
+# * scratch3: the clipped jump stalled near 6 in (needs >= 8 in); push take-off harder
+class Go2SEJumpBoostRunnerCfg(Go2SEJumpRunnerCfg):
+    class critic(Go2SEJumpRunnerCfg.critic):
+        class reward(Go2SEJumpRunnerCfg.critic.reward):
+            class weights(Go2SEJumpRunnerCfg.critic.reward.weights):
+                jump_takeoff = 6.0  # was 2.0
+                jump_height = 30.0  # was 20.0

@@ -108,6 +108,11 @@ class EstimatorRunner(OnPolicyRunner):
         actor_obs, se_obs, se_targets = self.get_actor_inputs(noisy=False)
         critic_obs = self.get_obs(self.critic_cfg["obs"]).nan_to_num(0.0).clamp(-100.0, 100.0)
         tot_iter = self.it + self.num_learning_iterations
+        # * resumed runs whose rewards changed: train only the critic for the
+        # * first critic_warmup_iterations, so a shocked critic (value loss
+        # * 0.08 -> 17 entering go2_se_jump_real) can't steer the actor
+        warmup_end = self.it + self.cfg.get("critic_warmup_iterations", 0)
+        self._ramp_it0 = self.it
         self.save()
 
         # * start up storage
@@ -188,7 +193,7 @@ class EstimatorRunner(OnPolicyRunner):
             logger.toc("collection")
 
             logger.tic("learning")
-            self.alg.update(storage.data)
+            self.alg.update(storage.data, update_actor=self.it > warmup_end)
             self.se.update_from_data(storage.data)
             self.log_estimation_error(storage.data)
             storage.clear()
@@ -240,7 +245,9 @@ class EstimatorRunner(OnPolicyRunner):
         if n <= 0:
             return 1.0
         start = reward_cfg.get("neg_ramp_start", 1.0)
-        return start + (1.0 - start) * min(1.0, getattr(self, "it", 0) / n)
+        # * counted from where this run started, so a resumed stage ramps too
+        done = getattr(self, "it", 0) - getattr(self, "_ramp_it0", 0)
+        return start + (1.0 - start) * min(1.0, max(done, 0) / n)
 
     def compute_total_rewards(self, rewards_dict):
         reward_cfg = self.critic_cfg["reward"]
