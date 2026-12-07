@@ -1,121 +1,103 @@
-# Installation
+# Go2 Push/Glide Policy
 
-Clone the repo:
+Training and simulation playback instructions for `go2osc_push_glide_deploy`.
+The policy and its friction/body-velocity estimator are trained together.
 
-```git clone https://github.com/LampLighterLab/BigRedGym.git```
-
-Then, enter the BigRedGym folder.
-
-Create the venv using uv:
-
-```uv sync --frozen```
-
-Note: you will need to use the ```--frozen``` flag every time you run a python script in this repo when the optional VSim wheel or Unitree SDK checkout is absent. example: ```uv run --frozen scripts/train.py --task=go2trot  --device=cuda:0 --headless --max_iterations=300```
-
-## VS Code debugger
-
-After `uv sync --frozen`, open the repository folder in VS Code with the Microsoft
-Python and Python Debugger extensions installed. Select **Train Go2 (viewer)** in
-Run and Debug, then press **F5**.
-
-The shared [.vscode/launch.json](.vscode/launch.json) selects `.venv/bin/python`
-on Linux, `.venv/Scripts/python.exe` on Windows, and `.venv/bin/mjpython` on macOS.
-Edit the single `args` list to change the task, device, environment count, or
-other CLI options. macOS users who encounter the library-loading error should
-apply the workaround below first.
-
-## macOS
-
-The [MuJoCo passive viewer](https://mujoco.readthedocs.io/en/stable/python.html#passive-viewer)
-requires `mjpython` on macOS. Start with fewer environments than the Go2 trot
-default of 4096 when running on CPU:
+## Installation
 
 ```sh
-.venv/bin/mjpython scripts/train.py --task=go2trot --device=cpu --num_envs=16
+git clone --branch ti237CU/warp-cuda-graph --single-branch https://github.com/Echo-Lee/MAE5110-LeggedRobot-Project.git
+cd MAE5110-LeggedRobot-Project
+uv sync --frozen
 ```
 
-If `mjpython` fails with `Library not loaded: @executable_path/../lib/libpython3.11.dylib`,
-it is looking for uv's Python library relative to `.venv`. For this error, link
-the existing library into `.venv/lib`, then rerun the command above:
+Run the following commands from the repository root.
+
+## Training
+
+On a machine with an NVIDIA GPU:
 
 ```sh
-ln -s "$(.venv/bin/python -c 'import sys; print(sys.base_prefix)')/lib/libpython3.11.dylib" .venv/lib/libpython3.11.dylib
+uv run --frozen --extra gpu python scripts/train.py \
+    --task go2osc_push_glide_deploy --backend mujoco --device cuda:0 \
+    --num_envs 4096 --max_iterations 3000 --save_interval 100 --seed 0 \
+    --headless --disable_wandb
 ```
 
-This workaround is local to the virtual environment; repeat it if you recreate
-`.venv` and encounter the error again.
+This uses 50 Hz control, 500 Hz physics, and 16 rollout steps per environment.
 
-For training without a viewer, use regular Python with `--headless`:
+Outputs are saved in `logs/go2osc_push_glide_deploy/<run>/`:
+
+- `model_<iteration>.pt`: actor, critic, estimator, and optimizer states.
+- `files/`: automatically saved training source/configuration snapshot.
+
+## Testing in simulation
+
+Replace `RUN_DIRECTORY` with the run folder name and `3000` with the checkpoint
+iteration to inspect. Keep the checkpoint inside its original run directory,
+together with `files/`. `--original_cfg` loads that run's saved configuration.
+
+### macOS
+
+Use `mjpython` for the MuJoCo viewer:
 
 ```sh
-uv run --frozen scripts/train.py --task=go2trot --device=cpu --num_envs=16 --headless
+uv run --frozen mjpython scripts/play.py \
+    --task go2osc_push_glide_deploy --backend mujoco --device cpu --num_envs 1 \
+    --load_run RUN_DIRECTORY --checkpoint 3000 --original_cfg \
+    --friction 0.3 --basic-visuals --keyboard --friction 0.1
 ```
 
-# Training
+### Windows (PowerShell)
 
-To train, run ```scripts/train.py```:
-
-```
-uv run --frozen scripts/train.py --task=go2trot
-```
-
-Mandatory arguments:
-```
---task: the name of your environment (go2, go2trot, mini_cheetah, etc)
+```powershell
+uv run --frozen python scripts/play.py `
+    --task go2osc_push_glide_deploy --backend mujoco --device cpu --num_envs 1 `
+    --load_run RUN_DIRECTORY --checkpoint 3000 --original_cfg `
+    --friction 0.3 --basic-visuals --keyboard --friction 0.1
 ```
 
-Optional arguments:
-```
---device: cpu or cuda:0 (nvidia gpu)
---backend: mujoco or vsim (most likely you will only use mujoco)
---num_envs: how many environments to run in parallel in training
---max_iterations: how many training iterations to run (typically 300-500 is sufficient for the go2)
---headless: disable the viewer window during training
---save_interval: override checkpoint interval in learning iterations
---seed: random seed for rng
---batch_size: override batch size from cfg
---experiment_name: Experiment folder under logs/ (default: task config value)
---run_name: Run label appended to the timestamp in the log folder and W&B name
---resume: Resume optimizer and model state from an existing run
---load_run: Run directory under logs/<experiment_name>/ (default: latest).
---checkpoint: Checkpoint iteration to resume (default: latest).
---original_cfg: Load environment and runner configs saved with the selected run.
-```
+`--friction 0.3` fixes the sliding friction coefficient; change it to test
+other surfaces. I/K change forward velocity, J/L lateral velocity, N/M yaw,
+and R resets the robot. For a fixed forward command, replace `--keyboard`
+with `--command 1.0 0.0 0.0`.
 
-For example, `--task go2trot --run_name tracking_trial` saves to
-`logs/go2trot/<timestamp>_tracking_trial/` and uses `<timestamp>_tracking_trial`
-as the W&B display name. Use `--experiment_name` to change the parent folder.
+Playback defaults to no EMA, matching training. Add `--ema_time_const 0.01`
+for an optional smoothing experiment. Hardware deployment also defaults to no EMA.
 
-# Testing
+## Hardware deployment
 
-To test your policy in simulation, run ```scripts/play.py```:
+**One-time prerequisite:** complete the SDK installation and Ethernet
+configuration in [Setup](README_DEPLOY.md#setup).
 
-```
-uv run --frozen scripts/play.py --task=go2trot
+For Go2Osc, follow the **two steps below on your computer**, from the repository
+root.
+
+### 1. Export
+
+```sh
+uv run --frozen python -m go2_deploy.custom_implementation.export_go2osc \
+    --run_name RUN_DIRECTORY --checkpoint 3000 --name osc_v1
 ```
 
-Mandatory arguments:
-```
---task: the name of your environment (go2, go2trot, mini_cheetah, etc)
-```
+Replace `RUN_DIRECTORY` with your training run folder. It must contain the
+checkpoint and its saved `files/` configuration snapshot. This exports the
+actor and estimator from the same checkpoint into `logs/policies/osc_v1/`.
+Omit `--checkpoint` to select the highest-numbered checkpoint in that run.
 
-Optional arguments:
-```
---device: cpu or cuda:0 (nvidia gpu)
---backend: mujoco or vsim (most likely you will only use mujoco)
---experiment_name: Override experiment_name (log dir is logs/<experiment_name>/...)
---load_run: Run directory under logs/<experiment_name>/ (default: latest).
---checkpoint: Checkpoint iteration to resume (default: latest).
---original_cfg: Load environment and runner configs saved with the selected run.
+### 2. Deploy
+
+```sh
+uv run --frozen python -m go2_deploy.custom_implementation.deploy_go2osc_remote \
+    --bundle logs/policies/osc_v1 --host unitree@192.168.123.18
 ```
 
-Go2Trot policies observe sine/cosine gait phase and phase frequency. To resume or
-play an older checkpoint trained without these inputs, add `--original_cfg` to
-use the configuration saved with that run.
+Replace the robot address as needed. This command transfers the repository
+and bundle, then starts the Go2Osc deployment program on the robot automatically.
+Both models are loaded and the estimator is attached before the controller
+starts. Control runs at **50 Hz**, with **KP 20, KD 0.5 and EMA disabled**.
+Use the normal remote-controller procedure to activate the policy.
 
-The automated regression suite runs with `uv run --frozen python -m pytest -q`.
-See [limitations and validation scope](genAI_skills/README_MUJOCO.md#limitations-and-validation-scope)
-for what the retained tests cover.
-
-# Note on AI-generated files
-Some of the code has been worked on by an AI agent, in the case where code segments have been heavily edited by AI, the AI-generated files in [genAI_skills](genAI_skills/) may be of some value in understanding the code, especially [README_MUJOCO.md](genAI_skills/README_MUJOCO.md).
+**Optional wireless startup:** add `--install` to step 2 to install the remote
+startup service instead of starting immediately. Then hold L1 + R1 for 1 s
+to start, and L2 + R2 for 1 s to stop.

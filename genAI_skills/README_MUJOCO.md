@@ -100,6 +100,16 @@ When using an older saved config with `--original_cfg`, set its
 `asset.mujoco_visual_model` to `None` to render collision shapes without the
 external assets.
 
+### Go2Osc hardware entry points
+
+Use `python -m go2_deploy.custom_implementation.export_go2osc` to export an
+actor and estimator from one checkpoint, then
+`python -m go2_deploy.custom_implementation.deploy_go2osc_remote` to transfer
+and launch them. `--install` installs the Osc-specific RC launcher. The shared
+BRG bundle/config/controller files match `origin/main`; the additional model
+is attached by `deploy_go2osc` before `MainController` construction at 50 Hz.
+See [the project README](../README.md#hardware-deployment) for complete commands.
+
 ### Optional vsim setup
 
 vsim is a closed-source, node-locked backend. Its wheel requires Linux x86_64
@@ -233,7 +243,25 @@ The current startup API still accepts environment indices. Its proposed
 full-batch simplification is unimplemented and separate from episodic mask-based
 resets; see [limitations and validation scope](#limitations-and-validation-scope).
 
+### Standalone Osc deployment
+
+`go2_deploy/custom_implementation/go2osc_push_glide_deploy.py` defines the
+58-input observation, oscillator, proprioceptive history and estimation
+updates. The deployment owner loads actor and estimator from the same training
+checkpoint, then calls `cfg.custom_impl.set_estimator(loaded_estimator)` before
+constructing MainController. This extra Osc hook is not called by upstream's
+actor-only loader. The custom file performs no checkpoint discovery, model
+loading or bundle export. Upstream deployment files and generic bundle tools
+remain unchanged. The callback clamps joint targets and sets EMA to 0.01 s.
+See [the integration contract](../RUNNING.md#go2-osc-custom-deployment).
+Training calculations and default playback EMA behavior are unchanged.
+
 ### Resume or play with the saved configuration
+
+For `go2osc_push_glide_deploy`, playback defaults to no action EMA. Add
+`--ema_time_const 0.095` to filter clamped joint targets once per control step;
+omit it for the original xl2339 behavior. This also works with `--original_cfg`
+and does not enable filtering during training.
 
 Each training run stores its Python configuration sources below
 `logs/<experiment>/<run>/files/`. Pass `--original_cfg` to reconstruct the
