@@ -20,6 +20,12 @@ class OnPolicyRunner(BaseRunner):
             f" (batch_size={self.alg_cfg['batch_size']}, num_envs={env.num_envs})"
         )
 
+    def _add_estimator_targets(self, transition):
+        if self.actor_cfg.get("estimate_state", False):
+            velocity = self.env.base_lin_vel[:, :2]
+            transition["velocity_target"] = velocity.clamp(-5.0, 5.0)
+            transition["grf_target"] = self.env.measured_grf.clone()
+
     def learn(self, states_to_log_dict=None):
         n_policy_steps = int((1 / self.env.dt) / self.actor_cfg["frequency"])
         assert n_policy_steps > 0, "actor frequency should be less than ctrl_freq"
@@ -48,6 +54,7 @@ class OnPolicyRunner(BaseRunner):
                 "dones": self.get_timed_out() | self.get_terminated(),
             }
         )
+        self._add_estimator_targets(transition)
         storage.initialize(
             transition,
             self.env.num_envs,
@@ -87,6 +94,7 @@ class OnPolicyRunner(BaseRunner):
                             "critic_obs": critic_obs,
                         }
                     )
+                    self._add_estimator_targets(transition)
                     for step in range(n_policy_steps):
                         self.env.step()
                         # put reward integration here
