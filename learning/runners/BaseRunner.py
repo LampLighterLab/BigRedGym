@@ -1,6 +1,7 @@
 import torch
 from learning.algorithms import get_algorithm_class
 from learning.modules import Actor, Critic, SmoothActor
+from learning.modules.estimated_state_actor import EstimatedStateActor
 from learning.utils import remove_zero_weighted_rewards
 
 
@@ -32,6 +33,8 @@ class BaseRunner:
 
         if self.actor_cfg["smooth_exploration"]:
             actor = SmoothActor(num_actor_obs, num_actions, **self.actor_cfg)
+        elif self.actor_cfg.get("estimate_state", False):
+            actor = EstimatedStateActor(num_actor_obs, num_actions, **self.actor_cfg)
         else:
             actor = Actor(num_actor_obs, num_actions, **self.actor_cfg)
 
