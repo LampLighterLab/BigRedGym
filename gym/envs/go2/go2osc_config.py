@@ -624,7 +624,10 @@ HARDWARE_TASKS["go2osc_even_curriculum_100hz"] = {
 #     torque tapering to zero at 95% of its speed limit, and a penalty on joint
 #     speeds above 85% of the limit (100 Hz physics);
 #   sensors: observation noise, noisy and delayed foot loads for the
-#     oscillators, wider link-mass randomization.
+#     oscillators, wider link-mass randomization;
+#   action_rate / action_rate2 doubled (0.25 -> 0.5, 0.025 -> 0.05): a
+#     stronger penalty on step-to-step changes in the policy's output, for
+#     smoother joint targets (no filter is added on the robot).
 # 2000 iterations.
 HARDWARE_TASKS["go2osc_even"] = {
     "even_load": 2.5,
@@ -637,6 +640,8 @@ HARDWARE_TASKS["go2osc_even"] = {
         "startstop_ramp": [150 * 8, 1100 * 8],
     },
     "init_state": {"rest_prob": 0.3},
+    "action_rate": 0.5,
+    "action_rate2": 0.05,
     "action_delay": 3,
     **LIMITS95_100HZ,
     "sensors": True,
