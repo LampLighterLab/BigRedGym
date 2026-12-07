@@ -62,14 +62,6 @@ def main():
         from go2_deploy.deploy_config import DeployConfig
 
         policy, cfg = None, DeployConfig(custom_impl)
-    validate = getattr(cfg.custom_impl, "validate_hardware", None)
-    if validate is not None:
-        if not args.bundle:
-            parser.error("Phase deployment requires a policy bundle")
-        try:
-            validate(cfg)
-        except (ValueError, RuntimeError, KeyError) as exc:
-            parser.error(str(exc))
     print(f"Using custom implementation {type(cfg.custom_impl).__name__}")
     rl_controller = RLController(cfg, policy)
 

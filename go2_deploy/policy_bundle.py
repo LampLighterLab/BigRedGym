@@ -51,18 +51,6 @@ def _save_torchscript(actor, path):
     # Trace a CPU eval copy: eval() freezes the obs_rms statistics in the graph.
     # (Actor.export also writes ONNX, which needs onnxscript; the robot doesn't.)
     model = copy.deepcopy(actor).to("cpu").eval()
-    if hasattr(model, "estimate"):
-        class PolicyAndEstimates(torch.nn.Module):
-            def __init__(self, policy):
-                super().__init__()
-                self.policy = policy
-
-            def forward(self, obs):
-                action = self.policy(obs)
-                velocity, grf = self.policy.estimate(obs)
-                return torch.cat((action, velocity, grf), dim=-1)
-
-        model = PolicyAndEstimates(model)
     with torch.no_grad():
         traced = torch.jit.trace(model, torch.zeros(actor.num_obs))
     torch.jit.save(traced, path)
@@ -83,21 +71,16 @@ def export_bundle(actor, cfg, out_dir, provenance=None):
         "obs_sizes": {obs: cfg.obs_sizes[obs] for obs in cfg.obs_vector},
         "scaling": _scaling_snapshot(cfg),
         "default_dof_pos": _as_number_or_list(cfg.default_dof_pos),
-        "phase_frequency": cfg.phase_frequency,
         "kp": cfg.kp,
         "kd": cfg.kd,
         "command_limits": dict(cfg.command_limits),
         "num_obs": actor.num_obs,
         "num_actions": actor.num_actions,
-        "has_state_estimator": hasattr(actor, "estimate"),
         "policy_sha256": _sha256(policy_path),
         "provenance": {
             "exported_at": datetime.now().isoformat(),
             **(provenance or {}),
         },
-        "implementation": cfg.task_name,
-        "ctrl_freq": cfg.ctrl_freq,
-        "exp_moving_avg": cfg.exp_moving_avg,
     }
     meta_path = os.path.join(out_dir, META_FILE)
     with open(meta_path, "w") as f:
@@ -109,31 +92,21 @@ def config_from_meta(meta, custom_impl=None):
     """DeployConfig with every policy-coupled field taken from the bundle.
 
     Deploy-only settings (ctrl_freq, EMA, logging) keep their DeployConfig
-    defaults. Missing keys raise KeyError on purpose.
+    defaults. Missing keys raise KeyError on purpose. custom_impl supplies the
+    custom buffers/obs pieces (default: the one for the bundle's task_name).
     """
-    task_name = meta["task_name"]
     if custom_impl is None:
-        custom_impl = load_custom_impl(task_name)
+        custom_impl = load_custom_impl(meta["task_name"])
+    elif custom_impl.task_name != meta["task_name"]:
+        raise ValueError(
+            f"bundle is for task '{meta['task_name']}', "
+            f"but custom_impl is for '{custom_impl.task_name}'"
+        )
     cfg = DeployConfig(custom_impl)
-    if meta.get("implementation", task_name) != cfg.task_name:
-        raise ValueError("Incorrect controller implementation")
-    if task_name != cfg.task_name:
-        raise ValueError("Incorrect policy task")
-
-    if meta["obs_vector"] != cfg.obs_vector:
-        raise ValueError("Observation layout mismatch")
-
-    if meta.get("ctrl_freq", cfg.ctrl_freq) != cfg.ctrl_freq:
-        raise ValueError("Control frequency mismatch")
-
-    if meta.get("exp_moving_avg", cfg.exp_moving_avg) != cfg.exp_moving_avg:
-        raise ValueError("Action smoothing mismatch")
-
     cfg.task_name = meta["task_name"]
     cfg.obs_vector = list(meta["obs_vector"])
     cfg.obs_sizes = dict(meta["obs_sizes"])
     cfg.default_dof_pos = torch.tensor(meta["default_dof_pos"])
-    cfg.phase_frequency = meta.get("phase_frequency", cfg.phase_frequency)
     cfg.kp = meta["kp"]
     cfg.kd = meta["kd"]
     cfg.command_limits = dict(meta["command_limits"])
@@ -168,8 +141,7 @@ def load_bundle(bundle_dir, custom_impl=None):
     policy = torch.jit.load(policy_path, map_location="cpu").eval()
     with torch.no_grad():
         action = policy(torch.zeros(cfg.obs_dim()))
-    expected = NUM_ACTIONS + (6 if meta.get("has_state_estimator", False) else 0)
-    if action.shape != (expected,):
-        raise ValueError(f"policy output shape {tuple(action.shape)} != ({expected},)")
+    if action.shape != (NUM_ACTIONS,):
+        raise ValueError(f"policy output shape {tuple(action.shape)} != (12,)")
 
     return policy, cfg

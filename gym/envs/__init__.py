@@ -20,11 +20,8 @@ class_dict = {
     "Pendulum": ".pendulum.pendulum",
     "Go2": ".go2.go2",
     "Go2Trot": ".go2.go2trot",
-    "Go2Load": ".go2.go2_load",
     "Go2Osc": ".go2.go2osc",
-    "Go2OscImpulse": ".go2.go2osc_impulse",
-    "Go2OscContactImpulse": ".go2.go2osc_contact_impulse",
-    "Go2OscSwing": ".go2.go2osc_swing",
+    "Go2OscPhase2": ".go2.phase2.go2osc",
 }
 
 config_dict = {
@@ -41,12 +38,8 @@ config_dict = {
     "PendulumPSDCfg": ".pendulum.pendulum_PSD_config",
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
-    "Go2LoadCfg": ".go2.go2_load_config",
-    "Go2FootLoadCfg": ".go2.go2_load_config",
     "Go2OscCfg": ".go2.go2osc_config",
-    "Go2OscImpulseCfg": ".go2.go2osc_config",
-    "Go2OscContactImpulseCfg": ".go2.go2osc_config",
-    "Go2OscSwingCfg": ".go2.go2osc_config",
+    "Go2OscPhase2Cfg": ".go2.phase2.go2osc",
 }
 
 runner_config_dict = {
@@ -63,12 +56,8 @@ runner_config_dict = {
     "PendulumPSDRunnerCfg": ".pendulum.pendulum_PSD_config",
     "Go2RunnerCfg": ".go2.go2_config",
     "Go2TrotRunnerCfg": ".go2.go2trot_config",
-    "Go2LoadRunnerCfg": ".go2.go2_load_config",
-    "Go2FootLoadRunnerCfg": ".go2.go2_load_config",
     "Go2OscRunnerCfg": ".go2.go2osc_config",
-    "Go2OscImpulseRunnerCfg": ".go2.go2osc_config",
-    "Go2OscContactImpulseRunnerCfg": ".go2.go2osc_config",
-    "Go2OscSwingRunnerCfg": ".go2.go2osc_config",
+    "Go2OscPhase2RunnerCfg": ".go2.phase2.go2osc",
 }
 
 task_dict = {
@@ -105,16 +94,8 @@ task_dict = {
     "psd_pendulum": ["Pendulum", "PendulumPSDCfg", "PendulumPSDRunnerCfg"],
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
-    "go2hipload": ["Go2Load", "Go2LoadCfg", "Go2LoadRunnerCfg"],
-    "go2footload": ["Go2Load", "Go2FootLoadCfg", "Go2FootLoadRunnerCfg"],
     "go2osc": ["Go2Osc", "Go2OscCfg", "Go2OscRunnerCfg"],
-    "go2osc_impulse": ["Go2OscImpulse", "Go2OscImpulseCfg", "Go2OscImpulseRunnerCfg"],
-    "go2osc_contact_impulse": [
-        "Go2OscContactImpulse",
-        "Go2OscContactImpulseCfg",
-        "Go2OscContactImpulseRunnerCfg",
-    ],
-    "go2osc_swing": ["Go2OscSwing", "Go2OscSwingCfg", "Go2OscSwingRunnerCfg"],
+    "go2osc_phase2": ["Go2OscPhase2", "Go2OscPhase2Cfg", "Go2OscPhase2RunnerCfg"],
 }
 
 

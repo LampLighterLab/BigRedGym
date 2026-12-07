@@ -5,13 +5,13 @@ import math
 import torch
 
 from go2_deploy.custom_implementation.custom_config import CustomConfig
-from gym.envs.go2.gait_phase_controller import GAIT_OFFSETS
 
 
 class CustomDeployConfig(CustomConfig):
     task_name = "go2osc_swing"
     policy_run = ("go2osc_swing", "Dec07_10-38-54_go2osc_swing", 1700)
     ctrl_freq = 50
+    phase_frequency = 2.0
     kp = 20.0
     kd = 0.5
     exp_moving_avg = False
@@ -49,7 +49,9 @@ class CustomDeployConfig(CustomConfig):
         swing_length_command = 0.20
 
     def get_custom_buffers_dict(self):
-        phase = torch.tensor(GAIT_OFFSETS["trot"])
+        if not getattr(self, "_oscillator_runtime", False):
+            raise RuntimeError("Use the oscillator_runtime entry point for this policy")
+        phase = torch.tensor([0.0, math.pi, math.pi, 0.0])
         return {
             "phase": phase,
             "phase_obs": torch.cat((phase.sin(), phase.cos())),
