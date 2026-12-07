@@ -60,3 +60,46 @@ def test_task_only_loads_latest_checkpoint(monkeypatch, tmp_path):
     torch.testing.assert_close(
         actor(torch.zeros(cfg.obs_dim())), original(torch.zeros(cfg.obs_dim()))
     )
+
+
+@pytest.mark.parametrize("by_run", [False, True])
+def test_standard_exporter_records_oscillator_settings(monkeypatch, tmp_path, by_run):
+    from go2_deploy import rl_controller
+    from scripts import export_go2_policy
+
+    task = runtime.TASKS[0]
+    cfg = runtime.oscillator_config(task)
+    run = tmp_path / task / "training_run"
+    run.mkdir(parents=True)
+    checkpoint = run / "model_10.pt"
+    original = runtime.OscillatorActor(cfg.obs_dim())
+    torch.save({"actor_state_dict": original.state_dict(), "iter": 10}, checkpoint)
+    monkeypatch.setattr(rl_controller, "LOG_ROOT", tmp_path)
+    argv = [
+        "export_go2_policy.py",
+        "--task",
+        task,
+        "--name",
+        "bundle",
+        "--out_root",
+        str(tmp_path),
+        "--checkpoint",
+    ]
+    argv += ["10", "--run_name", run.name] if by_run else [str(checkpoint)]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    export_go2_policy.main()
+
+    bundle = tmp_path / "bundle"
+    meta = json.loads((bundle / "deploy_meta.json").read_text())
+    assert (meta["task_name"], meta["kp"], meta["kd"], meta["ctrl_freq"]) == (
+        task,
+        20.0,
+        0.5,
+        50,
+    )
+    policy, loaded = runtime.load_oscillator_bundle(bundle)
+    assert loaded.task_name == task
+    obs = torch.zeros(cfg.obs_dim())
+    torch.testing.assert_close(policy(obs), original(obs))
+    torch.testing.assert_close(policy.estimate(obs), original.estimate(obs))

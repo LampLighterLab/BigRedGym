@@ -27,19 +27,35 @@ def resolve_run_dir(task_name, run_name=None):
     return max(runs, key=lambda d: d.stat().st_ctime)
 
 
+def resolve_checkpoint(task_name, run_name=None, checkpoint=None):
+    """Select a model by explicit path or by iteration within a run."""
+    try:
+        iteration = -1 if checkpoint is None else int(checkpoint)
+    except ValueError:
+        if run_name is not None:
+            raise ValueError("Use either a checkpoint path or --run_name")
+        path = Path(checkpoint).expanduser()
+    else:
+        run_dir = resolve_run_dir(task_name, run_name)
+        if not any(run_dir.glob("model_*.pt")):
+            raise FileNotFoundError(f"No model_*.pt checkpoint in {run_dir}")
+        path = run_dir / select_model(str(run_dir), iteration)
+    if not path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    return path.resolve()
+
+
 # Returns the Actor of a run in logs/<task_name>/ (default: most recent), where
 # task_name comes from deploy_cfg.custom_impl. The task class, env and train
 # configs all come from that run's saved source, not from the repo's gym.envs;
 # the only code taken from outside the log is the CustomConfig extension.
 # Builds the training env, so only use this on the PC; the robot loads bundles.
-def setup_actor(run_name=None, deploy_cfg=None):
+def setup_actor(run_name=None, deploy_cfg=None, *, checkpoint=None):
     if deploy_cfg is None:
         raise ValueError("Must pass the DeployConfig built from the task's custom_impl")
     task_name = deploy_cfg.task_name
-    run_dir = resolve_run_dir(task_name, run_name)
-    if not any(run_dir.glob("model_*.pt")):
-        raise FileNotFoundError(f"No model_*.pt checkpoint in {run_dir}")
-    checkpoint = run_dir / select_model(str(run_dir), -1)
+    checkpoint = resolve_checkpoint(task_name, run_name, checkpoint)
+    run_dir = checkpoint.parent
 
     # Raises OriginalCfgError if the run's snapshot does not declare task_name
     with original_task_from_run(task_name, run_dir) as (task_class, env_cfg, train_cfg):
