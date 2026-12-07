@@ -22,6 +22,13 @@ class Go2OscSwing(Go2Osc):
         self.yaw_rate_sigma = getattr(
             self.cfg.reward_settings, "yaw_rate_sigma_rad_s", 0.25
         )
+        # Saved configs without Huber settings keep their original normalized loss.
+        height_delta = getattr(swing, "height_huber_delta_m", swing.height_tolerance_m)
+        length_delta = getattr(swing, "length_huber_delta_m", swing.length_tolerance_m)
+        self.height_huber_delta = height_delta / swing.height_tolerance_m
+        self.length_huber_delta = length_delta / swing.length_tolerance_m
+        self.swing_tracking_loss_scale = getattr(swing, "tracking_loss_scale", 1.0)
+
         # Retain one observation slot per foot for existing checkpoints.
         self.swing_height_command = torch.zeros_like(self.phase)
         self.swing_length_command = torch.zeros_like(self.phase)
@@ -182,13 +189,13 @@ class Go2OscSwing(Go2Osc):
         ) / cfg.length_tolerance_m
 
         # Match a dense reward's scale even though each foot scores once per cycle.
-        cycle_steps = 1.0 / (self.cfg.osc.omega * self.dt)
+        cost_scale = self.swing_tracking_loss_scale / (self.cfg.osc.omega * self.dt)
         height_scored = peak & self.full_swing
         length_scored = touchdown & self.full_swing
-        height_loss = self._swing_loss(height_error) * height_scored
-        length_loss = self._swing_loss(length_error) * length_scored
-        self.height_cost.add_(cycle_steps * height_loss.mean(dim=1))
-        self.length_cost.add_(cycle_steps * length_loss.mean(dim=1))
+        height_loss = self._swing_loss(height_error, self.height_huber_delta)
+        length_loss = self._swing_loss(length_error, self.length_huber_delta)
+        self.height_cost.add_(cost_scale * (height_loss * height_scored).mean(dim=1))
+        self.length_cost.add_(cost_scale * (length_loss * length_scored).mean(dim=1))
         if self.swing_observer is not None:
             episode_displacement = (swing_xy * self.episode_heading[:, None, :]).sum(-1)
             self.swing_observer(
@@ -209,8 +216,10 @@ class Go2OscSwing(Go2Osc):
             self.swing_length_command.masked_fill_(exchange, self.manual_swing_length)
 
     @staticmethod
-    def _swing_loss(error):
-        return F.smooth_l1_loss(error, torch.zeros_like(error), reduction="none")
+    def _swing_loss(error, delta=1.0):
+        return F.huber_loss(
+            error, torch.zeros_like(error), delta=delta, reduction="none"
+        )
 
     def _reward_tracking_lin_vel(self):
         # Older saved configs can still contain a nonzero velocity reward weight.

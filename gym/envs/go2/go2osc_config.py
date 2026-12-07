@@ -194,6 +194,9 @@ class Go2OscSwingCfg(Go2OscCfg):
         length_range_m = (0.17, 0.23)
         height_tolerance_m = 0.035
         length_tolerance_m = 0.10
+        height_huber_delta_m = 0.05
+        length_huber_delta_m = 0.10
+        tracking_loss_scale = 1.5
         # Bottom of the collision sphere in the flat-ground contact direction.
         foot_center_offset_m = (-0.002, 0.0, 0.0)
         foot_radius_m = 0.022
