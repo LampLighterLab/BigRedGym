@@ -20,6 +20,11 @@ class_dict = {
     "Pendulum": ".pendulum.pendulum",
     "Go2": ".go2.go2",
     "Go2Trot": ".go2.go2trot",
+    "Go2Jump": ".go2.go2jump",
+    "Go2JumpStandingReference": ".go2.jump_standing_reference",
+    "Go2JumpPersistentReference": ".go2.jump_persistent_reference",
+    "Go2JumpCompleteReference": ".go2.jump_complete_reference",
+    "Go2JumpReferenceInit": ".go2.jump_reference",
 }
 
 config_dict = {
@@ -36,6 +41,10 @@ config_dict = {
     "PendulumPSDCfg": ".pendulum.pendulum_PSD_config",
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
+    "Go2JumpCfg": ".go2.go2jump_config",
+    "Go2JumpHardwareCfg": ".go2.go2jump_config",
+    "Go2JumpStandingCfg": ".go2.go2jump_config",
+    "Go2JumpAlignedCfg": ".go2.go2jump_config",
 }
 
 runner_config_dict = {
@@ -52,6 +61,8 @@ runner_config_dict = {
     "PendulumPSDRunnerCfg": ".pendulum.pendulum_PSD_config",
     "Go2RunnerCfg": ".go2.go2_config",
     "Go2TrotRunnerCfg": ".go2.go2trot_config",
+    "Go2JumpRunnerCfg": ".go2.go2jump_config",
+    "Go2JumpAlignedRunnerCfg": ".go2.go2jump_config",
 }
 
 task_dict = {
@@ -88,6 +99,32 @@ task_dict = {
     "psd_pendulum": ["Pendulum", "PendulumPSDCfg", "PendulumPSDRunnerCfg"],
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
+    "go2jump": ["Go2Jump", "Go2JumpHardwareCfg", "Go2JumpAlignedRunnerCfg"],
+    "go2jump_standing_reference": [
+        "Go2JumpStandingReference",
+        "Go2JumpStandingCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
+    "go2jump_persistent_reference": [
+        "Go2JumpPersistentReference",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
+    "go2jump_complete_reference": [
+        "Go2JumpCompleteReference",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
+    "go2jump_reference_init": [
+        "Go2JumpReferenceInit",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
+    "go2jump_sim_reference": [
+        "Go2Jump",
+        "Go2JumpAlignedCfg",
+        "Go2JumpAlignedRunnerCfg",
+    ],
 }
 
 

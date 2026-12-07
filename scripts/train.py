@@ -145,6 +145,13 @@ def setup(args=None, env_cfg=None, train_cfg=None):
 
     train_cfg.runner.device = args.device
 
+    if not hasattr(env_cfg.env, "randomize_initial_episode_counters"):
+        raise ValueError(
+            "Saved environment config predates initial-counter control. "
+            "Add env.randomize_initial_episode_counters=True to its saved config "
+            "(False for go2jump), or omit --original_cfg."
+        )
+
     # Compute sim_dt, decimation, discount rates
     task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
     task_registry.set_log_dir_name(train_cfg)
@@ -164,7 +171,8 @@ def setup(args=None, env_cfg=None, train_cfg=None):
         backend=args.backend,
     )
 
-    randomize_episode_counters(env)
+    if env_cfg.env.randomize_initial_episode_counters:
+        randomize_episode_counters(env)
 
     policy_runner = task_registry.make_alg_runner(env, train_cfg)
 
