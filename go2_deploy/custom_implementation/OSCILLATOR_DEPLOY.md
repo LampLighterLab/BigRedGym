@@ -5,7 +5,18 @@ a 50 Hz control loop, their training PD gains, and velocity and force estimates
 for the command controller. Those settings and checks are in the separate
 oscillator entry point.
 
-From the repo root, export a trained checkpoint and validate the bundle offline:
+Train a fresh impulse policy from the repo root:
+
+```bash
+uv run --frozen --extra gpu python scripts/train.py --task go2osc_impulse \
+  --backend mujoco --device cuda:0 --num_envs 64 --headless --disable_wandb
+```
+
+This task trains a coordinated trot with a shared cadence of 1.5–2.5 Hz and
+signed net fore–aft impulse commands over 240 ms windows. The swing task is
+also registered, but its deployment bundle belongs on `phase2_vert_hor_amp`.
+
+Export a trained checkpoint and validate the bundle offline:
 
 ```bash
 uv run --frozen python -m go2_deploy.custom_implementation.oscillator_runtime \
