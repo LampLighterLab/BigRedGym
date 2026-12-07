@@ -661,6 +661,10 @@ _SIM_ENV = {
     "jump.max_takeoff_vel": Go2SEJumpCfg.jump.max_takeoff_vel,
     "jump.max_height": Go2SEJumpCfg.jump.max_height,
     "jump.mean_interval": Go2SEJumpCfg.jump.mean_interval,
+    # * go2_se_jump has no speed limit on jumps; with hardening's 1.2 m/s
+    # * limit from the start, few robots were asked to jump and the jump
+    # * phase learned 5-9x slower (first go2_se_jump_full run)
+    "sim2real.max_jump_vel_x": 100.0,
     "sim2real.latency_blend": [0.0, 0.0],
     "sim2real.torque_speed_knee": 0.999,  # torque limit only at top speed
     "sim2real.slippery_prob": 0.0,
@@ -679,6 +683,7 @@ _REAL_ENV = {
     "jump.max_takeoff_vel": Go2SEJumpRealCfg.jump.max_takeoff_vel,
     "jump.max_height": Go2SEJumpRealCfg.jump.max_height,
     "jump.mean_interval": Go2SEJumpRealCfg.jump.mean_interval,
+    "sim2real.max_jump_vel_x": Go2SEJumpRealCfg.sim2real.max_jump_vel_x,
     "sim2real.latency_blend": list(Go2SEJumpRealCfg.sim2real.latency_blend),
     "sim2real.torque_speed_knee": Go2SEJumpRealCfg.sim2real.torque_speed_knee,
     "sim2real.slippery_prob": Go2SEJumpRealCfg.sim2real.slippery_prob,
