@@ -186,6 +186,9 @@ class Go2OscSwingCfg(Go2OscCfg):
     class gait_training(Go2OscCfg.gait_training):
         enabled = False
 
+    class reward_settings(Go2OscCfg.reward_settings):
+        yaw_rate_sigma_rad_s = 0.25
+
     class swing:
         height_range_m = (0.04, 0.06)
         length_range_m = (0.17, 0.23)
@@ -222,8 +225,8 @@ class Go2OscSwingRunnerCfg(Go2OscRunnerCfg):
                 rear_swing_clearance = 0.0
                 tracking_lin_vel = 0.0
                 alive = 3.0
-                lateral_drift = 4.0
-                yaw_drift = 1.5
+                lateral_drift = 6.0
+                yaw_drift = 8.0
                 swing_height = 1.5
                 swing_length = 2.0
                 foot_slip = 1.5

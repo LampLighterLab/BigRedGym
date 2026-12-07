@@ -19,15 +19,20 @@ class Go2OscSwing(Go2Osc):
     def _init_buffers(self):
         super()._init_buffers()
         swing = self.cfg.swing
+        self.yaw_rate_sigma = getattr(
+            self.cfg.reward_settings, "yaw_rate_sigma_rad_s", 0.25
+        )
         # Retain one observation slot per foot for existing checkpoints.
         self.swing_height_command = torch.zeros_like(self.phase)
         self.swing_length_command = torch.zeros_like(self.phase)
         self.manual_swing_height = None
         self.manual_swing_length = None
-        self.swing_start_forward = torch.zeros_like(self.phase)
+        self.swing_start_xy = self.phase.new_zeros((*self.phase.shape, 2))
+        self.swing_heading = torch.zeros_like(self.swing_start_xy)
         self.full_swing = torch.zeros_like(self.phase, dtype=torch.bool)
         self.previous_tip = self.phase.new_zeros((*self.phase.shape, 3))
-        self.heading = self.phase.new_zeros((self.num_envs, 2))
+        self.episode_heading = self.phase.new_zeros((self.num_envs, 2))
+        self.previous_heading = torch.zeros_like(self.episode_heading)
         self.forward_axis = self.phase.new_tensor((1.0, 0.0, 0.0))
         self.trot_offsets = self.phase.new_tensor(GAIT_OFFSETS["trot"])
         self.foot_center_offset = self.phase.new_tensor(swing.foot_center_offset_m)
@@ -89,13 +94,17 @@ class Go2OscSwing(Go2Osc):
         center = quat_apply(rotation, local_offset)
         return center + self.foot_bottom_offset
 
+    def _body_heading(self):
+        forward = quat_apply(self.base_quat, self.forward_axis.expand(self.num_envs, 3))
+        return F.normalize(forward[:, :2], dim=1)
+
     def _reset_idx(self, reset_mask):
         super()._reset_idx(reset_mask)
         trot = (self.phase[:, :1] + self.trot_offsets).remainder(math.tau)
         masked_update(self.phase, trot, reset_mask)
-        forward = quat_apply(self.base_quat, self.forward_axis.expand(self.num_envs, 3))
-        heading = F.normalize(forward[:, :2], dim=1)
-        masked_update(self.heading, heading, reset_mask)
+        heading = self._body_heading()
+        masked_update(self.episode_heading, heading, reset_mask)
+        masked_update(self.previous_heading, heading, reset_mask)
         self.full_swing[reset_mask] = False
         tip = self._rigid_body_pos[:, self.feet_indices] + self._foot_tip_offset()
         masked_update(self.previous_tip, tip, reset_mask)
@@ -147,21 +156,26 @@ class Go2OscSwing(Go2Osc):
         peak = (previous_phase < math.pi / 2) & (self.phase >= math.pi / 2)
         advance = math.tau * self.cfg.osc.omega * self.dt / self.cfg.control.decimation
 
-        # Interpolate the foot position at the oscillator crossing between samples.
-        heading = self.heading[:, None, :]
-        previous_forward = (self.previous_tip[..., :2] * heading).sum(dim=-1)
-        forward = (tip[..., :2] * heading).sum(dim=-1)
+        # Interpolate position and heading at the scheduled diagonal exchange.
         boundary = torch.where(wrapped, math.tau, math.pi)
-        exchange_position = previous_forward.lerp(
-            forward, ((boundary - reference) / advance).clamp(0.0, 1.0)
+        exchange_fraction = ((boundary - reference) / advance).clamp(0.0, 1.0)
+        exchange_xy = self.previous_tip[..., :2].lerp(
+            tip[..., :2], exchange_fraction.unsqueeze(-1)
         )
-        masked_update(self.swing_start_forward, exchange_position, takeoff)
+        heading = self._body_heading()
+        exchange_heading = F.normalize(
+            self.previous_heading.lerp(heading, exchange_fraction), dim=1
+        )
+        self.previous_heading.copy_(heading)
+        masked_update(self.swing_start_xy, exchange_xy, takeoff)
+        masked_update(self.swing_heading, exchange_heading[:, None, :], takeoff)
         self.full_swing |= takeoff
 
         clearance = self.previous_tip[..., 2].lerp(
             tip[..., 2], ((math.pi / 2 - previous_phase) / advance).clamp(0.0, 1.0)
         )
-        displacement = exchange_position - self.swing_start_forward
+        swing_xy = exchange_xy - self.swing_start_xy
+        displacement = (swing_xy * self.swing_heading).sum(dim=-1)
         height_error = (clearance - self.swing_height_command) / cfg.height_tolerance_m
         length_error = (
             displacement - self.swing_length_command
@@ -176,12 +190,14 @@ class Go2OscSwing(Go2Osc):
         self.height_cost.add_(cycle_steps * height_loss.mean(dim=1))
         self.length_cost.add_(cycle_steps * length_loss.mean(dim=1))
         if self.swing_observer is not None:
+            episode_displacement = (swing_xy * self.episode_heading[:, None, :]).sum(-1)
             self.swing_observer(
                 previous_phase >= math.pi,
                 height_scored,
                 clearance,
                 length_scored,
                 displacement,
+                episode_displacement,
             )
         self.full_swing &= ~touchdown
 
@@ -203,6 +219,10 @@ class Go2OscSwing(Go2Osc):
     def _reward_alive(self):
         # The runner masks this reward on termination and scales it by dt.
         return torch.ones_like(self.height_cost)
+
+    def _reward_yaw_drift(self):
+        normalized_yaw = self.base_ang_vel[:, 2] / self.yaw_rate_sigma
+        return torch.expm1(-0.5 * normalized_yaw.square())
 
     def _reward_swing_height(self):
         return -self.height_cost
