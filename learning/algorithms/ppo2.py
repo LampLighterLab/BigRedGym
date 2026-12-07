@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 
 from learning.utils import (
@@ -28,6 +29,8 @@ class PPO2:
         device="cpu",
         lr_range=[1e-4, 1e-2],
         lr_ratio=1.3,
+        velocity_loss_coef=0.0,
+        grf_loss_coef=0.0,
         **kwargs,
     ):
         self.device = device
@@ -37,6 +40,8 @@ class PPO2:
         self.learning_rate = learning_rate
         self.lr_range = lr_range
         self.lr_ratio = lr_ratio
+        self.velocity_loss_coef = velocity_loss_coef
+        self.grf_loss_coef = grf_loss_coef
 
         # * PPO components
         self.actor = actor.to(self.device)
@@ -166,6 +171,14 @@ class PPO2:
             surrogate_loss = torch.max(surrogate, surrogate_clipped).mean()
 
             loss = surrogate_loss - self.entropy_coef * entropy_batch.mean()
+            if self.velocity_loss_coef or self.grf_loss_coef:
+                velocity, grf = self.actor.estimate(batch["actor_obs"])
+                loss = (
+                    loss
+                    + self.velocity_loss_coef
+                    * F.smooth_l1_loss(velocity, batch["velocity_target"])
+                    + self.grf_loss_coef * F.smooth_l1_loss(grf, batch["grf_target"])
+                )
 
             # * Gradient step
             self.optimizer.zero_grad()

@@ -1,6 +1,6 @@
 """Export a trained Go2 run as a policy bundle for onboard deployment.
 
-Run on the PC (it builds the training env to load the checkpoint):
+Run on the PC:
 
     uv run --frozen python scripts/export_go2_policy.py --task go2trot --name trot_v1
     uv run --frozen python scripts/export_go2_policy.py --task go2trot --name trot_v1 \
@@ -43,15 +43,26 @@ def main():
     parser.add_argument(
         "--run_name", help="Training run in logs/<task>/ (default: latest)"
     )
+    parser.add_argument(
+        "--checkpoint",
+        help="Checkpoint iteration or path to a model_*.pt file (default: latest)",
+    )
     parser.add_argument("--out_root", default=DEFAULT_OUT_ROOT)
     args = parser.parse_args()
 
     custom_impl = load_custom_impl(args.task)
-    cfg = DeployConfig(custom_impl)
-    actor = setup_actor(args.run_name, cfg)
+    prepare = getattr(custom_impl, "prepare_policy_export", None)
+    provenance = {"git_commit": git_commit()}
+    if prepare is None:
+        cfg = DeployConfig(custom_impl)
+        actor = setup_actor(args.run_name, cfg, checkpoint=args.checkpoint)
+        provenance["run_dir"] = cfg.run_dir
+        metadata = None
+    else:
+        actor, cfg, metadata, source = prepare(args.run_name, args.checkpoint)
+        provenance.update(source)
     out_dir = os.path.join(args.out_root, args.name)
-    provenance = {"run_dir": cfg.run_dir, "git_commit": git_commit()}
-    meta_path = export_bundle(actor, cfg, out_dir, provenance)
+    meta_path = export_bundle(actor, cfg, out_dir, provenance, extra_metadata=metadata)
     print(f"Wrote {meta_path}")
 
 

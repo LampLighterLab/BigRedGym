@@ -1,0 +1,48 @@
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 123
+Setting seed: 123
+[OnPolicyRunner] num_steps_per_env=5461 (batch_size=2048, num_envs=3)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+CONTACT seed=123 command=0.30 speed=0.045 terminated=False hits={}
+CONTACT seed=123 command=0.40 speed=0.430 terminated=False hits={'FL_calf': 15, 'FL_calflower1': 3}
+CONTACT seed=123 command=0.50 speed=0.428 terminated=False hits={'FL_calf': 4, 'FL_calflower1': 4}
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 124
+Setting seed: 124
+[OnPolicyRunner] num_steps_per_env=5461 (batch_size=2048, num_envs=3)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+CONTACT seed=124 command=0.30 speed=0.461 terminated=False hits={'FL_calf': 9, 'FR_calf': 3, 'FL_calflower1': 2}
+CONTACT seed=124 command=0.40 speed=0.418 terminated=False hits={'FL_calf': 24, 'FL_calflower1': 3}
+CONTACT seed=124 command=0.50 speed=0.406 terminated=False hits={'FL_calflower1': 4, 'FL_calf': 52, 'FR_calf': 9}
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 125
+Setting seed: 125
+[OnPolicyRunner] num_steps_per_env=5461 (batch_size=2048, num_envs=3)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+CONTACT seed=125 command=0.30 speed=0.419 terminated=False hits={'FL_calf': 37, 'FR_calf': 4, 'FL_calflower1': 2}
+CONTACT seed=125 command=0.40 speed=0.009 terminated=False hits={}
+CONTACT seed=125 command=0.50 speed=0.416 terminated=False hits={'FL_calflower1': 2, 'FL_calf': 32}
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 231
+Setting seed: 231
+[OnPolicyRunner] num_steps_per_env=5461 (batch_size=2048, num_envs=3)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+CONTACT seed=231 command=0.30 speed=0.428 terminated=False hits={'FL_calf': 7, 'FR_calf': 3, 'FL_calflower1': 3}
+CONTACT seed=231 command=0.40 speed=0.473 terminated=False hits={'FL_calf': 5, 'FR_calf': 3, 'FR_calflower1': 1, 'FL_calflower1': 3}
+CONTACT seed=231 command=0.50 speed=0.417 terminated=False hits={'FL_calf': 39, 'FL_calflower1': 6}
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 232
+Setting seed: 232
+[OnPolicyRunner] num_steps_per_env=5461 (batch_size=2048, num_envs=3)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+CONTACT seed=232 command=0.30 speed=0.431 terminated=False hits={'FL_calf': 8, 'FL_calflower1': 3}
+CONTACT seed=232 command=0.40 speed=0.443 terminated=False hits={'FL_calf': 15, 'FL_calflower1': 8}
+CONTACT seed=232 command=0.50 speed=0.462 terminated=False hits={'FL_calf': 27, 'FL_calflower1': 3}
+Loaded original configs from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/files/gym/envs
+Setting seed: 233
+Setting seed: 233
+[OnPolicyRunner] num_steps_per_env=5461 (batch_size=2048, num_envs=3)
+Loading model from: logs/go2osc_height15_rear_clearance_seed123/Nov30_19-41-03_/model_500.pt
+CONTACT seed=233 command=0.30 speed=0.438 terminated=False hits={'FL_calf': 23, 'FR_calf': 2, 'FL_calflower1': 1}
+CONTACT seed=233 command=0.40 speed=0.416 terminated=False hits={'FL_calf': 26, 'FR_calf': 7, 'FL_calflower1': 2}
+CONTACT seed=233 command=0.50 speed=0.424 terminated=False hits={'FL_calf': 27, 'FL_calflower1': 3}
