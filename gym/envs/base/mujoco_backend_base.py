@@ -217,6 +217,12 @@ class MuJocoBackendBase(SimBackend):
             collision = (mjm.geom_contype != 0) | (mjm.geom_conaffinity != 0)
             mjm.geom_group[collision & (mjm.geom_bodyid != 0)] = 3
         mjm.geom_solref[:] = cfg.mujoco.solref
+        # Optional joint-limit impedance (solimp d0, dmax, width). MuJoCo's
+        # default lets light joints sink far into their limits under motor
+        # torque (Go2 calf: ~0.5 rad past its stop at 45 Nm).
+        joint_solimp = getattr(cfg.mujoco, "joint_limit_solimp", None)
+        if joint_solimp is not None:
+            mjm.jnt_solimp[:, :3] = joint_solimp
         if terrain_sliding_friction is not None:
             # MuJoCo combines same-priority geom friction using the larger
             # coefficient. URDF-imported robot geoms otherwise retain the
