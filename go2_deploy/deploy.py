@@ -24,6 +24,20 @@ def main():
     if sys.platform != "linux":
         parser.error("Go2 deployment requires Linux (timerfd).")
 
+    if args.bundle or args.task in {"go2osc_swing", "go2osc_impulse"}:
+        from go2_deploy.custom_implementation.oscillator_runtime import (
+            deploy as deploy_oscillator,
+            select_oscillator_task,
+        )
+
+        try:
+            oscillator_task = select_oscillator_task(args.task, args.bundle)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if oscillator_task is not None:
+            deploy_oscillator(args.interface, args.bundle, task=oscillator_task)
+            return
+
     try:
         from unitree_sdk2py.core import channel
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize
